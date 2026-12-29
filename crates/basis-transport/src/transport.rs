@@ -1252,16 +1252,11 @@ impl Server {
     }
 
     fn start_auth(&mut self, addr: SocketAddr) -> Result<(), String> {
-        let (protocol, client_public, payload_hash, did) = {
+        let (client_public, payload_hash, did) = {
             let peer = self.peers.get(&addr).ok_or("peer vanished")?;
-            (
-                peer.protocol,
-                peer.client_public,
-                peer.payload_hash,
-                peer.did.clone(),
-            )
+            (peer.client_public, peer.payload_hash, peer.did.clone())
         };
-        let payload = if protocol >= 56 {
+        let payload = {
             let client_public = client_public.ok_or("missing client connection key")?;
             let (server_private, server_public) = basis_crypto::generate_keypair();
             let key =
@@ -1285,15 +1280,6 @@ impl Server {
                 peer.server_public = Some(server_public);
             }
             payload
-        } else {
-            use rand::RngCore;
-            let mut nonce = [0u8; 256];
-            rand::rngs::OsRng.fill_bytes(&mut nonce);
-            {
-                let peer = self.peers.get_mut(&addr).ok_or("peer vanished")?;
-                peer.challenge = Some(nonce.to_vec());
-            }
-            build_challenge(&nonce)
         };
         if self.config.log_connection_handshake {
             let id = self.peers[&addr].id;

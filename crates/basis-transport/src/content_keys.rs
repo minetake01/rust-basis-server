@@ -63,6 +63,9 @@ pub struct ContentKeys {
     recent: HashMap<u16, VecDeque<(Id, u16)>>,
     rejected: HashSet<(Id, u16)>,
     last_tick: Option<Instant>,
+    /// Asks that may have become assignable since the last pump. `handle` only
+    /// pumps these; the periodic `tick` still pumps everything.
+    dirty: HashSet<(u16, u32)>,
 }
 
 fn take<const N: usize>(r: &mut Reader<'_>) -> WireResult<[u8; N]> {
@@ -120,7 +123,8 @@ impl ContentKeys {
         let mut out = Outbox::new();
         // Malformed messages are dropped, as in the C# relay.
         let _ = self.dispatch(peer, data, connected, now, &mut out);
-        self.pump(&mut out);
+        let dirty = std::mem::take(&mut self.dirty);
+        self.pump(&mut out, Some(&dirty));
         out
     }
 
@@ -151,6 +155,11 @@ impl ContentKeys {
                 }
                 self.rejected.remove(&(commit, peer));
                 self.add_holder(commit, peer);
+                for ask in &self.asks {
+                    if ask.origin == peer && ask.content == content && ask.holder.is_none() {
+                        self.dirty.insert((ask.requester, ask.request_id));
+                    }
+                }
             }
             OP_HAVE => {
                 let commit = take::<16>(&mut r)?;
@@ -188,6 +197,7 @@ impl ContentKeys {
                         return Ok(());
                     }
                 }
+                self.dirty.insert((peer, request_id));
                 self.asks.push_back(Ask {
                     requester: peer,
                     request_id,
@@ -296,7 +306,7 @@ impl ContentKeys {
         for commit in held {
             self.remove_holder(commit, peer, &mut out);
         }
-        self.pump(&mut out);
+        self.pump(&mut out, None);
         out
     }
 
@@ -316,7 +326,7 @@ impl ContentKeys {
             }
             !expired
         });
-        self.pump(&mut out);
+        self.pump(&mut out, None);
         out
     }
 
@@ -375,6 +385,7 @@ impl ContentKeys {
     fn retry(&mut self, index: usize, failed: u16, out: &mut Outbox) {
         let ask = &mut self.asks[index];
         ask.holder = None;
+        self.dirty.insert((ask.requester, ask.request_id));
         ask.tried.push(failed);
         if ask.tried.len() >= MAX_TRIES {
             deny(out, ask.requester, ask.request_id, UNAVAILABLE);
@@ -382,8 +393,10 @@ impl ContentKeys {
         }
     }
 
-    /// Assigns unassigned requests to the least loaded eligible holder.
-    fn pump(&mut self, out: &mut Outbox) {
+    /// Assigns unassigned requests to the least loaded eligible holder. With
+    /// `only`, restricts assignment to those asks (the ones a message may have
+    /// unblocked); load accounting still covers every assigned ask.
+    fn pump(&mut self, out: &mut Outbox, only: Option<&HashSet<(u16, u32)>>) {
         let mut load: HashMap<u16, usize> = HashMap::new();
         for (holder, _) in self.asks.iter().filter_map(|a| a.holder) {
             *load.entry(holder).or_default() += 1;
@@ -391,6 +404,10 @@ impl ContentKeys {
         let mut index = 0;
         while index < self.asks.len() {
             let ask = &self.asks[index];
+            if only.is_some_and(|only| !only.contains(&(ask.requester, ask.request_id))) {
+                index += 1;
+                continue;
+            }
             let commit = match self.commit_of(ask) {
                 Some(commit) if ask.holder.is_none() => commit,
                 _ => {
