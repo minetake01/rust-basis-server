@@ -136,20 +136,16 @@ pub fn parse_connection_data(data: &[u8]) -> WireResult<ConnectionData> {
     };
     let auth = r.get_bytes_with_length()?.to_vec();
     let payload_start = r.position();
-    let client_public = if version >= 56 {
-        let key = r.get_bytes_with_length()?;
-        if key.len() != 32 {
-            return Err(WireError(format!(
-                "invalid client connection key length {}",
-                key.len()
-            )));
-        }
-        let mut key_bytes = [0u8; 32];
-        key_bytes.copy_from_slice(key);
-        Some(key_bytes)
-    } else {
-        None
-    };
+    let key = r.get_bytes_with_length()?;
+    if key.len() != 32 {
+        return Err(WireError(format!(
+            "invalid client connection key length {}",
+            key.len()
+        )));
+    }
+    let mut key_bytes = [0u8; 32];
+    key_bytes.copy_from_slice(key);
+    let client_public = Some(key_bytes);
     let payload_hash = basis_crypto::hash_connection_payload(&data[payload_start..]);
     let ready = parse_ready(&mut r)?;
     Ok(ConnectionData {
@@ -379,13 +375,6 @@ pub fn build_challenge_v2(nonce: &[u8], server_public: &[u8; 32], server_uuid: &
     w.put_bytes_with_length(nonce);
     w.put_bytes_with_length(server_public);
     w.put_bytes_with_length(server_uuid.as_bytes());
-    w.into_vec()
-}
-
-pub fn build_challenge(nonce: &[u8]) -> Vec<u8> {
-    let mut w = Writer::new();
-    w.put_u16(nonce.len() as u16);
-    w.put_bytes(nonce);
     w.into_vec()
 }
 
@@ -948,15 +937,6 @@ mod tests {
         let clamped = sanitize_chat(&emoji);
         assert_eq!(clamped.encode_utf16().count(), 256);
         assert!(clamped.len() <= 512);
-    }
-
-    #[test]
-    fn challenge_matches_csharp_256_byte_nonce() {
-        let nonce = [0xABu8; 256];
-        let challenge = build_challenge(&nonce);
-        assert_eq!(challenge.len(), 258);
-        assert_eq!(u16::from_le_bytes([challenge[0], challenge[1]]), 256);
-        assert_eq!(&challenge[2..], &nonce);
     }
 
     #[test]
