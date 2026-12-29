@@ -1505,8 +1505,7 @@ impl Server {
             self.send_reliable(target, CREATE_REMOTE_PLAYERS_FOR_NEW_PEER_CHANNEL, &batch)?;
         }
         // Replay loaded resources so late joiners see the same props/world.
-        let resources: Vec<Vec<u8>> = self.resources.values().cloned().collect();
-        for resource in resources {
+        for resource in self.resources_for_joiner(peer_id) {
             self.send_reliable(addr, LOAD_RESOURCE_CHANNEL, &resource)?;
         }
 
@@ -2016,6 +2015,29 @@ impl Server {
         }
     }
 
+    /// C# `SendOutAllResources`: a late joiner waits on a running synchronized load, and
+    /// gets a finished one as an immediate load because no spawn signal will follow.
+    fn resources_for_joiner(&mut self, peer_id: u16) -> Vec<Vec<u8>> {
+        let mut out = Vec::with_capacity(self.resources.len());
+        for (net_id, payload) in &self.resources {
+            let mut payload = payload.clone();
+            if let Ok(summary) = parse_resource_summary(&payload) {
+                if summary.strategy == 2 {
+                    if let Some(session) = self.preload_sessions.get_mut(net_id) {
+                        session.ready.remove(&peer_id);
+                        session.failed.remove(&peer_id);
+                        session.expected.insert(peer_id);
+                    } else {
+                        // Cannot fail: the summary above parsed these fields.
+                        let _ = set_resource_fields(&mut payload, summary.admin_locked, 0);
+                    }
+                }
+            }
+            out.push(payload);
+        }
+        out
+    }
+
     fn remove_preload_peer(&mut self, id: u16) {
         let completed: Vec<String> = self
             .preload_sessions
@@ -2234,6 +2256,7 @@ impl Server {
                 basis_health::WorldCommand::Unload { net_id } => {
                     let payload = build_unload_resource(&net_id);
                     self.resources.remove(&net_id);
+                    self.preload_sessions.remove(&net_id);
                     if let Ok(mut worlds) = self.health_worlds.lock() {
                         worlds.retain(|world| world.net_id != net_id);
                     }
@@ -2320,6 +2343,7 @@ impl Server {
                         .collect();
                     for id in ids {
                         self.resources.remove(&id);
+                        self.preload_sessions.remove(&id);
                         self.broadcast_reliable_all(
                             UNLOAD_RESOURCE_CHANNEL,
                             &build_unload_resource(&id),
@@ -2360,6 +2384,7 @@ impl Server {
     fn unload_worlds(&mut self, ids: &[String]) {
         for id in ids {
             self.resources.remove(id);
+            self.preload_sessions.remove(id);
             if let Ok(mut worlds) = self.health_worlds.lock() {
                 worlds.retain(|world| world.net_id != *id);
             }
@@ -2455,10 +2480,25 @@ impl Server {
             Some(peer) => content_keys::stamp_load_resource(payload, peer.id),
             None => payload.to_vec(),
         };
-        let payload = stamped.as_slice();
+        let mut payload = stamped;
+        let moderator = self.peer_has_permission(from, "basis.protection");
         let mut synchronized = None;
         let mut active = true;
-        if let Ok(summary) = parse_resource_summary(payload) {
+        if let Ok(mut summary) = parse_resource_summary(&payload) {
+            // 2 = synchronized, 4 = and clear all, 5 = and keep all. Clients only treat 2
+            // as synchronized, so the swap stays in the session (C# StartSynchronizedLoad).
+            let swap = match summary.strategy {
+                2 => Some(0),
+                4 => Some(1),
+                5 => Some(2),
+                _ => None,
+            };
+            if swap.is_some() {
+                summary.strategy = 2;
+            }
+            summary.admin_locked = moderator;
+            set_resource_fields(&mut payload, summary.admin_locked, summary.strategy)
+                .map_err(|_| "bad load resource payload".to_string())?;
             if summary.strategy == 3 {
                 active = false;
             } else if summary.mode == 1 {
@@ -2473,13 +2513,6 @@ impl Server {
                     });
                 }
             }
-            // 2 = synchronized, 4 = and clear all, 5 = and keep all.
-            let swap = match summary.strategy {
-                2 => Some(0),
-                4 => Some(1),
-                5 => Some(2),
-                _ => None,
-            };
             if let Some(swap) = swap {
                 synchronized = Some((summary.id, summary.mode, swap));
             }
@@ -2487,14 +2520,13 @@ impl Server {
             warn!("[LoadResource] summary parse failed from {from}: mode={mode} id={object}");
         }
         if active {
-            self.resources.insert(object, payload.to_vec());
+            self.resources.insert(object, payload.clone());
         }
         // C# `BasisNetworkResourceManagement.LoadResource` broadcasts to PeerSnapshot,
         // which includes the creator. The requesting client only spawns from the echoed
         // LoadResource message; excluding the sender leaves the creator with nothing.
-        self.broadcast_reliable_all(LOAD_RESOURCE_CHANNEL, payload);
+        self.broadcast_reliable_all(LOAD_RESOURCE_CHANNEL, &payload);
         if let Some((net_id, mode, swap)) = synchronized {
-            let moderator = self.peer_has_permission(from, "basis.protection");
             self.start_preload(&net_id, mode, swap, moderator);
         }
         Ok(())
@@ -2522,13 +2554,7 @@ impl Server {
             .filter(|peer| peer.authenticated)
             .map(|peer| peer.id)
             .collect();
-        if expected.is_empty() {
-            self.broadcast_reliable_all(
-                SPAWN_PRELOADED_CHANNEL,
-                &build_spawn_preloaded(net_id, swap),
-            );
-            return;
-        }
+        let nobody = expected.is_empty();
         self.preload_sessions.insert(
             net_id.to_string(),
             PreloadSession {
@@ -2541,6 +2567,9 @@ impl Server {
                 started: Instant::now(),
             },
         );
+        if nobody {
+            self.finish_preload(net_id);
+        }
     }
 
     fn handle_preload_ready(&mut self, from: SocketAddr, payload: &[u8]) -> Result<(), String> {
@@ -5471,5 +5500,76 @@ mod tests {
         assert!(len > CHANNELED_HEADER, "expected an echoed unload packet");
         assert_eq!(buf[3], UNLOAD_RESOURCE_CHANNEL * 4 + 2);
         assert_eq!(buf[4], 1, "mode-1 world unload");
+    }
+
+    fn sync_world(id: &str, strategy: u8) -> Vec<u8> {
+        build_load_resource(&WorldResource {
+            net_id: id.into(),
+            url: "u".into(),
+            password: String::new(),
+            persistent: false,
+            strategy,
+        })
+    }
+
+    fn server_with_admin_peer() -> (Server, SocketAddr) {
+        let mut server = Server::bind(ServerConfig {
+            port: 0,
+            health_port: 0,
+            enable_statistics: false,
+            ..ServerConfig::default()
+        })
+        .unwrap();
+        let addr: SocketAddr = "127.0.0.1:4244".parse().unwrap();
+        let mut peer = Peer::new(addr, 1, 0, 0, -1);
+        peer.authenticated = true;
+        peer.did = "did:key:test".into();
+        server.peers.insert(addr, peer);
+        server
+            .permissions
+            .add_user_to_group("did:key:test", "admin");
+        (server, addr)
+    }
+
+    #[test]
+    fn synchronized_loads_are_stored_as_strategy_2() {
+        for strategy in [4, 5] {
+            let (mut server, addr) = server_with_admin_peer();
+            server
+                .handle_load_resource(addr, &sync_world("a", strategy))
+                .unwrap();
+            let stored = parse_resource_summary(&server.resources["a"]).unwrap();
+            assert_eq!(stored.strategy, 2);
+            assert!(stored.admin_locked, "decided by permission");
+            assert_eq!(server.preload_sessions["a"].swap, strategy - 3);
+        }
+    }
+
+    #[test]
+    fn replacing_a_loading_world_cancels_its_session() {
+        let (mut server, addr) = server_with_admin_peer();
+        server
+            .handle_load_resource(addr, &sync_world("a", 2))
+            .unwrap();
+        server
+            .handle_load_resource(addr, &sync_world("b", 2))
+            .unwrap();
+        server.finish_preload("b");
+        assert!(server.preload_sessions.is_empty());
+        assert!(!server.resources.contains_key("a"));
+        assert!(server.resources.contains_key("b"));
+    }
+
+    #[test]
+    fn late_joiner_waits_or_loads_immediately() {
+        let (mut server, addr) = server_with_admin_peer();
+        server
+            .handle_load_resource(addr, &sync_world("a", 2))
+            .unwrap();
+        let strategy = |p: &[u8]| parse_resource_summary(p).unwrap().strategy;
+        assert_eq!(strategy(&server.resources_for_joiner(2)[0]), 2);
+        assert!(server.preload_sessions["a"].expected.contains(&2));
+        server.finish_preload("a");
+        assert_eq!(strategy(&server.resources_for_joiner(3)[0]), 0);
     }
 }

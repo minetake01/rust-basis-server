@@ -629,6 +629,24 @@ pub fn parse_resource_summary(data: &[u8]) -> WireResult<ResourceSummary> {
     })
 }
 
+/// Overwrites the server-decided fields of a client's LoadResource payload.
+pub fn set_resource_fields(data: &mut [u8], admin_locked: bool, strategy: u8) -> WireResult<()> {
+    let mut r = Reader::new(data);
+    r.get_u8()?;
+    for _ in 0..4 {
+        r.get_string()?;
+    }
+    let locked_at = data.len() - r.remaining();
+    for _ in 0..5 {
+        r.get_bool()?;
+    }
+    let strategy_at = data.len() - r.remaining();
+    r.get_u8()?;
+    data[locked_at] = u8::from(admin_locked);
+    data[strategy_at] = strategy;
+    Ok(())
+}
+
 pub fn parse_resource_id(data: &[u8]) -> WireResult<(u8, String)> {
     let mut r = Reader::new(data);
     let mode = r.get_u8()?;

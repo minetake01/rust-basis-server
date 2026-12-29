@@ -31,6 +31,7 @@ const MAX_HELD_PER_PEER: usize = 4096;
 const MAX_TRIES: usize = 4;
 const MAX_SEALED: usize = 2 + 64 * 48 + 16;
 const TIMEOUT: Duration = Duration::from_secs(30);
+const TICK_INTERVAL: Duration = Duration::from_millis(250);
 
 type Id = [u8; 16];
 /// Outgoing `(peer id, message)`; the message already starts with [`MESSAGE_ID`].
@@ -47,7 +48,8 @@ struct Ask {
     origin: u16,
     content: Id,
     public: [u8; 32],
-    holder: Option<u16>,
+    /// Assigned holder and the commit it was asked for.
+    holder: Option<(u16, Id)>,
     tried: Vec<u16>,
     started: Instant,
 }
@@ -60,6 +62,7 @@ pub struct ContentKeys {
     /// Grants each requester received, so only a real recipient can report a bad holder.
     recent: HashMap<u16, VecDeque<(Id, u16)>>,
     rejected: HashSet<(Id, u16)>,
+    last_tick: Option<Instant>,
 }
 
 fn take<const N: usize>(r: &mut Reader<'_>) -> WireResult<[u8; N]> {
@@ -205,7 +208,10 @@ impl ContentKeys {
                 let Some(index) = self.find(requester, request_id) else {
                     return Ok(());
                 };
-                if self.asks[index].holder != Some(peer) {
+                let Some((holder, commit)) = self.asks[index].holder else {
+                    return Ok(());
+                };
+                if holder != peer {
                     return Ok(());
                 }
                 if count <= 16 || count > MAX_SEALED || count > r.remaining() {
@@ -213,12 +219,7 @@ impl ContentKeys {
                     return Ok(());
                 }
                 let sealed = r.get_bytes(count)?;
-                let Some(ask) = self.asks.remove(index) else {
-                    return Ok(());
-                };
-                let Some(commit) = self.commit_of(&ask) else {
-                    return Ok(());
-                };
+                self.asks.remove(index);
                 let recent = self.recent.entry(requester).or_default();
                 recent.push_back((commit, peer));
                 if recent.len() > 64 {
@@ -241,16 +242,15 @@ impl ContentKeys {
                 let Some(index) = self.find(requester, request_id) else {
                     return Ok(());
                 };
-                let ask = &self.asks[index];
-                if ask.holder != Some(peer) {
+                let Some((holder, commit)) = self.asks[index].holder else {
+                    return Ok(());
+                };
+                if holder != peer {
                     return Ok(());
                 }
-                let commit = self.commit_of(ask);
                 self.retry(index, peer, out);
-                if let Some(commit) = commit {
-                    if reason == UNKNOWN && !self.is_owner(commit, peer) {
-                        self.remove_holder(commit, peer, out);
-                    }
+                if reason == UNKNOWN && !self.is_owner(commit, peer) {
+                    self.remove_holder(commit, peer, out);
                 }
             }
             OP_BAD => {
@@ -288,7 +288,7 @@ impl ContentKeys {
             !orphaned
         });
         for index in (0..self.asks.len()).rev() {
-            if self.asks[index].holder == Some(peer) {
+            if self.asks[index].holder.is_some_and(|(p, _)| p == peer) {
                 self.retry(index, peer, &mut out);
             }
         }
@@ -302,6 +302,13 @@ impl ContentKeys {
 
     pub fn tick(&mut self, now: Instant) -> Outbox {
         let mut out = Outbox::new();
+        if self
+            .last_tick
+            .is_some_and(|last| now.duration_since(last) < TICK_INTERVAL)
+        {
+            return out;
+        }
+        self.last_tick = Some(now);
         self.asks.retain(|a| {
             let expired = now.duration_since(a.started) > TIMEOUT;
             if expired {
@@ -333,8 +340,11 @@ impl ContentKeys {
 
     fn add_holder(&mut self, commit: Id, peer: u16) {
         let held = self.holders.values().filter(|h| h.contains(&peer)).count();
+        if held >= MAX_HELD_PER_PEER {
+            return;
+        }
         let list = self.holders.entry(commit).or_default();
-        if !list.contains(&peer) && held < MAX_HELD_PER_PEER {
+        if !list.contains(&peer) {
             list.push(peer);
         }
     }
@@ -375,7 +385,7 @@ impl ContentKeys {
     /// Assigns unassigned requests to the least loaded eligible holder.
     fn pump(&mut self, out: &mut Outbox) {
         let mut load: HashMap<u16, usize> = HashMap::new();
-        for holder in self.asks.iter().filter_map(|a| a.holder) {
+        for (holder, _) in self.asks.iter().filter_map(|a| a.holder) {
             *load.entry(holder).or_default() += 1;
         }
         let mut index = 0;
@@ -406,12 +416,15 @@ impl ContentKeys {
                 self.asks.remove(index);
                 continue;
             }
-            let best = eligible
+            // Least loaded, ties broken at random so a silent holder is not picked forever.
+            let load_of = |p: &u16| load.get(p).copied().unwrap_or(0);
+            let lowest = eligible.iter().map(load_of).min().unwrap_or(0);
+            let best: Vec<u16> = eligible
                 .into_iter()
-                .map(|p| (load.get(&p).copied().unwrap_or(0), p))
-                .filter(|(n, _)| *n < MAX_INFLIGHT_PER_HOLDER)
-                .min();
-            if let Some((_, holder)) = best {
+                .filter(|p| load_of(p) == lowest && lowest < MAX_INFLIGHT_PER_HOLDER)
+                .collect();
+            if !best.is_empty() {
+                let holder = best[rand::random::<u32>() as usize % best.len()];
                 let mut w = message(OP_REQUEST);
                 w.put_u16(ask.requester);
                 w.put_u32(ask.request_id);
@@ -419,7 +432,7 @@ impl ContentKeys {
                 w.put_bytes(&ask.public);
                 out.push((holder, w.into_vec()));
                 *load.entry(holder).or_default() += 1;
-                self.asks[index].holder = Some(holder);
+                self.asks[index].holder = Some((holder, commit));
             }
             index += 1;
         }
@@ -480,6 +493,25 @@ mod tests {
         keys.handle(2, &request(3), &peers(), now);
         let out = keys.tick(now + TIMEOUT + Duration::from_secs(1));
         assert_eq!(out[0].1.last(), Some(&UNAVAILABLE));
+    }
+
+    #[test]
+    fn grant_keeps_the_commit_the_holder_was_asked_for() {
+        let (mut keys, now) = (ContentKeys::default(), Instant::now());
+        keys.handle(1, &own(), &peers(), now);
+        keys.handle(2, &request(1), &peers(), now);
+        let newer = [&[OP_OWN][..], &CONTENT, &[9; 16]].concat();
+        keys.handle(1, &newer, &peers(), now);
+        let mut grant = Writer::new();
+        grant.put_u8(OP_GRANT);
+        grant.put_u16(2);
+        grant.put_u32(7);
+        grant.put_bytes(&[4; 32]);
+        grant.put_bytes(&[5; 12]);
+        grant.put_u16(20);
+        grant.put_bytes(&[6; 20]);
+        let relayed = keys.handle(1, &grant.into_vec(), &peers(), now);
+        assert_eq!(relayed[0].1[9..25], COMMIT);
     }
 
     #[test]
