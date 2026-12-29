@@ -60,6 +60,10 @@ fn udp_send_permitted() -> bool {
     match socket.send_to(&[0u8], "127.0.0.1:9") {
         Ok(_) => true,
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "UDP send not permitted in CI ({e})"
+            );
             eprintln!(
                 "skipping UDP contract test: UDP send not permitted in this environment ({e})"
             );
