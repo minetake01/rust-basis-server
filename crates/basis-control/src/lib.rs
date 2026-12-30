@@ -222,7 +222,7 @@ fn execute(command: &str, state: &ControlState) -> (i32, Vec<String>) {
             (
                 0,
                 vec![format!(
-                    "I {}: {online} of {} players, UDP port {}, protocol v55, up {days}d {hours:02}:{minutes:02}:{seconds:02}",
+                    "I {}: {online} of {} players, UDP port {}, protocol v59, up {days}d {hours:02}:{minutes:02}:{seconds:02}",
                     state.server_name, state.peer_limit, state.port
                 )],
             )

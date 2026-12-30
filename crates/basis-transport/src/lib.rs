@@ -2,6 +2,7 @@
 
 pub mod allowlist;
 pub mod bundle_queue;
+pub mod content_keys;
 pub mod locks;
 pub mod moderation;
 pub mod mutes;

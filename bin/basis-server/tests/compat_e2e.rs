@@ -51,6 +51,38 @@ fn scratch_dir(name: &str) -> PathBuf {
     path
 }
 
+/// Some sandboxes forbid UDP send entirely (EPERM on loopback). The UDP contract
+/// tests cannot run there; skip loudly instead of failing on the environment.
+fn udp_send_permitted() -> bool {
+    let socket = match UdpSocket::bind("127.0.0.1:0") {
+        Ok(socket) => socket,
+        Err(e) => {
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "UDP bind not permitted in CI ({e})"
+            );
+            eprintln!(
+                "skipping UDP contract test: UDP bind not permitted in this environment ({e})"
+            );
+            return false;
+        }
+    };
+    match socket.send_to(&[0u8], "127.0.0.1:9") {
+        Ok(_) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "UDP send not permitted in CI ({e})"
+            );
+            eprintln!(
+                "skipping UDP contract test: UDP send not permitted in this environment ({e})"
+            );
+            false
+        }
+        Err(_) => true,
+    }
+}
+
 fn free_udp_port() -> u16 {
     UdpSocket::bind("127.0.0.1:0")
         .expect("bind ephemeral UDP socket")
@@ -688,7 +720,7 @@ fn health_endpoint_matches_the_csharp_contract() {
         "\"ready\":true",
         "\"visitors\":0",
         "\"capacity\":65535",
-        "\"version\":\"57\"",
+        "\"version\":\"59\"",
         "\"currentTime\":\"",
         "\"startTime\":\"",
         "\"process\":{",
@@ -849,7 +881,7 @@ fn custom_health_path_matches_the_csharp_config_field() {
 
     let status = server.http("GET", "/status", None);
     assert_eq!(status.status, 200);
-    status.assert_contains("\"version\":\"57\"");
+    status.assert_contains("\"version\":\"59\"");
 
     let old_path = server.http("GET", "/health", None);
     assert_eq!(old_path.status, 404);
@@ -861,6 +893,9 @@ fn custom_health_path_matches_the_csharp_config_field() {
 
 #[test]
 fn server_info_query_matches_the_csharp_layout() {
+    if !udp_send_permitted() {
+        return;
+    }
     let server = Launch::new("server-info")
         .config(
             "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<Configuration>\n  <ServerName>Compat Server</ServerName>\n  <ServerMotd>hello motd</ServerMotd>\n  <PeerLimit>42</PeerLimit>\n</Configuration>\n",
@@ -933,6 +968,9 @@ fn read_string(data: &[u8], offset: usize) -> (String, usize) {
 
 #[test]
 fn server_full_reject_matches_the_csharp_structured_payload() {
+    if !udp_send_permitted() {
+        return;
+    }
     let server = Launch::new("server-full")
         .arg("--peer-limit=0")
         .no_health()
@@ -966,6 +1004,9 @@ fn server_full_reject_matches_the_csharp_structured_payload() {
 
 #[test]
 fn invalid_client_data_reject_matches_the_csharp_disconnect() {
+    if !udp_send_permitted() {
+        return;
+    }
     let server = Launch::new("invalid-data").no_health().start();
 
     let response = server.send_connect_request(b"not-a-connection-message");

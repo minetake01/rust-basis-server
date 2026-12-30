@@ -1,8 +1,9 @@
 use basis_wire::wire::{Reader, WireError, WireResult, Writer};
 use ed25519_dalek::VerifyingKey;
 
-pub const PROTOCOL_VERSION: u16 = 57;
-pub const LEGACY_PROTOCOL_VERSION: u16 = 55;
+pub const PROTOCOL_VERSION: u16 = 59;
+/// C# `OldestClientVersion`: 57 and older still put unlock passwords in records.
+pub const OLDEST_CLIENT_VERSION: u16 = 58;
 pub const SERVER_INFO_QUERY_MAGIC: u32 = 0xBA51_5101;
 pub const SERVER_INFO_RESPONSE_MAGIC: u32 = 0xBA51_5102;
 pub const SERVER_INFO_PROTOCOL_VERSION: u16 = 1;
@@ -59,6 +60,7 @@ pub const LARGE_AVATAR_HIGH_ADDITIONAL_CHANNEL: u8 = 48;
 pub const VOICE_LARGE_CHANNEL: u8 = 40;
 pub const COMPRESSED_AVATAR_BUNDLE_CHANNEL: u8 = 52;
 pub const REGISTRY_CONTROL_CHANNEL: u8 = 60;
+pub const PLUGIN_RELIABLE_CHANNEL: u8 = 61;
 
 pub const REGISTRY_SUB_SUPPLY: u8 = 0;
 pub const REGISTRY_SUB_SUBSCRIBE: u8 = 1;
@@ -134,20 +136,16 @@ pub fn parse_connection_data(data: &[u8]) -> WireResult<ConnectionData> {
     };
     let auth = r.get_bytes_with_length()?.to_vec();
     let payload_start = r.position();
-    let client_public = if version >= 56 {
-        let key = r.get_bytes_with_length()?;
-        if key.len() != 32 {
-            return Err(WireError(format!(
-                "invalid client connection key length {}",
-                key.len()
-            )));
-        }
-        let mut key_bytes = [0u8; 32];
-        key_bytes.copy_from_slice(key);
-        Some(key_bytes)
-    } else {
-        None
-    };
+    let key = r.get_bytes_with_length()?;
+    if key.len() != 32 {
+        return Err(WireError(format!(
+            "invalid client connection key length {}",
+            key.len()
+        )));
+    }
+    let mut key_bytes = [0u8; 32];
+    key_bytes.copy_from_slice(key);
+    let client_public = Some(key_bytes);
     let payload_hash = basis_crypto::hash_connection_payload(&data[payload_start..]);
     let ready = parse_ready(&mut r)?;
     Ok(ConnectionData {
@@ -380,13 +378,6 @@ pub fn build_challenge_v2(nonce: &[u8], server_public: &[u8; 32], server_uuid: &
     w.into_vec()
 }
 
-pub fn build_challenge(nonce: &[u8]) -> Vec<u8> {
-    let mut w = Writer::new();
-    w.put_u16(nonce.len() as u16);
-    w.put_bytes(nonce);
-    w.into_vec()
-}
-
 pub fn parse_auth_response(data: &[u8]) -> WireResult<(Vec<u8>, String)> {
     let mut r = Reader::new(data);
     let sig = r.get_bytes_with_length()?.to_vec();
@@ -426,12 +417,19 @@ pub fn build_server_metadata_with_permissions(
     w.into_vec()
 }
 
-pub fn build_registry_supply() -> Vec<u8> {
+pub fn build_registry_supply(plugins: &[(u16, u8, &str)]) -> Vec<u8> {
     let mut w = Writer::new();
     w.put_u8(REGISTRY_SUB_SUPPLY);
     // A minimal but valid manifest: core ids with their dedicated channels.
     // The client resolves handlers by channel, so an empty supply is also tolerated.
-    w.put_u16(0);
+    w.put_u16(u16::try_from(plugins.len()).unwrap_or(u16::MAX));
+    for (id, channel, name) in plugins {
+        w.put_u16(*id);
+        w.put_u8(1); // version
+        w.put_u8(*channel);
+        w.put_u8(1); // Multiplexed
+        w.put_string(name);
+    }
     w.into_vec()
 }
 
@@ -578,9 +576,10 @@ pub fn parse_preload_ready(data: &[u8]) -> WireResult<(String, bool)> {
     Ok((net_id, ready))
 }
 
-pub fn build_spawn_preloaded(net_id: &str) -> Vec<u8> {
+pub fn build_spawn_preloaded(net_id: &str, swap: u8) -> Vec<u8> {
     let mut w = Writer::new();
     w.put_string(net_id);
+    w.put_u8(swap);
     w.into_vec()
 }
 
@@ -617,6 +616,24 @@ pub fn parse_resource_summary(data: &[u8]) -> WireResult<ResourceSummary> {
         admin_locked,
         strategy,
     })
+}
+
+/// Overwrites the server-decided fields of a client's LoadResource payload.
+pub fn set_resource_fields(data: &mut [u8], admin_locked: bool, strategy: u8) -> WireResult<()> {
+    let mut r = Reader::new(data);
+    r.get_u8()?;
+    for _ in 0..4 {
+        r.get_string()?;
+    }
+    let locked_at = data.len() - r.remaining();
+    for _ in 0..5 {
+        r.get_bool()?;
+    }
+    let strategy_at = data.len() - r.remaining();
+    r.get_u8()?;
+    data[locked_at] = u8::from(admin_locked);
+    data[strategy_at] = strategy;
+    Ok(())
 }
 
 pub fn parse_resource_id(data: &[u8]) -> WireResult<(u8, String)> {
@@ -923,15 +940,6 @@ mod tests {
     }
 
     #[test]
-    fn challenge_matches_csharp_256_byte_nonce() {
-        let nonce = [0xABu8; 256];
-        let challenge = build_challenge(&nonce);
-        assert_eq!(challenge.len(), 258);
-        assert_eq!(u16::from_le_bytes([challenge[0], challenge[1]]), 256);
-        assert_eq!(&challenge[2..], &nonce);
-    }
-
-    #[test]
     fn ready_batch_round_trip_shape() {
         let ready = vec![1, 2, 3, 4];
         let batch = build_ready_batch(&[(7, ready.clone())]);
@@ -997,9 +1005,10 @@ mod tests {
         let (net_id, ready) = parse_preload_ready(&w.into_vec()).unwrap();
         assert_eq!(net_id, "world-1");
         assert!(ready);
-        let spawn = build_spawn_preloaded("world-1");
+        let spawn = build_spawn_preloaded("world-1", 1);
         let mut r = Reader::new(&spawn);
         assert_eq!(r.get_string().unwrap(), "world-1");
+        assert_eq!(r.get_u8().unwrap(), 1, "protocol 59 swap byte");
     }
 
     #[test]

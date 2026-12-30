@@ -64,6 +64,9 @@ impl GlobalLocks {
             self.video_clip_max_megabytes as u8,
             (self.video_clip_max_megabytes >> 8) as u8,
             self.video_clip_max_per_player,
+            // KeepSharedMediaOnLeave and AvatarShareRequestsLocked: features not implemented.
+            0,
+            0,
         ]
     }
 
@@ -111,7 +114,7 @@ mod tests {
             ..Default::default()
         };
         let payload = locks.payload();
-        assert_eq!(payload.len(), 29);
+        assert_eq!(payload.len(), 31);
         assert_eq!(payload[0], 21);
         assert_eq!(payload[7], 3);
         assert_eq!(payload[14], 1);
@@ -130,7 +133,7 @@ mod tests {
             ..Default::default()
         };
         let payload = locks.payload();
-        assert_eq!(&payload[23..], &[1, 1, 8, 0, 2, 7]);
+        assert_eq!(&payload[23..], &[1, 1, 8, 0, 2, 7, 0, 0]);
     }
 
     #[test]

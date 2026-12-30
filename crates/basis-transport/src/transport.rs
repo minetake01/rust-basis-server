@@ -1,5 +1,6 @@
 use crate::allowlist::AllowList;
 use crate::bundle_queue::BundleQueue;
+use crate::content_keys;
 use crate::locks::GlobalLocks;
 use crate::moderation::BanStore;
 use crate::mutes::MuteStore;
@@ -189,6 +190,8 @@ fn xml_escape(value: &str) -> String {
 }
 
 struct PreloadSession {
+    swap: u8,
+    moderator: bool,
     mode: u8,
     expected: HashSet<u16>,
     ready: HashSet<u16>,
@@ -564,6 +567,7 @@ pub struct Server {
     info_last_refill: Instant,
     _control: Option<basis_control::ControlServer>,
     p2p: basis_p2p::Broker,
+    content_keys: content_keys::ContentKeys,
     control_players: Arc<Mutex<Vec<basis_control::ControlPlayer>>>,
     health_players: basis_health::Players,
     health_worlds: basis_health::Worlds,
@@ -582,6 +586,10 @@ pub struct Server {
     preload_sessions: HashMap<String, PreloadSession>,
     next_net_id: u16,
     network_id_counter: i32,
+    /// Test-only capture of outgoing datagrams, so unit tests do not need a real UDP path
+    /// (some sandboxes forbid UDP send entirely, which otherwise fails layout tests).
+    #[cfg(test)]
+    test_outbox: std::sync::Mutex<Vec<(SocketAddr, Vec<u8>)>>,
 }
 
 impl Server {
@@ -714,6 +722,7 @@ impl Server {
             info_last_refill: Instant::now(),
             _control: control,
             p2p: basis_p2p::Broker::default(),
+            content_keys: Default::default(),
             control_players,
             health_players,
             health_worlds,
@@ -732,6 +741,8 @@ impl Server {
             preload_sessions: HashMap::new(),
             next_net_id: 1,
             network_id_counter: -1,
+            #[cfg(test)]
+            test_outbox: std::sync::Mutex::new(Vec::new()),
         };
         if !server.config.initial_world_url.is_empty() {
             let net_id = "world-initial".to_string();
@@ -867,6 +878,8 @@ impl Server {
             self.flush_world_commands();
             self.flush_pending_world_unload();
             self.reap_preload_sessions();
+            let out = self.content_keys.tick(Instant::now());
+            self.send_plugin_messages(out);
             let before_receive = Instant::now();
             let received = self.socket.recv_from(&mut buf);
             let after_receive = Instant::now();
@@ -1129,8 +1142,8 @@ impl Server {
                 return Ok(());
             }
         };
-        if connection.version != PROTOCOL_VERSION && connection.version != LEGACY_PROTOCOL_VERSION {
-            let guidance = if connection.version < PROTOCOL_VERSION {
+        if !(OLDEST_CLIENT_VERSION..=PROTOCOL_VERSION).contains(&connection.version) {
+            let guidance = if connection.version < OLDEST_CLIENT_VERSION {
                 "Update your Basis client to match the server."
             } else {
                 "This server is running an older Basis build than your client."
@@ -1239,16 +1252,11 @@ impl Server {
     }
 
     fn start_auth(&mut self, addr: SocketAddr) -> Result<(), String> {
-        let (protocol, client_public, payload_hash, did) = {
+        let (client_public, payload_hash, did) = {
             let peer = self.peers.get(&addr).ok_or("peer vanished")?;
-            (
-                peer.protocol,
-                peer.client_public,
-                peer.payload_hash,
-                peer.did.clone(),
-            )
+            (peer.client_public, peer.payload_hash, peer.did.clone())
         };
-        let payload = if protocol >= 56 {
+        let payload = {
             let client_public = client_public.ok_or("missing client connection key")?;
             let (server_private, server_public) = basis_crypto::generate_keypair();
             let key =
@@ -1272,15 +1280,6 @@ impl Server {
                 peer.server_public = Some(server_public);
             }
             payload
-        } else {
-            use rand::RngCore;
-            let mut nonce = [0u8; 256];
-            rand::rngs::OsRng.fill_bytes(&mut nonce);
-            {
-                let peer = self.peers.get_mut(&addr).ok_or("peer vanished")?;
-                peer.challenge = Some(nonce.to_vec());
-            }
-            build_challenge(&nonce)
         };
         if self.config.log_connection_handshake {
             let id = self.peers[&addr].id;
@@ -1371,7 +1370,15 @@ impl Server {
             });
         }
         self.send_reliable(addr, METADATA_CHANNEL, &metadata)?;
-        self.send_reliable(addr, REGISTRY_CONTROL_CHANNEL, &build_registry_supply())?;
+        self.send_reliable(
+            addr,
+            REGISTRY_CONTROL_CHANNEL,
+            &build_registry_supply(&[(
+                content_keys::MESSAGE_ID,
+                PLUGIN_RELIABLE_CHANNEL,
+                content_keys::MESSAGE_NAME,
+            )]),
+        )?;
         self.send_reliable(
             addr,
             ADMIN_CHANNEL,
@@ -1484,8 +1491,7 @@ impl Server {
             self.send_reliable(target, CREATE_REMOTE_PLAYERS_FOR_NEW_PEER_CHANNEL, &batch)?;
         }
         // Replay loaded resources so late joiners see the same props/world.
-        let resources: Vec<Vec<u8>> = self.resources.values().cloned().collect();
-        for resource in resources {
+        for resource in self.resources_for_joiner(peer_id) {
             self.send_reliable(addr, LOAD_RESOURCE_CHANNEL, &resource)?;
         }
 
@@ -1750,6 +1756,10 @@ impl Server {
                     }
                 }
             }
+            PLUGIN_RELIABLE_CHANNEL => {
+                self.handle_plugin_message(addr, payload);
+                Ok(())
+            }
             REGISTRY_CONTROL_CHANNEL => {
                 if let Some(&sub) = payload.first() {
                     debug!("registry subtype {sub} from {addr}");
@@ -1991,6 +2001,29 @@ impl Server {
         }
     }
 
+    /// C# `SendOutAllResources`: a late joiner waits on a running synchronized load, and
+    /// gets a finished one as an immediate load because no spawn signal will follow.
+    fn resources_for_joiner(&mut self, peer_id: u16) -> Vec<Vec<u8>> {
+        let mut out = Vec::with_capacity(self.resources.len());
+        for (net_id, payload) in &self.resources {
+            let mut payload = payload.clone();
+            if let Ok(summary) = parse_resource_summary(&payload) {
+                if summary.strategy == 2 {
+                    if let Some(session) = self.preload_sessions.get_mut(net_id) {
+                        session.ready.remove(&peer_id);
+                        session.failed.remove(&peer_id);
+                        session.expected.insert(peer_id);
+                    } else {
+                        // Cannot fail: the summary above parsed these fields.
+                        let _ = set_resource_fields(&mut payload, summary.admin_locked, 0);
+                    }
+                }
+            }
+            out.push(payload);
+        }
+        out
+    }
+
     fn remove_preload_peer(&mut self, id: u16) {
         let completed: Vec<String> = self
             .preload_sessions
@@ -2012,6 +2045,9 @@ impl Server {
     }
 
     fn remove_control_player(&mut self, id: u16) {
+        // Every departure path ends here, so key holders are released here too.
+        let out = self.content_keys.remove_peer(id);
+        self.send_plugin_messages(out);
         self.remove_preload_peer(id);
         if let Ok(mut players) = self.control_players.lock() {
             players.retain(|player| player.id != id);
@@ -2200,12 +2236,13 @@ impl Server {
                     }
                     self.broadcast_reliable_all(LOAD_RESOURCE_CHANNEL, &payload);
                     if strategy == 2 {
-                        self.start_preload(&net_id, 1);
+                        self.start_preload(&net_id, 1, 0, false);
                     }
                 }
                 basis_health::WorldCommand::Unload { net_id } => {
                     let payload = build_unload_resource(&net_id);
                     self.resources.remove(&net_id);
+                    self.preload_sessions.remove(&net_id);
                     if let Ok(mut worlds) = self.health_worlds.lock() {
                         worlds.retain(|world| world.net_id != net_id);
                     }
@@ -2271,7 +2308,7 @@ impl Server {
                         &build_admin_message(ADMIN_MESSAGE_ALL, &announce),
                     );
                     if strategy == 2 {
-                        self.start_preload(&net_id, 1);
+                        self.start_preload(&net_id, 1, 0, false);
                     } else if delay_seconds == 0 {
                         self.unload_worlds(&old_ids);
                     } else {
@@ -2292,6 +2329,7 @@ impl Server {
                         .collect();
                     for id in ids {
                         self.resources.remove(&id);
+                        self.preload_sessions.remove(&id);
                         self.broadcast_reliable_all(
                             UNLOAD_RESOURCE_CHANNEL,
                             &build_unload_resource(&id),
@@ -2332,6 +2370,7 @@ impl Server {
     fn unload_worlds(&mut self, ids: &[String]) {
         for id in ids {
             self.resources.remove(id);
+            self.preload_sessions.remove(id);
             if let Ok(mut worlds) = self.health_worlds.lock() {
                 worlds.retain(|world| world.net_id != *id);
             }
@@ -2344,6 +2383,45 @@ impl Server {
             .get(&from)
             .map(|peer| self.permissions.effective(&peer.did).has(node))
             .unwrap_or(false)
+    }
+
+    fn handle_plugin_message(&mut self, from: SocketAddr, payload: &[u8]) {
+        let Some(peer_id) = self
+            .peers
+            .get(&from)
+            .filter(|peer| peer.authenticated)
+            .map(|peer| peer.id)
+        else {
+            return;
+        };
+        if payload.len() < 2 || payload[..2] != content_keys::MESSAGE_ID.to_le_bytes() {
+            return;
+        }
+        let connected = self
+            .peers
+            .values()
+            .filter(|peer| peer.authenticated)
+            .map(|peer| peer.id)
+            .collect();
+        let out = self
+            .content_keys
+            .handle(peer_id, &payload[2..], &connected, Instant::now());
+        self.send_plugin_messages(out);
+    }
+
+    fn send_plugin_messages(&mut self, messages: content_keys::Outbox) {
+        for (peer_id, message) in messages {
+            let target = self
+                .peers
+                .values()
+                .find(|peer| peer.authenticated && peer.id == peer_id)
+                .map(|peer| peer.endpoint);
+            if let Some(addr) = target {
+                if let Err(e) = self.send_reliable(addr, PLUGIN_RELIABLE_CHANNEL, &message) {
+                    debug!("content key send to {peer_id} failed: {e}");
+                }
+            }
+        }
     }
 
     fn handle_load_resource(&mut self, from: SocketAddr, payload: &[u8]) -> Result<(), String> {
@@ -2384,9 +2462,29 @@ impl Server {
             return Ok(());
         }
         info!("Adding Object {object}");
+        let stamped = match self.peers.get(&from) {
+            Some(peer) => content_keys::stamp_load_resource(payload, peer.id),
+            None => payload.to_vec(),
+        };
+        let mut payload = stamped;
+        let moderator = self.peer_has_permission(from, "basis.protection");
         let mut synchronized = None;
         let mut active = true;
-        if let Ok(summary) = parse_resource_summary(payload) {
+        if let Ok(mut summary) = parse_resource_summary(&payload) {
+            // 2 = synchronized, 4 = and clear all, 5 = and keep all. Clients only treat 2
+            // as synchronized, so the swap stays in the session (C# StartSynchronizedLoad).
+            let swap = match summary.strategy {
+                2 => Some(0),
+                4 => Some(1),
+                5 => Some(2),
+                _ => None,
+            };
+            if swap.is_some() {
+                summary.strategy = 2;
+            }
+            summary.admin_locked = moderator;
+            set_resource_fields(&mut payload, summary.admin_locked, summary.strategy)
+                .map_err(|_| "bad load resource payload".to_string())?;
             if summary.strategy == 3 {
                 active = false;
             } else if summary.mode == 1 {
@@ -2401,21 +2499,21 @@ impl Server {
                     });
                 }
             }
-            if summary.strategy == 2 {
-                synchronized = Some((summary.id, summary.mode));
+            if let Some(swap) = swap {
+                synchronized = Some((summary.id, summary.mode, swap));
             }
         } else {
             warn!("[LoadResource] summary parse failed from {from}: mode={mode} id={object}");
         }
         if active {
-            self.resources.insert(object, payload.to_vec());
+            self.resources.insert(object, payload.clone());
         }
         // C# `BasisNetworkResourceManagement.LoadResource` broadcasts to PeerSnapshot,
         // which includes the creator. The requesting client only spawns from the echoed
         // LoadResource message; excluding the sender leaves the creator with nothing.
-        self.broadcast_reliable_all(LOAD_RESOURCE_CHANNEL, payload);
-        if let Some((net_id, mode)) = synchronized {
-            self.start_preload(&net_id, mode);
+        self.broadcast_reliable_all(LOAD_RESOURCE_CHANNEL, &payload);
+        if let Some((net_id, mode, swap)) = synchronized {
+            self.start_preload(&net_id, mode, swap, moderator);
         }
         Ok(())
     }
@@ -2435,27 +2533,29 @@ impl Server {
         Ok(())
     }
 
-    fn start_preload(&mut self, net_id: &str, mode: u8) {
+    fn start_preload(&mut self, net_id: &str, mode: u8, swap: u8, moderator: bool) {
         let expected: HashSet<u16> = self
             .peers
             .values()
             .filter(|peer| peer.authenticated)
             .map(|peer| peer.id)
             .collect();
-        if expected.is_empty() {
-            self.broadcast_reliable_all(SPAWN_PRELOADED_CHANNEL, &build_spawn_preloaded(net_id));
-            return;
-        }
+        let nobody = expected.is_empty();
         self.preload_sessions.insert(
             net_id.to_string(),
             PreloadSession {
                 mode,
+                swap,
+                moderator,
                 expected,
                 ready: HashSet::new(),
                 failed: HashSet::new(),
                 started: Instant::now(),
             },
         );
+        if nobody {
+            self.finish_preload(net_id);
+        }
     }
 
     fn handle_preload_ready(&mut self, from: SocketAddr, payload: &[u8]) -> Result<(), String> {
@@ -2483,7 +2583,24 @@ impl Server {
         let Some(session) = self.preload_sessions.remove(net_id) else {
             return;
         };
-        if session.mode == 1 {
+        if session.swap == 1 {
+            // C# `UnloadAllContent`: non-moderators cannot clear protected content. Creator
+            // identity is not tracked here, so the removal lock keeps everything.
+            let removal_locked = self.locks.content_removal && !session.moderator;
+            let old_ids: Vec<String> = self
+                .resources
+                .iter()
+                .filter(|(id, payload)| {
+                    *id != net_id
+                        && !removal_locked
+                        && parse_resource_summary(payload).is_ok_and(|summary| {
+                            summary.mode <= 1 && (session.moderator || !summary.admin_locked)
+                        })
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            self.unload_worlds(&old_ids);
+        } else if session.swap == 0 && session.mode == 1 {
             let old_ids: Vec<String> = self
                 .resources
                 .iter()
@@ -2495,7 +2612,10 @@ impl Server {
                 .collect();
             self.unload_worlds(&old_ids);
         }
-        self.broadcast_reliable_all(SPAWN_PRELOADED_CHANNEL, &build_spawn_preloaded(net_id));
+        self.broadcast_reliable_all(
+            SPAWN_PRELOADED_CHANNEL,
+            &build_spawn_preloaded(net_id, session.swap),
+        );
     }
 
     fn reap_preload_sessions(&mut self) {
@@ -4793,6 +4913,11 @@ impl Server {
     }
 
     fn send_raw(&self, data: &[u8], addr: SocketAddr) -> Result<(), String> {
+        #[cfg(test)]
+        {
+            self.test_outbox.lock().unwrap().push((addr, data.to_vec()));
+        }
+        #[cfg(not(test))]
         self.socket.send_to(data, addr).map_err(|e| e.to_string())?;
         self.stats.tx_packets.fetch_add(1, Ordering::Relaxed);
         self.stats
@@ -5132,6 +5257,10 @@ pub fn run(config: ServerConfig) -> io::Result<()> {
 mod tests {
     use super::*;
 
+    fn drain_outbox(server: &Server) -> Vec<(SocketAddr, Vec<u8>)> {
+        std::mem::take(&mut *server.test_outbox.lock().unwrap())
+    }
+
     #[test]
     fn admins_xml_parses_string_array() {
         let parsed = parse_admins_xml(
@@ -5162,18 +5291,17 @@ mod tests {
             ..ServerConfig::default()
         };
         let mut server = Server::bind(config).unwrap();
-        let client = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-        client
-            .set_read_timeout(Some(Duration::from_secs(1)))
-            .unwrap();
-        let addr = client.local_addr().unwrap();
+        let addr: SocketAddr = "127.0.0.1:4242".parse().unwrap();
         let mut query = vec![0u8; SERVER_INFO_MIN_REQUEST_BYTES];
         query[..4].copy_from_slice(&SERVER_INFO_QUERY_MAGIC.to_le_bytes());
         query[4..6].copy_from_slice(&SERVER_INFO_PROTOCOL_VERSION.to_le_bytes());
         query[6..8].copy_from_slice(&0x1234u16.to_le_bytes());
         server.handle_datagram(&query, addr).unwrap();
-        let mut buf = [0u8; 512];
-        let (len, _) = client.recv_from(&mut buf).unwrap();
+        let sent = drain_outbox(&server);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, addr);
+        let buf = &sent[0].1;
+        let len = buf.len();
         assert_eq!(
             u32::from_le_bytes(buf[0..4].try_into().unwrap()),
             SERVER_INFO_RESPONSE_MAGIC
@@ -5191,8 +5319,10 @@ mod tests {
         wrapped[5..7].copy_from_slice(&SERVER_INFO_PROTOCOL_VERSION.to_le_bytes());
         wrapped[7..9].copy_from_slice(&0x5678u16.to_le_bytes());
         server.handle_datagram(&wrapped, addr).unwrap();
-        let mut buf2 = [0u8; 512];
-        let (len2, _) = client.recv_from(&mut buf2).unwrap();
+        let sent = drain_outbox(&server);
+        assert_eq!(sent.len(), 1);
+        let buf2 = &sent[0].1;
+        let len2 = buf2.len();
         assert_eq!(buf2[0] & 0x1F, 8);
         assert_eq!(
             u32::from_le_bytes(buf2[1..5].try_into().unwrap()),
@@ -5319,11 +5449,7 @@ mod tests {
             ..ServerConfig::default()
         };
         let mut server = Server::bind(config).unwrap();
-        let client = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-        client
-            .set_read_timeout(Some(Duration::from_secs(1)))
-            .unwrap();
-        let addr = client.local_addr().unwrap();
+        let addr: SocketAddr = "127.0.0.1:4243".parse().unwrap();
 
         let mut peer = Peer::new(addr, 1, 0, 0, -1);
         peer.authenticated = true;
@@ -5342,17 +5468,94 @@ mod tests {
         });
         server.handle_load_resource(addr, &load).unwrap();
 
-        let mut buf = [0u8; 512];
-        let (len, _) = client.recv_from(&mut buf).unwrap();
+        let sent = drain_outbox(&server);
+        assert_eq!(sent.len(), 1, "expected one echoed load packet");
+        assert_eq!(sent[0].0, addr);
+        let buf = &sent[0].1;
+        let len = buf.len();
         assert!(len > CHANNELED_HEADER, "expected an echoed load packet");
         assert_eq!(buf[3], LOAD_RESOURCE_CHANNEL * 4 + 2);
         assert_eq!(buf[4], 1, "mode-1 world payload");
 
         let unload = build_unload_resource("echo-test");
         server.handle_unload_resource(addr, &unload).unwrap();
-        let (len, _) = client.recv_from(&mut buf).unwrap();
+        let sent = drain_outbox(&server);
+        assert_eq!(sent.len(), 1, "expected one echoed unload packet");
+        let buf = &sent[0].1;
+        let len = buf.len();
         assert!(len > CHANNELED_HEADER, "expected an echoed unload packet");
         assert_eq!(buf[3], UNLOAD_RESOURCE_CHANNEL * 4 + 2);
         assert_eq!(buf[4], 1, "mode-1 world unload");
+    }
+
+    fn sync_world(id: &str, strategy: u8) -> Vec<u8> {
+        build_load_resource(&WorldResource {
+            net_id: id.into(),
+            url: "u".into(),
+            password: String::new(),
+            persistent: false,
+            strategy,
+        })
+    }
+
+    fn server_with_admin_peer() -> (Server, SocketAddr) {
+        let mut server = Server::bind(ServerConfig {
+            port: 0,
+            health_port: 0,
+            enable_statistics: false,
+            ..ServerConfig::default()
+        })
+        .unwrap();
+        let addr: SocketAddr = "127.0.0.1:4244".parse().unwrap();
+        let mut peer = Peer::new(addr, 1, 0, 0, -1);
+        peer.authenticated = true;
+        peer.did = "did:key:test".into();
+        server.peers.insert(addr, peer);
+        server
+            .permissions
+            .add_user_to_group("did:key:test", "admin");
+        (server, addr)
+    }
+
+    #[test]
+    fn synchronized_loads_are_stored_as_strategy_2() {
+        for strategy in [4, 5] {
+            let (mut server, addr) = server_with_admin_peer();
+            server
+                .handle_load_resource(addr, &sync_world("a", strategy))
+                .unwrap();
+            let stored = parse_resource_summary(&server.resources["a"]).unwrap();
+            assert_eq!(stored.strategy, 2);
+            assert!(stored.admin_locked, "decided by permission");
+            assert_eq!(server.preload_sessions["a"].swap, strategy - 3);
+        }
+    }
+
+    #[test]
+    fn replacing_a_loading_world_cancels_its_session() {
+        let (mut server, addr) = server_with_admin_peer();
+        server
+            .handle_load_resource(addr, &sync_world("a", 2))
+            .unwrap();
+        server
+            .handle_load_resource(addr, &sync_world("b", 2))
+            .unwrap();
+        server.finish_preload("b");
+        assert!(server.preload_sessions.is_empty());
+        assert!(!server.resources.contains_key("a"));
+        assert!(server.resources.contains_key("b"));
+    }
+
+    #[test]
+    fn late_joiner_waits_or_loads_immediately() {
+        let (mut server, addr) = server_with_admin_peer();
+        server
+            .handle_load_resource(addr, &sync_world("a", 2))
+            .unwrap();
+        let strategy = |p: &[u8]| parse_resource_summary(p).unwrap().strategy;
+        assert_eq!(strategy(&server.resources_for_joiner(2)[0]), 2);
+        assert!(server.preload_sessions["a"].expected.contains(&2));
+        server.finish_preload("a");
+        assert_eq!(strategy(&server.resources_for_joiner(3)[0]), 0);
     }
 }
