@@ -7,6 +7,7 @@ using Basis.Network.Core;
 using Basis.Network.Core.Compression;
 using BasisNetworkClient;
 using K4os.Compression.LZ4;
+using static BasisNetworkCore.Serializable.SerializableBasis;
 using static SerializableBasis;
 
 namespace Parity;
@@ -104,11 +105,21 @@ public sealed class Client
 
     public int Pending => _received.Count;
 
+    /// Channels whose messages say one thing about one object each. Where several objects change at
+    /// once, both servers go through a hash table, so their order means nothing.
+    private static readonly HashSet<int> Unordered =
+    [
+        BasisNetworkCommons.LoadResourceChannel, BasisNetworkCommons.UnloadResourceChannel, BasisNetworkCommons.ChangeCurrentOwnerRequestChannel,
+        BasisNetworkCommons.ContentShareChannel, BasisNetworkCommons.CameraPIPStateChannel,
+    ];
+
     /// Messages since the last call, grouped by channel. Order within a channel is kept; between
     /// channels neither server promises one.
     public List<string> Take()
     {
-        var lines = _received.OrderBy(m => m.Channel).Select(m => $"{Name} <- {m.Text}").ToList();
+        var lines = _received.GroupBy(m => m.Channel).OrderBy(g => g.Key)
+            .SelectMany(g => Unordered.Contains(g.Key) ? g.OrderBy(m => m.Text, StringComparer.Ordinal) : g.AsEnumerable())
+            .Select(m => $"{Name} <- {m.Text}").ToList();
         _received.Clear();
         return lines;
     }
@@ -121,7 +132,10 @@ public sealed class Client
             {
                 case BasisNetworkCommons.AuthIdentityChannel:
                     if (Identity.Key != null && BasisDIDAuthIdentityClient.RespondToChallenge(_network, Identity.Key, Identity.Did, reader, out var answer))
+                    {
+                        Inventory.Note(_coverage, channel, answer.CopyData());
                         peer.Send(answer, channel, DeliveryMethod.ReliableOrdered);
+                    }
                     return;
                 case BasisNetworkCommons.metaDataChannel:
                     LoggedIn = true;
@@ -164,6 +178,33 @@ public sealed class Client
                     players.Add($"player {id}: {Text.Bytes(batch.Payload[start..records.Position])}");
                 }
                 return players.Order(StringComparer.Ordinal);
+            case BasisNetworkCommons.metaDataChannel:
+                var about = new ServerMetaDataMessage();
+                about.Deserialize(reader);
+                var who = about.ClientMetaDataMessage;
+                return about.GetPermissions().Order(StringComparer.Ordinal).Select(p => $"may {p}").Prepend(
+                    $"{who.playerUUID} \"{who.playerDisplayName}\" {who.playerPlatform} interval={about.SyncInterval}x{about.BaseMultiplier}+{about.IncreaseRate}<{about.SlowestSendRate} limit={about.PeerLimit} "
+                    + $"delta={about.UplinkDeltaEnabled} images={about.ImageShareEgressMegabitsPerSecond}/{about.ImagePickupRangeMeters} server={about.ServerUUID} bits={Convert.ToHexString(about.PermissionsBitset)} left={reader.AvailableBytes}");
+            case BasisNetworkCommons.NetIDAssignsChannel:
+                var ids = new List<string>();
+                for (int count = reader.GetUShort(); count > 0; count--) ids.Add($"{reader.GetString()} = {reader.GetUShort()}");
+                return ids.Order(StringComparer.Ordinal);
+            case BasisNetworkCommons.AdminChannel when body.Length > 1 && body[0] == (byte)AdminRequestMode.GlobalGetProtectionSettings:
+                reader.SkipBytes(1);
+                BasisProtectionSettings.TryRead(reader, out var settings);
+                return settings.Select(s => $"setting {s.Key} \"{s.Group}\" \"{s.Title}\" whole={s.WholeNumber} {s.Min}..{s.Max} = {s.Value} \"{s.Description}\"").Order(StringComparer.Ordinal);
+            case BasisNetworkCommons.AdminChannel when body.Length > 1 && body[0] == (byte)AdminRequestMode.GetPermissions:
+                reader.SkipBytes(1);
+                string Names()
+                {
+                    var names = new string[reader.GetInt()];
+                    for (int i = 0; i < names.Length; i++) names[i] = reader.GetString();
+                    return string.Join(",", names.Order(StringComparer.Ordinal));
+                }
+                var rights = new List<string>();
+                foreach (var kind in new[] { "group", "user" })
+                    for (int count = reader.GetInt(); count > 0; count--) rights.Add($"{kind} {reader.GetString()} [{Names()}] [{Names()}]");
+                return rights.Order(StringComparer.Ordinal);
             case >= BasisNetworkCommons.PluginReliableChannel when body.Length >= 2 && _plugins.TryGetValue(BitConverter.ToUInt16(body), out var known):
                 return [$"{known.Name} {Text.Bytes(body[2..])}"];
             case BasisNetworkCommons.DisconnectionChannel:
@@ -279,9 +320,12 @@ public static class Payload
 
 public static class Text
 {
-    /// Hex, plus the readable part for people.
+    /// Hex, plus the readable part for people. What a server draws at random is masked.
     public static string Bytes(byte[] bytes)
     {
+        var plain = System.Text.Encoding.Latin1.GetString(bytes);
+        var masked = World.Mask(plain);
+        if (masked != plain) return $"\"{new string(masked.Select(c => c is >= ' ' and < (char)127 ? c : '.').ToArray())}\"";
         var readable = new string(bytes.Select(b => b is >= 32 and < 127 ? (char)b : '.').ToArray());
         return $"{Convert.ToHexString(bytes)} \"{readable}\"";
     }

@@ -120,7 +120,7 @@ public static class Scenarios
             w.Step("two players remain", () => (alice, bob) = (w.Join("alice", World.Alice), w.Join("bob", World.Bob)));
             w.Step("bob hears alice", () => { alice.Send(N.AudioRecipientsInvertedChannel, ReliableOrdered, b(0)); w.PumpFor(200); alice.Send(N.VoiceChannel, Sequenced, b(1), b(0), new byte[] { 1, 2, 3 }); });
             byte seq = 0;
-            w.Move("bob sees alice", () => alice.Send(N.PlayerAvatarHighChannel, Sequenced, ++seq, Pose.At(3, 7)));
+            w.Move("both move", () => { alice.Send(N.PlayerAvatarHighChannel, Sequenced, ++seq, Pose.At(3, 7)); bob.Send(N.PlayerAvatarHighChannel, Sequenced, seq, Pose.At(0)); });
         }, ("HowManyDuplicateAuthCanExist", "2"));
         Add("server info", w =>
         {

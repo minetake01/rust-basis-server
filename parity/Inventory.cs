@@ -82,7 +82,7 @@ public static class Inventory
                     break;
             }
         }
-        catch (Exception e) when (e is ArgumentException or IndexOutOfRangeException or KeyNotFoundException)
+        catch (Exception e) when (e is ArgumentException or InvalidOperationException or IndexOutOfRangeException or KeyNotFoundException)
         {
             // Deliberately malformed messages exercise the channel, not a particular kind.
         }

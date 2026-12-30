@@ -121,7 +121,7 @@ public sealed partial class World : IDisposable
             PumpFor(60);
         }
         Settle();
-        Record(name, _clients.SelectMany(c => c.Poses.Select(p => $"{c.Name} sees player {p.Key}: {p.Value}")));
+        Record(name, _clients.Where(c => !c.Disconnected).SelectMany(c => c.Poses.Select(p => $"{c.Name} sees player {p.Key}: {p.Value}")));
     }
 
     public HttpResult Http(int port, string method, string path, string? body = null, string? authorization = $"Bearer {ApiKey}")
@@ -137,11 +137,14 @@ public sealed partial class World : IDisposable
         return new HttpResult((int)response.StatusCode, allow, text);
     }
 
-    /// Ids the server draws at random are the only bytes that may differ.
-    public static string Mask(string text) => RandomId().Replace(text, m => m.Value == ServerId ? m.Value : "<id>");
+    /// Ids the server draws at random and file names with the time in them may differ.
+    public static string Mask(string text) => FileName().Replace(RandomId().Replace(text, m => m.Value == ServerId ? m.Value : "<id>"), "$1_<time>.xml");
 
     [GeneratedRegex("[0-9a-f]{32}")]
     private static partial Regex RandomId();
+
+    [GeneratedRegex("(avatar|world|prop)_[0-9]{17}(_[0-9]+)?\\.xml")]
+    private static partial Regex FileName();
 
     public bool PumpUntil(Func<bool> done, int milliseconds)
     {
@@ -208,7 +211,30 @@ public sealed partial class World : IDisposable
 
 public sealed record HttpResult(int Status, string Allow, string Body)
 {
-    public override string ToString() => World.Mask($"{Status} allow=[{Allow}] {Body}");
+    public override string ToString() => World.Mask($"{Status} allow=[{Allow}] {Normal(Body)}");
+
+    /// JSON may escape characters and write numbers differently, and lists have no fixed order.
+    private static string Normal(string body)
+    {
+        try
+        {
+            using var json = System.Text.Json.JsonDocument.Parse(body);
+            return Normal(json.RootElement);
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return body;
+        }
+    }
+
+    private static string Normal(System.Text.Json.JsonElement value) => value.ValueKind switch
+    {
+        System.Text.Json.JsonValueKind.Object => $"{{{string.Join(",", value.EnumerateObject().Select(p => $"\"{p.Name}\":{Normal(p.Value)}"))}}}",
+        System.Text.Json.JsonValueKind.Array => $"[{string.Join(",", value.EnumerateArray().Select(Normal).Order(StringComparer.Ordinal))}]",
+        System.Text.Json.JsonValueKind.String => $"\"{value.GetString()}\"",
+        System.Text.Json.JsonValueKind.Number => value.GetDouble().ToString(System.Globalization.CultureInfo.InvariantCulture),
+        _ => value.GetRawText(),
+    };
 }
 
 /// The two builds under comparison.
