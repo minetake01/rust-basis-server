@@ -123,6 +123,9 @@ impl ContentKeys {
         let mut out = Outbox::new();
         // Malformed messages are dropped, as in the C# relay.
         let _ = self.dispatch(peer, data, connected, now, &mut out);
+        if matches!(data.first(), Some(&(OP_OWN | OP_HAVE | OP_GRANT | OP_DENY))) {
+            self.mark_waiting_for(peer);
+        }
         let dirty = std::mem::take(&mut self.dirty);
         self.pump(&mut out, Some(&dirty));
         out
@@ -393,6 +396,35 @@ impl ContentKeys {
         }
     }
 
+    /// Marks the oldest waiting asks `holder` can serve, one per free slot (C# `PumpFreed`).
+    /// Marking more would only make `pump` re-check asks that still have to wait.
+    fn mark_waiting_for(&mut self, holder: u16) {
+        let assigned = |a: &&Ask| a.holder.is_some_and(|(p, _)| p == holder);
+        let inflight = self.asks.iter().filter(assigned).count();
+        let free = MAX_INFLIGHT_PER_HOLDER.saturating_sub(inflight);
+        if free == 0 {
+            return;
+        }
+        let mut holds: HashMap<Id, bool> = HashMap::new();
+        let waiting: Vec<(u16, u32)> = self
+            .asks
+            .iter()
+            .filter(|a| a.holder.is_none() && a.requester != holder && !a.tried.contains(&holder))
+            .filter(|a| {
+                self.commit_of(a).is_some_and(|commit| {
+                    *holds.entry(commit).or_insert_with(|| {
+                        self.holders
+                            .get(&commit)
+                            .is_some_and(|list| list.contains(&holder))
+                    })
+                })
+            })
+            .take(free)
+            .map(|a| (a.requester, a.request_id))
+            .collect();
+        self.dirty.extend(waiting);
+    }
+
     /// Assigns unassigned requests to the least loaded eligible holder. With
     /// `only`, restricts assignment to those asks (the ones a message may have
     /// unblocked); load accounting still covers every assigned ask.
@@ -529,6 +561,68 @@ mod tests {
         grant.put_bytes(&[6; 20]);
         let relayed = keys.handle(1, &grant.into_vec(), &peers(), now);
         assert_eq!(relayed[0].1[9..25], COMMIT);
+    }
+
+    fn numbered_request(request_id: u32) -> Vec<u8> {
+        let mut data = request(1);
+        data[1..5].copy_from_slice(&request_id.to_le_bytes());
+        data
+    }
+
+    /// Peer 1 owns the content and is at its limit; `waiting` more requests are queued.
+    fn full_holder(waiting: usize) -> (ContentKeys, Instant) {
+        let (mut keys, now) = (ContentKeys::default(), Instant::now());
+        keys.handle(1, &own(), &peers(), now);
+        for id in 0..MAX_INFLIGHT_PER_HOLDER + waiting {
+            let out = keys.handle(2, &numbered_request(id as u32), &peers(), now);
+            assert_eq!(out.len(), usize::from(id < MAX_INFLIGHT_PER_HOLDER));
+        }
+        (keys, now)
+    }
+
+    /// `(holder, request id)` of every request forwarded in `out`.
+    fn forwarded(out: &Outbox) -> Vec<(u16, u32)> {
+        out.iter()
+            .filter(|(_, m)| m[2] == OP_REQUEST)
+            .map(|(p, m)| (*p, u32::from_le_bytes(m[5..9].try_into().unwrap())))
+            .collect()
+    }
+
+    #[test]
+    fn grant_hands_the_freed_slot_to_the_oldest_waiting_request() {
+        let (mut keys, now) = full_holder(2);
+        let mut grant = Writer::new();
+        grant.put_u8(OP_GRANT);
+        grant.put_u16(2);
+        grant.put_u32(0);
+        grant.put_bytes(&[4; 32]);
+        grant.put_bytes(&[5; 12]);
+        grant.put_u16(20);
+        grant.put_bytes(&[6; 20]);
+        let out = keys.handle(1, &grant.into_vec(), &peers(), now);
+        assert_eq!(forwarded(&out), [(1, 8)]);
+    }
+
+    #[test]
+    fn denial_hands_the_freed_slot_to_the_oldest_waiting_request() {
+        let (mut keys, now) = full_holder(2);
+        let mut denial = Writer::new();
+        denial.put_u8(OP_DENY);
+        denial.put_u16(2);
+        denial.put_u32(0);
+        denial.put_u8(UNAVAILABLE);
+        let out = keys.handle(1, &denial.into_vec(), &peers(), now);
+        assert_eq!(forwarded(&out), [(1, 8)]);
+    }
+
+    #[test]
+    fn new_holder_takes_waiting_requests_up_to_its_limit() {
+        let (mut keys, now) = full_holder(10);
+        let have = [&[OP_HAVE][..], &COMMIT].concat();
+        let out = keys.handle(3, &have, &peers(), now);
+        let expected: Vec<(u16, u32)> = (8..16).map(|id| (3, id)).collect();
+        assert_eq!(forwarded(&out), expected);
+        assert!(keys.handle(3, &have, &peers(), now).is_empty());
     }
 
     #[test]

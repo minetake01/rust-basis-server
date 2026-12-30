@@ -54,8 +54,18 @@ fn scratch_dir(name: &str) -> PathBuf {
 /// Some sandboxes forbid UDP send entirely (EPERM on loopback). The UDP contract
 /// tests cannot run there; skip loudly instead of failing on the environment.
 fn udp_send_permitted() -> bool {
-    let Ok(socket) = UdpSocket::bind("127.0.0.1:0") else {
-        return false;
+    let socket = match UdpSocket::bind("127.0.0.1:0") {
+        Ok(socket) => socket,
+        Err(e) => {
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "UDP bind not permitted in CI ({e})"
+            );
+            eprintln!(
+                "skipping UDP contract test: UDP bind not permitted in this environment ({e})"
+            );
+            return false;
+        }
     };
     match socket.send_to(&[0u8], "127.0.0.1:9") {
         Ok(_) => true,
