@@ -160,6 +160,7 @@ settings! {
     LowQualityDistance low_quality_distance: f32 = 40.0;
     OverrideAutoDiscoveryOfIpv override_addresses: bool = false;
     IPv4Address ipv4_address: String = "0.0.0.0".into();
+    IPv6Address ipv6_address: String = "::".into();
     Password password: String = "default_password".into();
     UseAuth use_auth: bool = true;
     UseAuthIdentity use_auth_identity: bool = true;
@@ -287,6 +288,9 @@ settings! {
     MaxHeldFragmentMegabytesPerPeer max_held_fragment_megabytes: i32 = 32;
     MaxQueuedReliableMegabytesPerPeer max_queued_reliable_megabytes: i32 = 128;
     ShutdownLingerMs shutdown_linger_ms: i32 = 3000;
+    IPv6Enabled ipv6_enabled: bool = true;
+    NatPunchEnabled nat_punch_enabled: bool = true;
+    NatPortPredictionRange nat_port_prediction: i32 = 32;
     ConnectCookieMode connect_cookie_mode: i32 = 1;
     ConnectCookieAutoRequestsPerSecond connect_cookie_auto_requests_per_second: i32 = 100;
     // Not a C# setting: turns the quality tiers off.
@@ -303,6 +307,9 @@ const TRANSPORT: &[&str] = &[
     "MaxHeldFragmentMegabytesPerPeer",
     "MaxQueuedReliableMegabytesPerPeer",
     "ShutdownLingerMs",
+    "IPv6Enabled",
+    "NatPunchEnabled",
+    "NatPortPredictionRange",
     "ConnectCookieMode",
     "ConnectCookieAutoRequestsPerSecond",
 ];
@@ -314,7 +321,6 @@ const NOT_USED: &[(&str, &str)] = &[
         "PortMapping",
         "opening the port on a router (UPnP) is not implemented",
     ),
-    ("IPv6Address", "this server listens on IPv4 only"),
     ("NetworkStackId", "LiteNetLib is the only transport"),
     ("EnableConsole", "there is no console; use basisctl"),
     ("StorageConnectionString", "there is no database storage"),

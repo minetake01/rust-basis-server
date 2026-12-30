@@ -54,7 +54,7 @@ public sealed class Client
     /// Reads plugin messages before they are recorded.
     public Action<string, byte[]>? OnPlugin;
 
-    public Client(string name, Identity identity, int port, string password, HashSet<string> coverage, string platform = "WindowsPlayer")
+    public Client(string name, Identity identity, int port, string password, HashSet<string> coverage, string platform = "WindowsPlayer", string host = "127.0.0.1")
     {
         Name = name;
         Identity = identity;
@@ -66,7 +66,7 @@ public sealed class Client
             localAvatarSyncMessage = new LocalAvatarSyncMessage { array = new byte[Pose.Size], DataQualityLevel = 3 },
         };
         var config = new Configuration { NetworkStackId = BasisNetworkStackRegistry.LiteNetLibId };
-        Peer = _network.StartClient("127.0.0.1", port, ready, Encoding.UTF8.GetBytes(password), BasisNetworkApplication.DefaultCompanyName,
+        Peer = _network.StartClient(host, port, ready, Encoding.UTF8.GetBytes(password), BasisNetworkApplication.DefaultCompanyName,
             BasisNetworkApplication.DefaultProductName, config, manualMode: true, attachHandlers: listener =>
             {
                 listener.NetworkReceiveEvent += OnReceive;

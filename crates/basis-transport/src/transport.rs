@@ -48,6 +48,7 @@ use relays::{RELIABLE_ORDERED, UNRELIABLE};
 
 const PROP_UNRELIABLE: u8 = 0;
 const PROP_CHANNELED: u8 = 1;
+const PROP_NAT_MESSAGE: u8 = 16;
 const PROP_COMPACT_MERGED: u8 = 18;
 const PROP_CONNECT_COOKIE: u8 = 19;
 const PROP_ACK: u8 = 2;
@@ -257,6 +258,43 @@ impl Peer {
     }
 }
 
+/// Like C#, goes on without IPv6 if it cannot be had. An address given for IPv4 alone means just
+/// that one.
+fn bind_v6(c: &ServerConfig, port: u16) -> Option<UdpSocket> {
+    use socket2::{Domain, Protocol, Socket, Type};
+    use std::net::Ipv6Addr;
+    let ip = if c.override_addresses {
+        c.ipv6_address.parse().unwrap_or_else(|_| {
+            let given = &c.ipv6_address;
+            warn!("Failed to parse IPv6 bind address '{given}', falling back to [::]");
+            Ipv6Addr::UNSPECIFIED
+        })
+    } else if c.bind == "0.0.0.0" {
+        Ipv6Addr::UNSPECIFIED
+    } else {
+        return None;
+    };
+    if !c.ipv6_enabled {
+        return None;
+    }
+    let bind = || -> io::Result<UdpSocket> {
+        let socket = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP))?;
+        socket.set_only_v6(true)?;
+        socket.bind(&SocketAddr::from((ip, port)).into())?;
+        Ok(socket.into())
+    };
+    match bind() {
+        Ok(socket) => {
+            info!("  IPv6 bind: [{ip}]");
+            Some(socket)
+        }
+        Err(e) => {
+            warn!("Not listening on IPv6: {e}");
+            None
+        }
+    }
+}
+
 /// As a limit in bytes; zero or less means none.
 fn megabytes(count: i32) -> usize {
     match count {
@@ -396,6 +434,8 @@ const CLOSING_INTERVAL: Duration = Duration::from_millis(300);
 
 pub struct Server {
     socket: UdpSocket,
+    /// The same port for IPv6, if this machine has it.
+    socket_v6: Option<UdpSocket>,
     /// Also holds the current state of every lock and limit an admin can change.
     config: ServerConfig,
     peers: HashMap<SocketAddr, Peer>,
@@ -484,6 +524,7 @@ impl Server {
         admin::sanitize(&mut config);
         let addr = format!("{}:{}", config.bind, config.port);
         let socket = UdpSocket::bind(&addr)?;
+        let socket_v6 = bind_v6(&config, socket.local_addr()?.port());
         let stats = Arc::new(HealthStats::new());
         let visitors = Arc::new(AtomicUsize::new(0));
         let health_players = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -548,6 +589,7 @@ impl Server {
         let now = Instant::now();
         let mut server = Self {
             socket,
+            socket_v6,
             peers: HashMap::new(),
             peer_ids: PeerIds::default(),
             connect_guard: ConnectGuard::default(),
@@ -770,7 +812,11 @@ impl Server {
     }
 
     pub fn run(&mut self) -> io::Result<()> {
-        let inbound = Inbound::start(self.socket.try_clone()?)?;
+        let mut sockets = vec![self.socket.try_clone()?];
+        if let Some(socket) = &self.socket_v6 {
+            sockets.push(socket.try_clone()?);
+        }
+        let inbound = Inbound::start(sockets)?;
         loop {
             let iteration = Instant::now();
             if self
@@ -881,6 +927,17 @@ impl Server {
         }
         let property = data[0] & 0x1F;
         let conn = (data[0] >> 5) & 0x03;
+
+        if property == PROP_NAT_MESSAGE {
+            // From a socket of its own, so from no address we know.
+            let prediction = self.config.nat_port_prediction.clamp(0, 255) as u8;
+            if self.config.nat_punch_enabled {
+                for (to, message) in self.p2p.introduce(addr, &data[1..], prediction) {
+                    self.send_raw(&[&[PROP_NAT_MESSAGE][..], &message].concat(), to);
+                }
+            }
+            return Ok(());
+        }
 
         if property == PROP_CONNECT_REQUEST {
             return self.handle_connect_request(data, addr, conn);
@@ -1266,7 +1323,12 @@ impl Server {
             self.test_outbox.lock().unwrap().push((addr, data.to_vec()));
         }
         #[cfg(not(test))]
-        if let Err(e) = self.socket.send_to(data, addr) {
+        let socket = match &self.socket_v6 {
+            Some(socket) if addr.is_ipv6() => socket,
+            _ => &self.socket,
+        };
+        #[cfg(not(test))]
+        if let Err(e) = socket.send_to(data, addr) {
             // Reliable packets are repeated, and an address nobody answers from times out.
             debug!("sending to {addr} failed: {e}");
             self.stats.send_failures.fetch_add(1, Ordering::Relaxed);

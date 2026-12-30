@@ -286,6 +286,61 @@ public static partial class Scenarios
         });
     }
 
+    // ------------------------------------------------------------------ direct links
+
+    private static void DirectLinks()
+    {
+        Add("introduction", w =>
+        {
+            var (_, alice, bob) = w.Crowd();
+            void Signal(string step, Client from, byte op, int other) => w.Step(step, () => from.Send(N.P2PChannel, ReliableOrdered, Wire(writer => { writer.Put(op); new BasisP2PSignalMessage { otherPlayerId = u(other), sessionToken = "token" }.Serialize(writer); })));
+            var sockets = new List<(string Name, LiteNetLib.NetManager Net)>();
+            var seen = new List<string>();
+            LiteNetLib.NetManager Open(string name)
+            {
+                var listener = new LiteNetLib.EventBasedNatPunchListener();
+                var net = new LiteNetLib.NetManager(new LiteNetLib.EventBasedNetListener()) { NatPunchEnabled = true };
+                listener.NatIntroductionSuccess += (from, type, token) => seen.Add($"{name} reached by {sockets.First(s => s.Net.LocalPort == from.Port).Name} at a {(IPAddress.IsLoopback(from.Address) ? "loopback" : "network")} address, {type} {token}");
+                net.Start();
+                net.NatPunchModule.Init(listener);
+                sockets.Add((name, net));
+                return net;
+            }
+            var (a, b, c) = (Open("alice"), Open("bob"), Open("carol"));
+            void Punch(string step, params (LiteNetLib.NetManager Net, string Token)[] who)
+            {
+                foreach (var (net, token) in who) net.NatPunchModule.SendNatIntroduceRequest("127.0.0.1", w.Port, token);
+                for (int i = 0; i < 25; i++)
+                {
+                    w.PumpFor(20);
+                    foreach (var (_, net) in sockets) net.NatPunchModule.PollEvents();
+                }
+                w.Record(step, seen.Distinct().Order(StringComparer.Ordinal));
+                seen.Clear();
+            }
+            try
+            {
+                Punch("no session", (a, "token"), (b, "token"));
+                Signal("request", alice, N.P2PSub_Request, 2);
+                Punch("not accepted", (a, "token"), (b, "token"));
+                Signal("accept", bob, N.P2PSub_Accept, 1);
+                Punch("one", (a, "token"));
+                Punch("the same again", (a, "token"));
+                Punch("both", (b, "token"));
+                Punch("a third", (c, "token"));
+                Punch("again", (a, "token"), (b, "token"));
+                Signal("link lost", alice, N.P2PSub_LinkLost, 2);
+                Punch("one after the loss", (a, "token"));
+                Punch("other token", (b, "tokem"));
+                Punch("both after the loss", (b, "token"));
+            }
+            finally
+            {
+                foreach (var (_, net) in sockets) net.Stop();
+            }
+        });
+    }
+
     // ------------------------------------------------------------------ restarts
 
     /// What a server keeps on disk must mean the same to the next one, whoever wrote it.

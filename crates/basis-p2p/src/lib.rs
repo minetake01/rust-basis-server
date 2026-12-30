@@ -1,9 +1,13 @@
-//! Port of the signalling half of C# `BasisServerP2PBroker`: players agree on a direct link
-//! through the server, and once both report it up, the server stops relaying between them.
-//! Introducing the two to each other through their routers is not implemented.
+//! Port of C# `BasisServerP2PBroker`: players agree on a direct link through the server, which
+//! introduces them to each other. Once both report the link up, the server stops relaying
+//! between them.
 
 use basis_wire::{Reader, WireResult, Writer};
+use introduction::Meeting;
 use std::collections::{HashMap, HashSet};
+use std::net::SocketAddr;
+
+pub mod introduction;
 
 pub const P2P_CHANNEL: u8 = 54;
 pub const SUB_REQUEST: u8 = 0;
@@ -61,6 +65,8 @@ struct Session {
     target: u16,
     initiator_up: bool,
     target_up: bool,
+    accepted: bool,
+    meeting: Meeting,
 }
 
 impl Session {
@@ -155,6 +161,8 @@ impl Broker {
             target: other,
             initiator_up: false,
             target_up: false,
+            accepted: false,
+            meeting: Meeting::default(),
         };
         self.remove_session(&token);
         self.sessions.insert(token.clone(), session);
@@ -172,10 +180,12 @@ impl Broker {
         let Signal {
             other, token, key, ..
         } = message;
-        let session = self.sessions.get(&token);
-        if !session.is_some_and(|s| (s.target, s.initiator) == (from, other)) {
+        let session = self.sessions.get_mut(&token);
+        let session = session.filter(|s| (s.target, s.initiator) == (from, other));
+        let Some(session) = session else {
             return Vec::new();
-        }
+        };
+        session.accepted = true;
         if !is_here(other) {
             self.remove_session(&token);
         }
@@ -214,9 +224,30 @@ impl Broker {
                 self.offloaded.remove(&session.pair());
             }
             (session.initiator_up, session.target_up) = (false, false);
+            session.accepted = true;
+            session.meeting.reset();
         }
         let Signal { other, token, .. } = message;
         vec![signal(other, SUB_LINK_LOST, &token, from, None)]
+    }
+
+    /// A client behind `external` wants to be introduced to the other one of its session. Returns
+    /// what to send where.
+    pub fn introduce(
+        &mut self,
+        external: SocketAddr,
+        message: &[u8],
+        prediction: u8,
+    ) -> Vec<(SocketAddr, Vec<u8>)> {
+        let Some((internal, token)) = introduction::parse_request(message) else {
+            return Vec::new();
+        };
+        let session = self.sessions.get_mut(&token);
+        let Some(session) = session.filter(|session| session.accepted) else {
+            return Vec::new();
+        };
+        let meeting = &mut session.meeting;
+        meeting.arrive(internal, external, &token, prediction)
     }
 
     /// Ends every session of a player who left and tells the players at the other end.

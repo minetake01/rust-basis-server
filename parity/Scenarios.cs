@@ -34,6 +34,7 @@ public static partial class Scenarios
         Administration();
         PluginMessages();
         SharedMedia();
+        DirectLinks();
         Restarts();
         Http();
     }
@@ -47,6 +48,11 @@ public static partial class Scenarios
             w.Step("admin arrives", () => w.Join("admin", World.Admin));
             w.Step("alice arrives", () => w.Join("alice", World.Alice));
             w.Step("bob arrives", () => w.Join("bob", World.Bob, platform: "Headless"));
+        });
+        Add("arrival over IPv6", w =>
+        {
+            w.Step("alice arrives", () => w.Join("alice", World.Alice, host: "::1"));
+            w.Step("bob arrives", () => w.Join("bob", World.Bob));
         });
         // A setting added upstream, or a default changed there, shows up here.
         Add("files of a new server", w =>

@@ -99,9 +99,9 @@ public sealed partial class World : IDisposable
     }
 
     /// Connects and, unless told otherwise, waits for the login. Ids are handed out in order.
-    public Client Join(string name, Identity identity, bool wait = true, string password = Password, string platform = "WindowsPlayer")
+    public Client Join(string name, Identity identity, bool wait = true, string password = Password, string platform = "WindowsPlayer", string host = "127.0.0.1")
     {
-        var client = new Client(name, identity, Port, password, Coverage, platform);
+        var client = new Client(name, identity, Port, password, Coverage, platform, host);
         _clients.Add(client);
         if (wait && !PumpUntil(() => client.LoggedIn, 15_000)) throw new InvalidOperationException($"{name} could not log in to the {Kind} server:\n{ServerLog}");
         return client;
@@ -131,7 +131,8 @@ public sealed partial class World : IDisposable
         Record(name, _clients.SelectMany(c => c.Take()));
     }
 
-    /// Records the settings in a file the server keeps, comments included, however it is laid out.
+    /// Records the settings in a file the server keeps, comments included, however it is laid out
+    /// and whichever way round its lists are.
     public void File(string name)
     {
         var lines = new List<string>();
@@ -141,12 +142,12 @@ public sealed partial class World : IDisposable
             {
                 if (node is System.Xml.Linq.XComment comment) lines.Add($"{path} <!--{comment.Value.Trim()}-->");
                 if (node is not System.Xml.Linq.XElement element) continue;
-                if (!element.HasElements) lines.Add($"{path}/{element.Name} = {element.Value.Trim()}");
-                else Read(element, $"{path}/{element.Name}");
+                if (!element.HasElements) lines.Add($"{path}/{element.Name}{string.Concat(element.Attributes().Where(a => !a.IsNamespaceDeclaration).Select(a => $"[{a.Name}={a.Value}]"))} = {element.Value.Trim()}");
+                else Read(element, $"{path}/{element.Name}{string.Concat(element.Attributes().Where(a => !a.IsNamespaceDeclaration).Select(a => $"[{a.Name}={a.Value}]"))}");
             }
         }
         Read(System.Xml.Linq.XDocument.Load(Path.Combine(Directory, name)), "");
-        Record(name, lines.Select(Mask));
+        Record(name, lines.Select(Mask).Order(StringComparer.Ordinal));
     }
 
     public void Record(string name, IEnumerable<string> seen) => Transcript.Add((name, seen.ToList()));
