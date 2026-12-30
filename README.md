@@ -133,8 +133,9 @@ requests. Not yet verified against a real protocol 59 client.
   C# `[CPU/POP]` worker/tier strings are not reproduced; this server has no GC and no worker pools.
 - The full `basisctl` command set (status, players, help, shutdown, and `attach` log streaming are implemented) and
   attached-console log streaming.
-- The full LiteNetLib retransmission window and backoff. A basic 100 ms / five-attempt
-  resend queue is implemented, but not the complete LiteNetLib window and congestion behavior.
+- LiteNetLib reliable delivery: 128-packet window, selective acknowledgements, in-order delivery,
+  fragment reassembly limits, and resends after 25 ms + 2.1 x round-trip time until acknowledged.
+  Peers are dropped after 30 s of silence. MTU discovery is not implemented; packets stay at 1024 bytes.
 
 ## Workspace layout
 
@@ -206,7 +207,7 @@ avatar frames and voice; the console reports:
 The scene line is from a late joiner: it received the scene state cached from the client that
 joined earlier.
 
-The same headless process can be killed after connecting; within the 5s LiteNetLib-style liveness
+The same headless process can be killed after connecting; within the 30s LiteNetLib liveness
 window the server emits:
 
 ```text

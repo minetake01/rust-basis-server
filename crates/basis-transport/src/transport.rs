@@ -4,6 +4,7 @@ use crate::content_keys;
 use crate::locks::GlobalLocks;
 use crate::moderation::BanStore;
 use crate::mutes::MuteStore;
+use crate::reliable::{Fragments, Receiver, RoundTrip, Sender};
 use basis_avatar::repack;
 use basis_config::ServerConfig;
 use basis_health::{HealthConfig, HealthStats};
@@ -38,20 +39,15 @@ const PROP_SHUTDOWN_OK: u8 = 13;
 const PROP_PEER_NOT_FOUND: u8 = 14;
 
 const PROTOCOL_ID: i32 = 14;
-const MAX_SEQUENCE: u16 = 32768;
 const DEFAULT_MTU: usize = 1024;
 const RX_BUFFER_BYTES: usize = 65535;
 const CHANNELED_HEADER: usize = 4;
 const FRAGMENT_HEADER: usize = 6;
-
-#[derive(Debug)]
-struct PendingReliable {
-    seq: u16,
-    channel: u8,
-    packet: Vec<u8>,
-    sent: Instant,
-    attempts: u8,
-}
+/// C# `NetworkIntervalPoll`: how often resends, pings and timeouts are looked at.
+const UPDATE_INTERVAL: Duration = Duration::from_millis(15);
+/// C# `LNLTransportConfig.DisconnectTimeout` and `MaxQueuedReliableMegabytesPerPeer`.
+const DISCONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_QUEUED_RELIABLE_BYTES: usize = 128 * 1024 * 1024;
 
 fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
     let dx = a[0] - b[0];
@@ -96,12 +92,6 @@ fn avatar_channel(quality: AvatarQuality, has_additional: bool) -> u8 {
         (AvatarQuality::VeryLow, false) => PLAYER_AVATAR_VERY_LOW_CHANNEL,
         (AvatarQuality::VeryLow, true) => PLAYER_AVATAR_VERY_LOW_ADDITIONAL_CHANNEL,
     }
-}
-
-#[derive(Debug)]
-struct Fragmented {
-    total: u16,
-    parts: Vec<Option<Vec<u8>>>,
 }
 
 fn load_default_library() -> (Vec<ServerLibraryItem>, Vec<u8>) {
@@ -201,7 +191,9 @@ struct PreloadSession {
 
 impl PreloadSession {
     fn complete(&self) -> bool {
-        self.ready.len() + self.failed.len() >= self.expected.len()
+        self.expected
+            .iter()
+            .all(|id| self.ready.contains(id) || self.failed.contains(id))
     }
 }
 
@@ -241,7 +233,6 @@ struct Peer {
     connect_time: i64,
     connected_at: Instant,
     last_seen: Instant,
-    reliable: Vec<PendingReliable>,
     connection_num: u8,
     _remote_id: i32,
     authenticated: bool,
@@ -261,14 +252,17 @@ struct Peer {
     payload_hash: [u8; 32],
     protocol: u16,
     inbound_cipher: Option<basis_crypto::PacketCipher>,
+    /// A sealed packet has arrived, so the client has the key and seals everything.
+    inbound_proven: bool,
     voice_recipients: Option<Vec<u16>>,
     chat_rate: TokenBucket,
     typing_rate: TokenBucket,
     jiggle_rate: TokenBucket,
     next_fragment_id: u16,
-    out_seq: HashMap<u8, u16>,
-    in_seq: HashMap<u8, u16>,
-    fragments: HashMap<u16, Fragmented>,
+    senders: HashMap<u8, Sender>,
+    receivers: HashMap<u8, Receiver>,
+    fragments: Fragments,
+    round_trip: RoundTrip,
 }
 
 impl Peer {
@@ -285,7 +279,6 @@ impl Peer {
             connect_time,
             connected_at: Instant::now(),
             last_seen: Instant::now(),
-            reliable: Vec::new(),
             connection_num,
             _remote_id: remote_id,
             authenticated: false,
@@ -305,14 +298,16 @@ impl Peer {
             payload_hash: [0u8; 32],
             protocol: PROTOCOL_VERSION,
             inbound_cipher: None,
+            inbound_proven: false,
             voice_recipients: None,
             chat_rate: TokenBucket::new(2.0, 6.0),
             typing_rate: TokenBucket::new(2.0, 8.0),
             jiggle_rate: TokenBucket::new(8.0, 16.0),
             next_fragment_id: 0,
-            out_seq: HashMap::new(),
-            in_seq: HashMap::new(),
-            fragments: HashMap::new(),
+            senders: HashMap::new(),
+            receivers: HashMap::new(),
+            fragments: Fragments::default(),
+            round_trip: RoundTrip::new(Instant::now()),
         }
     }
 
@@ -332,13 +327,6 @@ impl Peer {
         out.extend_from_slice(&self.avatar_change_raw);
         out.extend_from_slice(&self.latest_sync_raw);
         out
-    }
-
-    fn next_out_seq(&mut self, channel_id: u8) -> u16 {
-        let slot = self.out_seq.entry(channel_id).or_insert(0);
-        let seq = *slot;
-        *slot = (seq + 1) % MAX_SEQUENCE;
-        seq
     }
 }
 
@@ -586,6 +574,7 @@ pub struct Server {
     ownership: HashMap<String, u16>,
     resources: HashMap<String, Vec<u8>>,
     preload_sessions: HashMap<String, PreloadSession>,
+    next_update: Instant,
     next_net_id: u16,
     network_id_counter: i32,
     /// Test-only capture of outgoing datagrams, so unit tests do not need a real UDP path
@@ -598,7 +587,7 @@ impl Server {
     pub fn bind(config: ServerConfig) -> io::Result<Self> {
         let addr = format!("{}:{}", config.bind, config.port);
         let socket = UdpSocket::bind(&addr)?;
-        socket.set_read_timeout(Some(Duration::from_millis(500)))?;
+        socket.set_read_timeout(Some(UPDATE_INTERVAL))?;
         let stats = Arc::new(HealthStats::new());
         let visitors = Arc::new(AtomicUsize::new(0));
         let health_players = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -741,6 +730,7 @@ impl Server {
             ownership: HashMap::new(),
             resources: HashMap::new(),
             preload_sessions: HashMap::new(),
+            next_update: Instant::now(),
             next_net_id: 1,
             network_id_counter: -1,
             #[cfg(test)]
@@ -762,7 +752,7 @@ impl Server {
                     net_id,
                     url: resource.url,
                     persistent: false,
-                    admin_locked: false,
+                    admin_locked: true,
                     strategy: 0,
                 });
             }
@@ -790,9 +780,21 @@ impl Server {
         let Some(peer) = self.peers.get_mut(&addr) else {
             return true;
         };
-        match peer.inbound_cipher.as_mut() {
-            Some(cipher) => cipher.open(datagram),
-            None => true,
+        let Some(cipher) = peer.inbound_cipher.as_mut() else {
+            return true;
+        };
+        if cipher.open(datagram) {
+            peer.inbound_proven = true;
+            return true;
+        }
+        // C# `BasisPeerCipherLayer`: the client seals nothing before it has the challenge. Until
+        // then its connection retries and acks must get through, or one lost packet ends the login.
+        match datagram.first().map(|header| header & 0x1F) {
+            None | Some(PROP_UNRELIABLE | PROP_CHANNELED | PROP_MERGED | PROP_COMPACT_MERGED) => {
+                false
+            }
+            Some(PROP_SHUTDOWN_OK) => true,
+            Some(_) => !peer.inbound_proven,
         }
     }
 
@@ -802,7 +804,11 @@ impl Server {
             .peers
             .values()
             .filter(|peer| {
-                peer.authenticated && now.duration_since(peer.last_seen) >= Duration::from_secs(5)
+                let queued: usize = peer.senders.values().map(Sender::queued_bytes).sum();
+                peer.authenticated
+                    && (now.duration_since(peer.last_seen) > DISCONNECT_TIMEOUT
+                        || peer.fragments.exceeded()
+                        || queued > MAX_QUEUED_RELIABLE_BYTES)
             })
             .map(|peer| (peer.endpoint, peer.id))
             .collect();
@@ -814,6 +820,7 @@ impl Server {
                 info!("Peer removed: {id}");
                 let actions = self.p2p.remove_peer(id);
                 self.relay_p2p(actions);
+                self.release_player_objects(&peer.did, id);
                 self.remove_control_player(id);
                 self.broadcast_departure(id);
                 self.reset_network_id_if_empty();
@@ -872,11 +879,14 @@ impl Server {
             {
                 return Ok(());
             }
-            self.sweep_reliable();
+            if iteration >= self.next_update {
+                self.next_update = iteration + UPDATE_INTERVAL;
+                self.update_peers(iteration);
+                self.reap_stale_peers();
+            }
             self.flush_bundle_queues();
             self.flush_pending_auth();
             self.reap_auth_timeouts();
-            self.reap_stale_peers();
             self.flush_world_commands();
             self.flush_pending_world_unload();
             self.reap_preload_sessions();
@@ -925,7 +935,12 @@ impl Server {
             .values()
             .filter(|peer| peer.authenticated)
             .count();
-        let reliable_queue = self.peers.values().map(|peer| peer.reliable.len()).sum();
+        let reliable_queue = self
+            .peers
+            .values()
+            .flat_map(|peer| peer.senders.values())
+            .map(Sender::len)
+            .sum();
         let mut bundle_messages = 0;
         let mut bundle_bytes = 0;
         for target in self.bundle_queue.targets() {
@@ -1007,7 +1022,12 @@ impl Server {
             PROP_CHANNELED => self.handle_channeled(addr, data)?,
             PROP_ACK => self.handle_ack(addr, data)?,
             PROP_PING => self.handle_ping(addr, data)?,
-            PROP_PONG => {}
+            PROP_PONG => {
+                if let (Some(peer), true) = (self.peers.get_mut(&addr), data.len() >= 3) {
+                    let sequence = u16::from_le_bytes([data[1], data[2]]);
+                    peer.round_trip.pong(sequence, Instant::now());
+                }
+            }
             PROP_DISCONNECT => {
                 if let Some(peer) = self.peers.remove(&addr) {
                     self.crash_seen.remove(&peer.did);
@@ -1017,6 +1037,7 @@ impl Server {
                         info!("Peer removed: {}", peer.id);
                         let actions = self.p2p.remove_peer(peer.id);
                         self.relay_p2p(actions);
+                        self.release_player_objects(&peer.did, peer.id);
                         self.remove_control_player(peer.id);
                         self.broadcast_departure(peer.id);
                         self.reset_network_id_if_empty();
@@ -1293,6 +1314,7 @@ impl Server {
         }
         Ok(())
     }
+
     fn complete_auth(&mut self, addr: SocketAddr) -> Result<(), String> {
         if self.banned_ips.contains(&addr.ip()) {
             return Err("IP banned".into());
@@ -1543,110 +1565,32 @@ impl Server {
         // SAFETY: the 4-byte Channeled header was checked above.
         let seq = unsafe { fast::read_u16_le_unchecked(data, 1) };
         let channel_id = data[3];
-        if channel_id > 63 {
-            let dump = data
-                .iter()
-                .take(24)
-                .map(|b| format!("{b:02x}"))
-                .collect::<Vec<_>>()
-                .join(" ");
-            debug!("high channel {channel_id} from {addr} seq={seq}: {dump}");
+        let now = Instant::now();
+        let peer = self.peers.get_mut(&addr).ok_or("peer vanished")?;
+        let received = peer
+            .receivers
+            .entry(channel_id)
+            .or_insert_with(|| Receiver::new(channel_id))
+            .receive(seq, data);
+        let messages: Vec<Vec<u8>> = received
+            .deliver
+            .iter()
+            .filter_map(|packet| peer.fragments.accept(packet, now))
+            .collect();
+        if let Some((sequence, bits)) = received.ack {
+            self.send_ack(addr, sequence, channel_id, &bits)?;
         }
-        if seq >= MAX_SEQUENCE {
-            return Ok(());
-        }
-        self.send_ack(addr, seq, channel_id)?;
-
-        let fragmented = data[0] & 0x80 != 0;
-        if fragmented {
-            if data.len() < CHANNELED_HEADER + FRAGMENT_HEADER {
-                return Ok(());
+        for message in messages {
+            // A failed login removes the peer; `dispatch_app` ignores what follows. Any other
+            // error concerns one message only, and the rest has already been acknowledged.
+            if let Err(e) = self.dispatch_app(addr, channel_id / 4, &message, true) {
+                debug!(
+                    "message on channel {} from {addr} rejected: {e}",
+                    channel_id / 4
+                );
             }
-            // SAFETY: the fragment header is 6 bytes and was checked above.
-            let frag_id = unsafe { fast::read_u16_le_unchecked(data, 4) };
-            let part = unsafe { fast::read_u16_le_unchecked(data, 6) };
-            let total = unsafe { fast::read_u16_le_unchecked(data, 8) };
-            if total == 0 || part >= total {
-                return Ok(());
-            }
-            let payload = data[CHANNELED_HEADER + FRAGMENT_HEADER..].to_vec();
-            let entry = self
-                .peers
-                .get_mut(&addr)
-                .ok_or("peer vanished")?
-                .fragments
-                .entry(frag_id)
-                .or_insert_with(|| Fragmented {
-                    total,
-                    parts: vec![None; total as usize],
-                });
-            if entry.total != total || entry.parts.len() != total as usize {
-                *entry = Fragmented {
-                    total,
-                    parts: vec![None; total as usize],
-                };
-            }
-            entry.parts[part as usize] = Some(payload);
-            if entry.parts.iter().all(|p| p.is_some()) {
-                let parts = std::mem::take(&mut entry.parts);
-                let mut joined = Vec::new();
-                for p in parts {
-                    joined.extend_from_slice(&p.unwrap_or_default());
-                }
-                self.peers
-                    .get_mut(&addr)
-                    .ok_or("peer vanished")?
-                    .fragments
-                    .remove(&frag_id);
-                self.deliver_reliable(addr, channel_id, 0, joined)?;
-            }
-        } else {
-            let payload = data[CHANNELED_HEADER..].to_vec();
-            self.deliver_reliable(addr, channel_id, seq, payload)?;
         }
         Ok(())
-    }
-
-    fn deliver_reliable(
-        &mut self,
-        addr: SocketAddr,
-        channel_id: u8,
-        seq: u16,
-        payload: Vec<u8>,
-    ) -> Result<(), String> {
-        let channel = channel_id / 4;
-        let delivery = channel_id & 0x03;
-        let mut expected = {
-            let peer = self.peers.get(&addr).ok_or("peer vanished")?;
-            peer.in_seq.get(&channel_id).copied().unwrap_or(0)
-        };
-        // ReliableOrdered starts at sequence 0. Sequenced starts at 1 (LiteNetLib increments
-        // before sending) and does not need a gap check: a late voice frame is worse than a
-        // dropped one, and the client's jitter buffer handles reordering.
-        if delivery == 2 && seq != expected && seq != 0 {
-            // Dynamic/plugin channels can begin at 1 rather than 0. Treat that as the first
-            // packet on the channel; normal core channels still begin at 0.
-            if expected == 0 && seq == 1 {
-                expected = seq;
-            } else {
-                debug!(
-                    "reliable gap/duplicate on channel {channel_id} from {addr}: seq={seq} expected={expected}"
-                );
-                return Ok(());
-            }
-        }
-        let next = if delivery == 2 {
-            if seq == 0 {
-                expected
-            } else {
-                expected.wrapping_add(1) % MAX_SEQUENCE
-            }
-        } else {
-            seq
-        };
-        let peer = self.peers.get_mut(&addr).ok_or("peer vanished")?;
-        peer.in_seq.insert(channel_id, next);
-        self.dispatch_app(addr, channel, &payload, delivery == 2)
     }
 
     fn dispatch_app(
@@ -2043,6 +1987,10 @@ impl Server {
     }
 
     fn remove_preload_peer(&mut self, id: u16) {
+        // C# `RemovePeer`: with nobody left to spawn it for, the load just stops being
+        // synchronized. Finishing it here would swap out the worlds that persist.
+        self.preload_sessions
+            .retain(|_, session| session.expected.iter().any(|peer| *peer != id));
         let completed: Vec<String> = self
             .preload_sessions
             .iter_mut()
@@ -2062,6 +2010,40 @@ impl Server {
         }
     }
 
+    /// C# `RemovePeerResources` and `RemovePlayerOwnership`, for a player already removed from
+    /// `peers`: their temporary objects go, and what they owned passes to the player who has
+    /// been here longest.
+    fn release_player_objects(&mut self, did: &str, id: u16) {
+        let other_session = self
+            .peers
+            .values()
+            .any(|peer| peer.authenticated && peer.did == did);
+        if !did.is_empty() && !other_session {
+            let ids = self.resource_ids(|s| !s.persistent && s.creator == did);
+            self.unload_objects(&ids);
+        }
+        let successor = self
+            .peers
+            .values()
+            .filter(|peer| peer.authenticated)
+            .min_by_key(|peer| (peer.connected_at, peer.id))
+            .map(|peer| peer.id);
+        let Some(successor) = successor else {
+            self.ownership.retain(|_, owner| *owner != id);
+            return;
+        };
+        let mut handed_over = Vec::new();
+        for (object, owner) in &mut self.ownership {
+            if *owner == id {
+                *owner = successor;
+                handed_over.push(build_ownership(successor, object));
+            }
+        }
+        for message in handed_over {
+            self.broadcast_reliable_all(CHANGE_CURRENT_OWNER_CHANNEL, &message);
+        }
+    }
+
     fn remove_control_player(&mut self, id: u16) {
         // Every departure path ends here, so key holders are released here too.
         let out = self.content_keys.remove_peer(id);
@@ -2076,16 +2058,14 @@ impl Server {
     }
 
     fn reset_network_id_if_empty(&mut self) {
-        if self.peers.is_empty() {
+        if !self.peers.values().any(|peer| peer.authenticated) {
             info!("Resetting BasisNetworkIDDatabase...");
             self.network_id_counter = -1;
             self.net_ids.clear();
             self.scene_cache.clear();
             self.ownership.clear();
-            self.resources.clear();
-            if let Ok(mut worlds) = self.health_worlds.lock() {
-                worlds.clear();
-            }
+            let temporary = self.resource_ids(|summary| !summary.persistent);
+            self.unload_objects(&temporary);
             self.next_net_id = 1;
             info!(
                 "Database reset complete. Counter set to {}.",
@@ -2247,7 +2227,7 @@ impl Server {
                                 net_id: net_id.clone(),
                                 url: resource.url,
                                 persistent,
-                                admin_locked: false,
+                                admin_locked: true,
                                 strategy,
                             });
                         }
@@ -2258,13 +2238,7 @@ impl Server {
                     }
                 }
                 basis_health::WorldCommand::Unload { net_id } => {
-                    let payload = build_unload_resource(&net_id);
-                    self.resources.remove(&net_id);
-                    self.preload_sessions.remove(&net_id);
-                    if let Ok(mut worlds) = self.health_worlds.lock() {
-                        worlds.retain(|world| world.net_id != net_id);
-                    }
-                    self.broadcast_reliable_all(UNLOAD_RESOURCE_CHANNEL, &payload);
+                    self.unload_objects(&[net_id]);
                 }
                 basis_health::WorldCommand::Announce { target, message } => {
                     if let Some(uuid) = target {
@@ -2316,7 +2290,7 @@ impl Server {
                             net_id: net_id.clone(),
                             url: resource.url,
                             persistent,
-                            admin_locked: false,
+                            admin_locked: true,
                             strategy,
                         });
                     }
@@ -2328,7 +2302,7 @@ impl Server {
                     if strategy == 2 {
                         self.start_preload(&net_id, 1, 0, false);
                     } else if delay_seconds == 0 {
-                        self.unload_worlds(&old_ids);
+                        self.unload_objects(&old_ids);
                     } else {
                         self.pending_world_unload = Some((
                             Instant::now() + Duration::from_secs(delay_seconds as u64),
@@ -2337,25 +2311,8 @@ impl Server {
                     }
                 }
                 basis_health::WorldCommand::Clear => {
-                    let ids: Vec<String> = self
-                        .resources
-                        .iter()
-                        .filter(|(_, payload)| {
-                            parse_resource_summary(payload).is_ok_and(|summary| summary.mode == 1)
-                        })
-                        .map(|(id, _)| id.clone())
-                        .collect();
-                    for id in ids {
-                        self.resources.remove(&id);
-                        self.preload_sessions.remove(&id);
-                        self.broadcast_reliable_all(
-                            UNLOAD_RESOURCE_CHANNEL,
-                            &build_unload_resource(&id),
-                        );
-                    }
-                    if let Ok(mut worlds) = self.health_worlds.lock() {
-                        worlds.clear();
-                    }
+                    let ids = self.resource_ids(|summary| summary.mode == 1);
+                    self.unload_objects(&ids);
                 }
             }
         }
@@ -2382,18 +2339,32 @@ impl Server {
         }
         let ids = ids.clone();
         self.pending_world_unload = None;
-        self.unload_worlds(&ids);
+        self.unload_objects(&ids);
     }
 
-    fn unload_worlds(&mut self, ids: &[String]) {
+    /// Removes loaded objects and tells every client, including the one that asked: the echo is
+    /// what makes its own copy disappear.
+    fn unload_objects(&mut self, ids: &[String]) {
         for id in ids {
-            self.resources.remove(id);
+            let Some(stored) = self.resources.remove(id) else {
+                continue;
+            };
             self.preload_sessions.remove(id);
             if let Ok(mut worlds) = self.health_worlds.lock() {
                 worlds.retain(|world| world.net_id != *id);
             }
-            self.broadcast_reliable_all(UNLOAD_RESOURCE_CHANNEL, &build_unload_resource(id));
+            let mode = stored.first().copied().unwrap_or(1);
+            self.broadcast_reliable_all(UNLOAD_RESOURCE_CHANNEL, &build_unload_resource(mode, id));
         }
+    }
+
+    /// Ids of the loaded objects `select` picks.
+    fn resource_ids(&self, select: impl Fn(&ResourceSummary) -> bool) -> Vec<String> {
+        self.resources
+            .iter()
+            .filter(|(_, stored)| parse_resource_summary(stored).is_ok_and(|s| select(&s)))
+            .map(|(id, _)| id.clone())
+            .collect()
     }
 
     fn peer_has_permission(&self, from: SocketAddr, node: &str) -> bool {
@@ -2480,13 +2451,12 @@ impl Server {
             return Ok(());
         }
         let peer = self.peers.get(&from).ok_or("peer vanished")?;
-        // The unload checks rely on the stored creator, so it cannot be the client's claim.
+        let moderator = self.peer_has_permission(from, "basis.protection");
         let stamped = content_keys::stamp_load_resource(payload, peer.id);
-        let Ok(mut payload) = with_resource_creator(&stamped, &peer.did) else {
-            warn!("[LoadResource] creator parse failed from {from}: mode={mode} id={object}");
+        let Ok(mut payload) = authorize_resource(&stamped, &peer.did, moderator) else {
+            warn!("[LoadResource] flags parse failed from {from}: mode={mode} id={object}");
             return Ok(());
         };
-        let moderator = self.peer_has_permission(from, "basis.protection");
         let mut synchronized = None;
         let mut active = true;
         if let Ok(mut summary) = parse_resource_summary(&payload) {
@@ -2508,7 +2478,6 @@ impl Server {
             if swap.is_some() {
                 summary.strategy = 2;
             }
-            summary.admin_locked = moderator;
             set_resource_fields(&mut payload, summary.admin_locked, summary.strategy)
                 .map_err(|_| "bad load resource payload".to_string())?;
             if summary.strategy == 3 {
@@ -2595,14 +2564,7 @@ impl Server {
         if !self.may_unload(from, &object) {
             return Ok(());
         }
-        self.resources.remove(&object);
-        self.preload_sessions.remove(&object);
-        if let Ok(mut worlds) = self.health_worlds.lock() {
-            worlds.retain(|world| world.net_id != object);
-        }
-        // C# broadcasts the unload to every peer, including the requesting client;
-        // that echo is what makes the creator's own copy disappear.
-        self.broadcast_reliable_all(UNLOAD_RESOURCE_CHANNEL, payload);
+        self.unload_objects(&[object]);
         Ok(())
     }
 
@@ -2637,6 +2599,9 @@ impl Server {
         };
         let peer_id = self.peers.get(&from).ok_or("peer vanished")?.id;
         let complete = if let Some(session) = self.preload_sessions.get_mut(&net_id) {
+            // The latest report counts; a peer is never in both sets.
+            session.ready.remove(&peer_id);
+            session.failed.remove(&peer_id);
             if ready {
                 session.ready.insert(peer_id);
             } else {
@@ -2679,7 +2644,7 @@ impl Server {
                 })
                 .map(|(id, _)| id.clone())
                 .collect();
-            self.unload_worlds(&old_ids);
+            self.unload_objects(&old_ids);
         } else if session.swap == 0 && session.mode == 1 {
             let old_ids: Vec<String> = self
                 .resources
@@ -2690,7 +2655,7 @@ impl Server {
                 })
                 .map(|(id, _)| id.clone())
                 .collect();
-            self.unload_worlds(&old_ids);
+            self.unload_objects(&old_ids);
         }
         self.broadcast_reliable_all(
             SPAWN_PRELOADED_CHANNEL,
@@ -3312,6 +3277,7 @@ impl Server {
             self.visitors.fetch_sub(1, Ordering::Relaxed);
             let actions = self.p2p.remove_peer(id);
             self.relay_p2p(actions);
+            self.release_player_objects(&peer.did, id);
             self.remove_control_player(id);
             self.broadcast_departure(id);
             self.reset_network_id_if_empty();
@@ -4987,7 +4953,7 @@ impl Server {
                 let channel = data[1];
                 self.dispatch_app(addr, channel, &data[2..], false)
             }
-            PROP_ACK => Ok(()),
+            PROP_ACK => self.handle_ack(addr, data),
             _ => Ok(()),
         }
     }
@@ -5076,73 +5042,69 @@ impl Server {
     }
 
     fn handle_ack(&mut self, addr: SocketAddr, data: &[u8]) -> Result<(), String> {
-        if data.len() < 4 {
+        if data.len() < CHANNELED_HEADER {
             return Ok(());
         }
-        let window_start = u16::from_le_bytes([data[1], data[2]]);
-        let channel = data[3];
-        let bits = &data[4..];
-        let Some(peer) = self.peers.get_mut(&addr) else {
+        let sequence = u16::from_le_bytes([data[1], data[2]]);
+        let channel_id = data[3];
+        let Some(sender) = self
+            .peers
+            .get_mut(&addr)
+            .and_then(|peer| peer.senders.get_mut(&channel_id))
+        else {
             return Ok(());
         };
-        peer.reliable.retain(|pending| {
-            if pending.channel != channel {
-                return true;
-            }
-            let offset = pending.seq.wrapping_sub(window_start) as usize;
-            let acked = offset / 8 < bits.len() && bits[offset / 8] & (1 << (offset % 8)) != 0;
-            !acked
-        });
+        sender.acknowledge(sequence, &data[CHANNELED_HEADER..]);
+        for packet in sender.send_queued(Instant::now()) {
+            self.send_raw(&packet, addr)?;
+        }
         Ok(())
     }
 
-    fn sweep_reliable(&mut self) {
-        let now = Instant::now();
-        let mut resends = Vec::new();
-        let mut resend_count = 0u64;
-        let mut exhausted = 0u64;
+    /// Pings every peer, repeats what was not acknowledged in time and forgets stale fragments.
+    fn update_peers(&mut self, now: Instant) {
+        let mut packets = Vec::new();
+        let mut resends = 0u64;
         for peer in self.peers.values_mut() {
             let addr = peer.endpoint;
-            peer.reliable.retain_mut(|pending| {
-                if now.duration_since(pending.sent) < Duration::from_millis(100) {
-                    return true;
+            if let Some(sequence) = peer.round_trip.tick(now) {
+                let mut ping = vec![PROP_PING | (peer.connection_num << 5)];
+                ping.extend_from_slice(&sequence.to_le_bytes());
+                packets.push((ping, addr));
+                peer.fragments.drop_stale(now);
+            }
+            let delay = peer.round_trip.resend_delay();
+            for sender in peer.senders.values_mut() {
+                for packet in sender.resend(now, delay) {
+                    resends += 1;
+                    packets.push((packet, addr));
                 }
-                if pending.attempts >= 5 {
-                    exhausted = exhausted.saturating_add(1);
-                    return false;
-                }
-                pending.attempts += 1;
-                pending.sent = now;
-                resend_count = resend_count.saturating_add(1);
-                resends.push((pending.packet.clone(), addr));
-                true
-            });
+            }
         }
-        for (packet, addr) in resends {
+        for (packet, addr) in packets {
             if self.send_raw(&packet, addr).is_err() {
                 self.telemetry.record_send_failure();
             }
         }
-        if resend_count + exhausted > 0 {
-            self.telemetry.record_reliable(resend_count, exhausted);
+        if resends > 0 {
+            self.telemetry.record_reliable(resends, 0);
         }
     }
 
-    fn send_ack(&self, addr: SocketAddr, seq: u16, channel_id: u8) -> Result<(), String> {
+    fn send_ack(
+        &self,
+        addr: SocketAddr,
+        sequence: u16,
+        channel_id: u8,
+        bits: &[u8],
+    ) -> Result<(), String> {
         let conn = self.peers[&addr].connection_num;
-        // 4-byte header + 17-byte ack bitset, matching LiteNetLib's 128-packet window.
-        let mut pkt = vec![0u8; 21];
-        pkt[0] = PROP_ACK | (conn << 5);
-        // Cumulative ack from the start of the window. The C# reliable channel advances its
-        // window one packet at a time, so setting every bit through seq clears the run.
-        pkt[1..3].copy_from_slice(&0u16.to_le_bytes());
-        pkt[3] = channel_id;
-        let last = seq.min(127) as usize;
-        for idx in 0..=last {
-            pkt[4 + idx / 8] |= 1 << (idx % 8);
-        }
-        self.send_raw(&pkt, addr)?;
-        Ok(())
+        let mut pkt = Vec::with_capacity(CHANNELED_HEADER + bits.len());
+        pkt.push(PROP_ACK | (conn << 5));
+        pkt.extend_from_slice(&sequence.to_le_bytes());
+        pkt.push(channel_id);
+        pkt.extend_from_slice(bits);
+        self.send_raw(&pkt, addr)
     }
 
     fn send_unreliable(&self, addr: SocketAddr, channel: u8, payload: &[u8]) -> Result<(), String> {
@@ -5180,77 +5142,47 @@ impl Server {
         payload: &[u8],
         ordering: u8,
     ) -> Result<(), String> {
-        let conn = self.peers[&addr].connection_num;
+        let peer = self.peers.get_mut(&addr).ok_or("peer vanished")?;
         let channel_id = channel * 4 + ordering;
-        let mtu = DEFAULT_MTU;
-        let max_payload = mtu.saturating_sub(CHANNELED_HEADER);
-
-        if payload.len() + CHANNELED_HEADER <= mtu {
-            let seq = self
-                .peers
-                .get_mut(&addr)
-                .ok_or("peer vanished")?
-                .next_out_seq(channel_id);
-            let mut pkt = Vec::with_capacity(payload.len() + CHANNELED_HEADER);
-            pkt.push(PROP_CHANNELED | (conn << 5));
-            pkt.extend_from_slice(&seq.to_le_bytes());
-            pkt.push(channel_id);
-            pkt.extend_from_slice(payload);
-            self.send_raw(&pkt, addr)?;
-            if let Some(peer) = self.peers.get_mut(&addr) {
-                peer.reliable.push(PendingReliable {
-                    seq,
-                    channel: channel_id,
-                    packet: pkt,
-                    sent: Instant::now(),
-                    attempts: 0,
-                });
+        // The sender fills in the sequence once the packet enters its window.
+        let header = [
+            PROP_CHANNELED | (peer.connection_num << 5),
+            0,
+            0,
+            channel_id,
+        ];
+        let max_payload = DEFAULT_MTU - CHANNELED_HEADER;
+        let sender = peer
+            .senders
+            .entry(channel_id)
+            .or_insert_with(|| Sender::new(channel_id));
+        if payload.len() <= max_payload {
+            sender.push([&header[..], payload].concat());
+        } else {
+            if ordering != 2 {
+                return Err(format!("{} bytes cannot be sent sequenced", payload.len()));
             }
-            return Ok(());
-        }
-
-        let frag_payload = max_payload.saturating_sub(FRAGMENT_HEADER);
-        if frag_payload == 0 {
-            return Err("mtu too small".into());
-        }
-        let total = payload.len().div_ceil(frag_payload) as u16;
-        let frag_id = {
-            let peer = self.peers.get_mut(&addr).ok_or("peer vanished")?;
+            let chunks = payload.chunks(max_payload - FRAGMENT_HEADER);
+            let total = u16::try_from(chunks.len()).map_err(|_| "message too large")?;
             let id = peer.next_fragment_id;
-            peer.next_fragment_id = peer.next_fragment_id.wrapping_add(1);
-            id
-        };
-        for part in 0..total {
-            let start = part as usize * frag_payload;
-            let end = (start + frag_payload).min(payload.len());
-            let seq = self
-                .peers
-                .get_mut(&addr)
-                .ok_or("peer vanished")?
-                .next_out_seq(channel_id);
-            let mut pkt = Vec::with_capacity(CHANNELED_HEADER + FRAGMENT_HEADER + (end - start));
-            pkt.push(PROP_CHANNELED | (conn << 5) | 0x80);
-            pkt.extend_from_slice(&seq.to_le_bytes());
-            pkt.push(channel_id);
-            pkt.extend_from_slice(&frag_id.to_le_bytes());
-            pkt.extend_from_slice(&part.to_le_bytes());
-            pkt.extend_from_slice(&total.to_le_bytes());
-            pkt.extend_from_slice(&payload[start..end]);
-            self.send_raw(&pkt, addr)?;
-            if let Some(peer) = self.peers.get_mut(&addr) {
-                peer.reliable.push(PendingReliable {
-                    seq,
-                    channel: channel_id,
-                    packet: pkt,
-                    sent: Instant::now(),
-                    attempts: 0,
-                });
+            peer.next_fragment_id = id.wrapping_add(1);
+            for (part, chunk) in chunks.enumerate() {
+                let mut pkt = Vec::with_capacity(DEFAULT_MTU);
+                pkt.extend_from_slice(&header);
+                pkt[0] |= 0x80;
+                pkt.extend_from_slice(&id.to_le_bytes());
+                pkt.extend_from_slice(&(part as u16).to_le_bytes());
+                pkt.extend_from_slice(&total.to_le_bytes());
+                pkt.extend_from_slice(chunk);
+                sender.push(pkt);
             }
+        }
+        for packet in sender.send_queued(Instant::now()) {
+            self.send_raw(&packet, addr)?;
         }
         Ok(())
     }
 }
-
 fn build_log_container() -> (Vec<u8>, usize) {
     let mut files = Vec::new();
     collect_log_files("logs", "logs", &mut files);
@@ -5557,7 +5489,7 @@ mod tests {
         assert_eq!(buf[3], LOAD_RESOURCE_CHANNEL * 4 + 2);
         assert_eq!(buf[4], 1, "mode-1 world payload");
 
-        let unload = build_unload_resource("echo-test");
+        let unload = build_unload_resource(1, "echo-test");
         server.handle_unload_resource(addr, &unload).unwrap();
         let sent = drain_outbox(&server);
         assert_eq!(sent.len(), 1, "expected one echoed unload packet");
@@ -5658,7 +5590,7 @@ mod tests {
 
     fn unload(server: &mut Server, from: SocketAddr, id: &str) {
         server
-            .handle_unload_resource(from, &build_unload_resource(id))
+            .handle_unload_resource(from, &build_unload_resource(1, id))
             .unwrap();
     }
 
@@ -5687,7 +5619,7 @@ mod tests {
         }
         let unload = [
             &[PROP_UNRELIABLE, UNLOAD_RESOURCE_CHANNEL][..],
-            &build_unload_resource("w"),
+            &build_unload_resource(1, "w"),
         ]
         .concat();
         server.handle_datagram(&unload, addr).unwrap();
@@ -5709,7 +5641,7 @@ mod tests {
             .permissions
             .remove_group_node("default", "basis.resource.unload.world");
         // Claiming mode 0 must not select the prop permission.
-        let mut as_prop = build_unload_resource("w");
+        let mut as_prop = build_unload_resource(1, "w");
         as_prop[0] = 0;
         server.handle_unload_resource(bob, &as_prop).unwrap();
         assert!(server.resources.contains_key("w"));
@@ -5815,5 +5747,333 @@ mod tests {
         let mut left: Vec<_> = server.resources.keys().cloned().collect();
         left.sort();
         assert_eq!(left, ["new", "other", "protected"]);
+    }
+
+    /// A client LoadResource; `flags` are persist, static, static-admin and modify-scale.
+    fn client_load(mode: u8, id: &str, flags: [bool; 4], strategy: u8) -> Vec<u8> {
+        let mut w = Writer::new();
+        w.put_u8(mode);
+        for text in [id, "", "u", "did:key:somebody-else"] {
+            w.put_string(text);
+        }
+        w.put_bool(true); // admin-locked
+        for flag in flags {
+            w.put_bool(flag);
+        }
+        w.put_u8(strategy);
+        if mode == 0 {
+            for _ in 0..10 {
+                w.put_f32(1.0);
+            }
+        }
+        w.into_vec()
+    }
+
+    /// Sends the LiteNetLib disconnect packet of `from`.
+    fn leave(server: &mut Server, from: SocketAddr) {
+        server.handle_datagram(&[PROP_DISCONNECT], from).unwrap();
+        assert!(!server.peers.contains_key(&from));
+    }
+
+    fn sent_on(server: &Server, to: SocketAddr, channel: u8) -> Vec<Vec<u8>> {
+        drain_outbox(server)
+            .into_iter()
+            .filter(|(addr, p)| *addr == to && p[0] & 0x1F == PROP_CHANNELED && p[3] / 4 == channel)
+            .map(|(_, p)| p[CHANNELED_HEADER..].to_vec())
+            .collect()
+    }
+
+    #[test]
+    fn only_moderators_may_make_objects_persistent_or_static() {
+        let (mut server, admin, alice, _) = server_with_players();
+        let flags = |stored: &[u8]| {
+            let mut r = Reader::new(stored);
+            r.get_u8().unwrap();
+            for _ in 0..4 {
+                r.get_string().unwrap();
+            }
+            [(); 5].map(|_| r.get_bool().unwrap())
+        };
+        for mode in [0, 1] {
+            let id = format!("alice-{mode}");
+            let load = client_load(mode, &id, [true; 4], 0);
+            server.handle_load_resource(alice, &load).unwrap();
+            let stored = &server.resources[&id];
+            assert_eq!(flags(stored), [false, false, false, false, true]);
+            assert_eq!(
+                stored.len(),
+                load.len() - "did:key:somebody-else".len() + 13
+            );
+
+            let id = format!("admin-{mode}");
+            let load = client_load(mode, &id, [true, true, false, true], 0);
+            server.handle_load_resource(admin, &load).unwrap();
+            assert_eq!(
+                flags(&server.resources[&id]),
+                [true, true, true, false, true]
+            );
+        }
+    }
+
+    #[test]
+    fn a_leaver_takes_temporary_objects_but_persistent_ones_outlive_everybody() {
+        let (mut server, admin, alice, bob) = server_with_players();
+        for (from, id, persist) in [
+            (admin, "kept", true),
+            (alice, "alice", false),
+            (bob, "bob", false),
+        ] {
+            let load = client_load(0, id, [persist, false, false, false], 0);
+            server.handle_load_resource(from, &load).unwrap();
+        }
+        drain_outbox(&server);
+        leave(&mut server, alice);
+        assert_eq!(
+            sent_on(&server, bob, UNLOAD_RESOURCE_CHANNEL),
+            [build_unload_resource(0, "alice")],
+            "clients remove a prop only when told mode 0"
+        );
+        leave(&mut server, admin);
+        let mut left: Vec<_> = server.resources.keys().cloned().collect();
+        left.sort();
+        assert_eq!(left, ["bob", "kept"]);
+        leave(&mut server, bob);
+        assert_eq!(server.resources.keys().collect::<Vec<_>>(), ["kept"]);
+    }
+
+    #[test]
+    fn objects_stay_while_the_player_has_another_session() {
+        let (mut server, _, alice, _) = server_with_players();
+        let second = add_peer(&mut server, 4, "did:key:alice");
+        let load = client_load(0, "p", [false; 4], 0);
+        server.handle_load_resource(alice, &load).unwrap();
+        leave(&mut server, alice);
+        assert!(server.resources.contains_key("p"));
+        leave(&mut server, second);
+        assert!(!server.resources.contains_key("p"));
+    }
+
+    #[test]
+    fn unfinished_logins_neither_reset_nor_keep_the_session() {
+        let (mut server, admin) = server_with_admin_peer();
+        server
+            .handle_load_resource(admin, &client_load(0, "p", [false; 4], 0))
+            .unwrap();
+        let pending = add_peer(&mut server, 9, "did:key:test");
+        server.peers.get_mut(&pending).unwrap().authenticated = false;
+        leave(&mut server, admin);
+        assert!(server.resources.is_empty());
+    }
+
+    #[test]
+    fn a_synchronized_load_nobody_waits_for_keeps_the_persistent_world() {
+        let (mut server, admin) = server_with_admin_peer();
+        let old = client_load(1, "old", [true, false, false, false], 0);
+        server.handle_load_resource(admin, &old).unwrap();
+        let new = client_load(1, "new", [false; 4], 2);
+        server.handle_load_resource(admin, &new).unwrap();
+        leave(&mut server, admin);
+        assert!(server.preload_sessions.is_empty());
+        assert_eq!(server.resources.keys().collect::<Vec<_>>(), ["old"]);
+    }
+
+    #[test]
+    fn owned_objects_pass_to_the_longest_connected_player() {
+        let (mut server, _, alice, bob) = server_with_players();
+        let now = Instant::now();
+        for (addr, seconds) in [(alice, 2), (bob, 1)] {
+            server.peers.get_mut(&addr).unwrap().connected_at = now + Duration::from_secs(seconds);
+        }
+        server.ownership.insert("ball".into(), 1);
+        server.ownership.insert("hat".into(), 2);
+        drain_outbox(&server);
+        leave(&mut server, "127.0.0.1:4244".parse().unwrap());
+        assert_eq!(server.ownership["ball"], 3);
+        assert_eq!(server.ownership["hat"], 2);
+        assert_eq!(
+            sent_on(&server, alice, CHANGE_CURRENT_OWNER_CHANNEL),
+            [build_ownership(3, "ball")]
+        );
+    }
+
+    #[test]
+    fn repeated_ready_reports_count_once() {
+        let (mut server, admin, alice, bob) = server_with_players();
+        server
+            .handle_load_resource(admin, &client_load(1, "w", [false; 4], 2))
+            .unwrap();
+        let mut report = |from, ready| {
+            let mut w = Writer::new();
+            w.put_string("w");
+            w.put_bool(ready);
+            server.handle_preload_ready(from, w.as_slice()).unwrap();
+            !server.preload_sessions.contains_key("w")
+        };
+        assert!(!report(admin, false));
+        assert!(!report(admin, true));
+        assert!(!report(alice, true));
+        assert!(!report(alice, false));
+        assert!(report(bob, true));
+    }
+
+    #[test]
+    fn worlds_loaded_by_the_server_are_admin_locked() {
+        let (mut server, _, alice, _) = server_with_players();
+        server
+            .world_commands
+            .lock()
+            .unwrap()
+            .push(basis_health::WorldCommand::Load {
+                net_id: "rest".into(),
+                url: "u".into(),
+                password: String::new(),
+                persistent: false,
+                strategy: 0,
+            });
+        server.flush_world_commands();
+        unload(&mut server, alice, "rest");
+        assert!(server.resources.contains_key("rest"));
+        assert!(server.health_worlds.lock().unwrap()[0].admin_locked);
+    }
+
+    /// A chat datagram as the client's reliable channel sends it.
+    fn chat_packet(sequence: u16, text: &str) -> Vec<u8> {
+        let mut w = Writer::new();
+        w.put_u8(PROP_CHANNELED);
+        w.put_u16(sequence);
+        w.put_u8(CHAT_CHANNEL * 4 + 2);
+        w.put_u16(text.len() as u16);
+        w.put_bytes(text.as_bytes());
+        w.put_bool(false);
+        w.into_vec()
+    }
+
+    #[test]
+    fn a_lost_packet_is_not_acknowledged_and_order_is_kept() {
+        let (mut server, _, alice, bob) = server_with_players();
+        let ack = |server: &Server| {
+            let sent = drain_outbox(server);
+            let ack = sent.iter().find(|(to, p)| *to == alice && p[0] == PROP_ACK);
+            let chats = sent
+                .iter()
+                .filter(|(to, p)| *to == bob && p[0] == PROP_CHANNELED)
+                .count();
+            (ack.unwrap().1[4], chats)
+        };
+        server.handle_datagram(&chat_packet(0, "a"), alice).unwrap();
+        assert_eq!(ack(&server), (0b001, 1));
+        server.handle_datagram(&chat_packet(2, "c"), alice).unwrap();
+        assert_eq!(ack(&server), (0b101, 0));
+        server.handle_datagram(&chat_packet(1, "b"), alice).unwrap();
+        assert_eq!(ack(&server), (0b111, 2));
+    }
+
+    #[test]
+    fn messages_after_a_fragmented_one_are_handled() {
+        let (mut server, _, alice, bob) = server_with_players();
+        let whole = chat_packet(0, "split");
+        let (head, body) = whole.split_at(CHANNELED_HEADER);
+        for (part, chunk) in body.chunks(5).enumerate() {
+            let mut packet = head.to_vec();
+            packet[0] |= 0x80;
+            packet[1] = part as u8;
+            for field in [7, part as u16, body.len().div_ceil(5) as u16] {
+                packet.extend_from_slice(&field.to_le_bytes());
+            }
+            packet.extend_from_slice(chunk);
+            server.handle_datagram(&packet, alice).unwrap();
+        }
+        server
+            .handle_datagram(&chat_packet(2, "next"), alice)
+            .unwrap();
+        assert_eq!(sent_on(&server, bob, CHAT_CHANNEL).len(), 2);
+    }
+
+    #[test]
+    fn unacknowledged_packets_are_repeated_until_a_merged_ack_arrives() {
+        let (mut server, admin) = server_with_admin_peer();
+        server.send_reliable(admin, CHAT_CHANNEL, b"x").unwrap();
+        let first = drain_outbox(&server);
+        // Far more often than the five attempts it used to get.
+        let mut now = Instant::now();
+        for _ in 0..20 {
+            now += Duration::from_millis(30);
+            server.update_peers(now);
+            assert_eq!(drain_outbox(&server), first);
+        }
+        let mut merged = vec![PROP_MERGED, 21, 0, PROP_ACK, 0, 0, CHAT_CHANNEL * 4 + 2, 1];
+        merged.resize(3 + 21, 0);
+        server.handle_datagram(&merged, admin).unwrap();
+        server.update_peers(now + Duration::from_millis(30));
+        assert!(drain_outbox(&server).is_empty());
+    }
+
+    #[test]
+    fn large_messages_are_split_and_sequenced_ones_refused() {
+        let (mut server, admin) = server_with_admin_peer();
+        let payload: Vec<u8> = (0..300_000u32).map(|value| value as u8).collect();
+        server.send_reliable(admin, CHAT_CHANNEL, &payload).unwrap();
+        assert!(server
+            .send_sequenced(admin, EVENTS_CHANNEL, &payload)
+            .is_err());
+        let mut client = Receiver::new(CHAT_CHANNEL * 4 + 2);
+        let (mut fragments, mut got) = (Fragments::default(), Vec::new());
+        loop {
+            let sent = drain_outbox(&server);
+            if sent.is_empty() {
+                break;
+            }
+            assert!(sent.len() <= crate::reliable::WINDOW);
+            for (_, packet) in sent {
+                assert!(packet.len() <= DEFAULT_MTU);
+                let sequence = u16::from_le_bytes([packet[1], packet[2]]);
+                let received = client.receive(sequence, &packet);
+                for part in received.deliver {
+                    got.extend(fragments.accept(&part, Instant::now()));
+                }
+                let (start, bits) = received.ack.unwrap();
+                let mut ack = vec![PROP_ACK];
+                ack.extend_from_slice(&start.to_le_bytes());
+                ack.push(packet[3]);
+                ack.extend_from_slice(&bits);
+                server.handle_datagram(&ack, admin).unwrap();
+            }
+        }
+        assert_eq!(got, [payload]);
+    }
+
+    #[test]
+    fn control_packets_stay_readable_until_the_client_has_sealed_one() {
+        let (mut server, _) = server_with_admin_peer();
+        let addr = add_peer(&mut server, 9, "did:key:new");
+        let key = [7; 32];
+        let peer = server.peers.get_mut(&addr).unwrap();
+        peer.authenticated = false;
+        peer.inbound_cipher = Some(basis_crypto::PacketCipher::new(&key));
+        let mut client = basis_crypto::PacketCipher::new(&key);
+        let mut opens = |packet: &[u8]| server.open_inbound(addr, &mut packet.to_vec());
+
+        // The accept was lost, so the client asks again; it has no key yet.
+        let connect_request = [PROP_CONNECT_REQUEST; 40];
+        assert!(opens(&connect_request));
+        assert!(opens(&[PROP_ACK, 0, 0, 2]));
+        for user_data in [
+            PROP_UNRELIABLE,
+            PROP_CHANNELED,
+            PROP_MERGED,
+            PROP_COMPACT_MERGED,
+        ] {
+            assert!(!opens(&[user_data; 40]), "property {user_data}");
+        }
+        let mut sealed = vec![PROP_PING, 1, 0];
+        client.seal(&mut sealed);
+        assert!(opens(&sealed));
+        assert!(!opens(&sealed), "replayed");
+        assert!(!opens(&connect_request));
+        assert!(
+            !opens(&[PROP_DISCONNECT; 9]),
+            "only the key holder may disconnect"
+        );
+        assert!(opens(&[PROP_SHUTDOWN_OK]));
     }
 }

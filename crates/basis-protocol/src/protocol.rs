@@ -561,7 +561,8 @@ pub fn build_load_resource(world: &WorldResource) -> Vec<u8> {
     w.put_string(&world.password);
     w.put_string(&world.url);
     w.put_string("server");
-    w.put_bool(false);
+    // C# `BasisServerControl.BuildResource`: only moderators may remove these.
+    w.put_bool(true);
     w.put_bool(world.persistent);
     w.put_bool(false);
     w.put_bool(false);
@@ -584,9 +585,9 @@ pub fn build_spawn_preloaded(net_id: &str, swap: u8) -> Vec<u8> {
     w.into_vec()
 }
 
-pub fn build_unload_resource(net_id: &str) -> Vec<u8> {
+pub fn build_unload_resource(mode: u8, net_id: &str) -> Vec<u8> {
     let mut w = Writer::new();
-    w.put_u8(1);
+    w.put_u8(mode);
     w.put_string(net_id);
     w.into_vec()
 }
@@ -620,8 +621,9 @@ pub fn parse_resource_summary(data: &[u8]) -> WireResult<ResourceSummary> {
     })
 }
 
-/// Replaces the creator UUID a client put into its LoadResource payload.
-pub fn with_resource_creator(data: &[u8], creator: &str) -> WireResult<Vec<u8>> {
+/// Replaces what a client may not decide in its LoadResource payload: the creator is the sender,
+/// and only a moderator's object is admin-locked and may persist or be static.
+pub fn authorize_resource(data: &[u8], creator: &str, moderator: bool) -> WireResult<Vec<u8>> {
     let mut r = Reader::new(data);
     r.get_u8()?;
     for _ in 0..3 {
@@ -629,13 +631,18 @@ pub fn with_resource_creator(data: &[u8], creator: &str) -> WireResult<Vec<u8>> 
     }
     let creator_at = data.len() - r.remaining();
     r.get_string()?;
+    let _admin_locked = r.get_bool()?;
     let mut w = Writer::new();
     w.put_bytes(&data[..creator_at]);
     w.put_string(creator);
+    w.put_bool(moderator);
+    // Persist, Static, StaticAdminLocked.
+    for _ in 0..3 {
+        w.put_bool(r.get_bool()? && moderator);
+    }
     w.put_bytes(r.get_bytes(r.remaining())?);
     Ok(w.into_vec())
 }
-
 /// Overwrites the server-decided fields of a client's LoadResource payload.
 pub fn set_resource_fields(data: &mut [u8], admin_locked: bool, strategy: u8) -> WireResult<()> {
     let mut r = Reader::new(data);
@@ -1063,7 +1070,7 @@ mod tests {
         assert_eq!(summary.url, "https://example.invalid/world.bee");
         assert!(summary.persistent);
         assert_eq!(
-            parse_unload_resource_id(&build_unload_resource("world-1")).unwrap(),
+            parse_unload_resource_id(&build_unload_resource(1, "world-1")).unwrap(),
             "world-1"
         );
     }

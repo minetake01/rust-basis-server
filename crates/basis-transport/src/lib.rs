@@ -6,6 +6,7 @@ pub mod content_keys;
 pub mod locks;
 pub mod moderation;
 pub mod mutes;
+pub mod reliable;
 pub mod transport;
 
 pub use transport::{run, Server};
