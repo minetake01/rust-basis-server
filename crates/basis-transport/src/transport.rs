@@ -22,6 +22,8 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod relays;
+
 const PROP_UNRELIABLE: u8 = 0;
 const DISCONNECTION_CHANNEL: u8 = 2;
 const PROP_CHANNELED: u8 = 1;
@@ -258,6 +260,11 @@ struct Peer {
     chat_rate: TokenBucket,
     typing_rate: TokenBucket,
     jiggle_rate: TokenBucket,
+    puck_move_rate: TokenBucket,
+    puck_state_rate: TokenBucket,
+    scene_egress: relays::Egress,
+    avatar_egress: relays::Egress,
+    capabilities: u8,
     next_fragment_id: u16,
     senders: HashMap<u8, Sender>,
     receivers: HashMap<u8, Receiver>,
@@ -303,6 +310,11 @@ impl Peer {
             chat_rate: TokenBucket::new(2.0, 6.0),
             typing_rate: TokenBucket::new(2.0, 8.0),
             jiggle_rate: TokenBucket::new(8.0, 16.0),
+            puck_move_rate: TokenBucket::new(40.0, 60.0),
+            puck_state_rate: TokenBucket::new(10.0, 20.0),
+            scene_egress: relays::Egress::new(),
+            avatar_egress: relays::Egress::new(),
+            capabilities: 0,
             next_fragment_id: 0,
             senders: HashMap::new(),
             receivers: HashMap::new(),
@@ -570,7 +582,8 @@ pub struct Server {
     pending_world_unload: Option<(Instant, Vec<String>)>,
     pending_auth: Vec<(Instant, SocketAddr)>,
     net_ids: HashMap<String, u16>,
-    scene_cache: HashMap<(u16, u16), Vec<u8>>,
+    cameras: HashMap<u16, relays::Camera>,
+    spheres: HashMap<String, relays::Sphere>,
     ownership: HashMap<String, u16>,
     resources: HashMap<String, Vec<u8>>,
     preload_sessions: HashMap<String, PreloadSession>,
@@ -726,7 +739,8 @@ impl Server {
             pending_world_unload: None,
             pending_auth: Vec::new(),
             net_ids: HashMap::new(),
-            scene_cache: HashMap::new(),
+            cameras: HashMap::new(),
+            spheres: HashMap::new(),
             ownership: HashMap::new(),
             resources: HashMap::new(),
             preload_sessions: HashMap::new(),
@@ -882,6 +896,8 @@ impl Server {
             if iteration >= self.next_update {
                 self.next_update = iteration + UPDATE_INTERVAL;
                 self.update_peers(iteration);
+                self.update_cameras(iteration);
+                self.expire_spheres(iteration);
                 self.reap_stale_peers();
             }
             self.flush_bundle_queues();
@@ -1017,7 +1033,7 @@ impl Server {
                     return Ok(());
                 }
                 let channel = data[1];
-                self.dispatch_app(addr, channel, &data[2..], false)?;
+                self.dispatch_app(addr, channel, &data[2..], relays::UNRELIABLE)?;
             }
             PROP_CHANNELED => self.handle_channeled(addr, data)?,
             PROP_ACK => self.handle_ack(addr, data)?,
@@ -1253,6 +1269,7 @@ impl Server {
         peer.did = connection.ready.metadata.uuid.clone();
         peer.display_name = connection.ready.metadata.display_name.clone();
         peer.protocol = connection.version;
+        peer.capabilities = connection.capabilities;
         peer.client_public = connection.client_public;
         peer.payload_hash = connection.payload_hash;
         self.peers.insert(addr, peer);
@@ -1533,11 +1550,7 @@ impl Server {
             )?;
         }
 
-        // Replay the current scene state to the new peer.
-        let cached_scenes: Vec<Vec<u8>> = self.scene_cache.values().cloned().collect();
-        for message in cached_scenes {
-            self.send_reliable(addr, SCENE_CHANNEL, &message)?;
-        }
+        self.send_relay_state(addr);
 
         // Tell the new peer about everyone already here.
         let existing: Vec<(u16, Vec<u8>)> = self
@@ -1583,7 +1596,7 @@ impl Server {
         for message in messages {
             // A failed login removes the peer; `dispatch_app` ignores what follows. Any other
             // error concerns one message only, and the rest has already been acknowledged.
-            if let Err(e) = self.dispatch_app(addr, channel_id / 4, &message, true) {
+            if let Err(e) = self.dispatch_app(addr, channel_id / 4, &message, channel_id % 4) {
                 debug!(
                     "message on channel {} from {addr} rejected: {e}",
                     channel_id / 4
@@ -1598,7 +1611,7 @@ impl Server {
         addr: SocketAddr,
         channel: u8,
         payload: &[u8],
-        _reliable: bool,
+        delivery: u8,
     ) -> Result<(), String> {
         // C# `BasisNetworkMessageProcessor`: until the login is verified the peer's DID is only
         // a claim, so nothing but the login itself may reach a handler.
@@ -1685,16 +1698,20 @@ impl Server {
             GET_CURRENT_OWNER_CHANNEL => self.handle_get_owner(addr, payload),
             CHANGE_CURRENT_OWNER_CHANNEL => self.handle_change_owner(addr, payload),
             REMOVE_CURRENT_OWNER_CHANNEL => self.handle_remove_owner(addr, payload),
-            SCENE_CHANNEL => match parse_scene_data(payload) {
-                Ok(scene) => self.relay_scene(addr, &scene),
+            SCENE_CHANNEL | DIRECT_SCENE_CHANNEL => match parse_scene_data(payload) {
+                Ok(scene) => self.relay_scene(addr, channel, &scene, delivery),
                 Err(e) => {
                     debug!("bad scene data from {addr}: {e}");
                     Ok(())
                 }
             },
             NET_ID_ASSIGN_CHANNEL => self.handle_net_id(addr, payload),
-            AVATAR_CHANNEL => match parse_avatar_data(payload) {
-                Ok(avatar) => self.relay_avatar_data(addr, &avatar),
+            CONTENT_SHARE_CHANNEL => self.handle_content_share(addr, payload),
+            CAMERA_STATE_CHANNEL => self.handle_camera_state(addr, payload),
+            CAMERA_POSITION_CHANNEL => self.handle_camera_position(addr, payload),
+            MODIFY_RESOURCE_CHANNEL => self.handle_modify_resource(addr, payload),
+            AVATAR_CHANNEL | DIRECT_AVATAR_CHANNEL => match parse_avatar_data(payload) {
+                Ok(avatar) => self.relay_avatar_data(addr, channel, &avatar, delivery),
                 Err(e) => {
                     debug!("bad avatar data from {addr}: {e}");
                     Ok(())
@@ -1949,7 +1966,6 @@ impl Server {
     }
 
     fn broadcast_departure(&mut self, id: u16) {
-        self.scene_cache.retain(|(sender, _), _| *sender != id);
         let targets: Vec<SocketAddr> = self
             .peers
             .values()
@@ -2014,6 +2030,7 @@ impl Server {
     /// `peers`: their temporary objects go, and what they owned passes to the player who has
     /// been here longest.
     fn release_player_objects(&mut self, did: &str, id: u16) {
+        self.release_player_relays(id);
         let other_session = self
             .peers
             .values()
@@ -2062,7 +2079,7 @@ impl Server {
             info!("Resetting BasisNetworkIDDatabase...");
             self.network_id_counter = -1;
             self.net_ids.clear();
-            self.scene_cache.clear();
+            self.reset_spheres();
             self.ownership.clear();
             let temporary = self.resource_ids(|summary| !summary.persistent);
             self.unload_objects(&temporary);
@@ -2313,6 +2330,7 @@ impl Server {
                 basis_health::WorldCommand::Clear => {
                     let ids = self.resource_ids(|summary| summary.mode == 1);
                     self.unload_objects(&ids);
+                    self.broadcast_reliable_all(ADMIN_CHANNEL, &[51]); // ClearAllScenes
                 }
             }
         }
@@ -2763,24 +2781,6 @@ impl Server {
         Ok(())
     }
 
-    fn relay_scene(&mut self, from: SocketAddr, scene: &SceneData) -> Result<(), String> {
-        let sender = self.peers.get(&from).ok_or("peer vanished")?.id;
-        let relay = build_server_scene_data(sender, scene);
-        self.scene_cache
-            .insert((sender, scene.message_index), relay.clone());
-        let targets: Vec<SocketAddr> = self
-            .peers
-            .values()
-            .filter(|peer| peer.authenticated && peer.endpoint != from)
-            .filter(|peer| scene.recipients.is_empty() || scene.recipients.contains(&peer.id))
-            .map(|peer| peer.endpoint)
-            .collect();
-        for target in targets {
-            self.send_reliable(target, SCENE_CHANNEL, &relay)?;
-        }
-        Ok(())
-    }
-
     fn handle_event(&mut self, from: SocketAddr, payload: &[u8]) -> Result<(), String> {
         let Some(&event_type) = payload.first() else {
             return Ok(());
@@ -2788,6 +2788,9 @@ impl Server {
         if event_type == 7 {
             self.handle_error_report(from, payload);
             return Ok(());
+        }
+        if event_type == 11 {
+            return self.handle_puck_share(from, payload);
         }
         if event_type == 10 {
             return self.handle_jiggle_grab(from, payload);
@@ -4637,22 +4640,6 @@ impl Server {
         Ok(())
     }
 
-    fn relay_avatar_data(&mut self, from: SocketAddr, avatar: &AvatarData) -> Result<(), String> {
-        let sender = self.peers.get(&from).ok_or("peer vanished")?.id;
-        let relay = build_server_avatar_data(sender, avatar);
-        let targets: Vec<SocketAddr> = self
-            .peers
-            .values()
-            .filter(|peer| peer.authenticated && peer.endpoint != from)
-            .filter(|peer| avatar.recipients.is_empty() || avatar.recipients.contains(&peer.id))
-            .map(|peer| peer.endpoint)
-            .collect();
-        for target in targets {
-            self.send_reliable(target, AVATAR_CHANNEL, &relay)?;
-        }
-        Ok(())
-    }
-
     fn relay_delta(&mut self, from: SocketAddr, payload: &[u8]) -> Result<(), String> {
         let sender = self.peers[&from].id;
         let sender_position = self.peers[&from].position;
@@ -4906,7 +4893,7 @@ impl Server {
             if is_raw {
                 self.handle_inner_packet(addr, payload)?;
             } else {
-                self.dispatch_app(addr, channel, payload, false)?;
+                self.dispatch_app(addr, channel, payload, relays::UNRELIABLE)?;
             }
         }
         Ok(())
@@ -4951,7 +4938,7 @@ impl Server {
                     return Ok(());
                 }
                 let channel = data[1];
-                self.dispatch_app(addr, channel, &data[2..], false)
+                self.dispatch_app(addr, channel, &data[2..], relays::UNRELIABLE)
             }
             PROP_ACK => self.handle_ack(addr, data),
             _ => Ok(()),
@@ -5159,7 +5146,7 @@ impl Server {
         if payload.len() <= max_payload {
             sender.push([&header[..], payload].concat());
         } else {
-            if ordering != 2 {
+            if !matches!(ordering, relays::RELIABLE_UNORDERED | 2) {
                 return Err(format!("{} bytes cannot be sent sequenced", payload.len()));
             }
             let chunks = payload.chunks(max_payload - FRAGMENT_HEADER);
@@ -5269,7 +5256,7 @@ pub fn run(config: ServerConfig) -> io::Result<()> {
 mod tests {
     use super::*;
 
-    fn drain_outbox(server: &Server) -> Vec<(SocketAddr, Vec<u8>)> {
+    pub(super) fn drain_outbox(server: &Server) -> Vec<(SocketAddr, Vec<u8>)> {
         std::mem::take(&mut *server.test_outbox.lock().unwrap())
     }
 
@@ -5581,7 +5568,7 @@ mod tests {
     }
 
     /// An admin (`did:key:test`) and two ordinary players.
-    fn server_with_players() -> (Server, SocketAddr, SocketAddr, SocketAddr) {
+    pub(super) fn server_with_players() -> (Server, SocketAddr, SocketAddr, SocketAddr) {
         let (mut server, admin) = server_with_admin_peer();
         let alice = add_peer(&mut server, 2, "did:key:alice");
         let bob = add_peer(&mut server, 3, "did:key:bob");
@@ -5750,7 +5737,7 @@ mod tests {
     }
 
     /// A client LoadResource; `flags` are persist, static, static-admin and modify-scale.
-    fn client_load(mode: u8, id: &str, flags: [bool; 4], strategy: u8) -> Vec<u8> {
+    pub(super) fn client_load(mode: u8, id: &str, flags: [bool; 4], strategy: u8) -> Vec<u8> {
         let mut w = Writer::new();
         w.put_u8(mode);
         for text in [id, "", "u", "did:key:somebody-else"] {
@@ -5770,7 +5757,7 @@ mod tests {
     }
 
     /// Sends the LiteNetLib disconnect packet of `from`.
-    fn leave(server: &mut Server, from: SocketAddr) {
+    pub(super) fn leave(server: &mut Server, from: SocketAddr) {
         server.handle_datagram(&[PROP_DISCONNECT], from).unwrap();
         assert!(!server.peers.contains_key(&from));
     }

@@ -39,6 +39,12 @@ pub const AVATAR_CHANNEL: u8 = 15;
 pub const NET_ID_ASSIGN_CHANNEL: u8 = 22;
 pub const EVENTS_CHANNEL: u8 = 38;
 pub const SCENE_CHANNEL: u8 = 24;
+pub const CONTENT_SHARE_CHANNEL: u8 = 29;
+pub const CAMERA_STATE_CHANNEL: u8 = 36;
+pub const CAMERA_POSITION_CHANNEL: u8 = 37;
+pub const MODIFY_RESOURCE_CHANNEL: u8 = 55;
+pub const DIRECT_SCENE_CHANNEL: u8 = 57;
+pub const DIRECT_AVATAR_CHANNEL: u8 = 59;
 pub const ADMIN_CHANNEL: u8 = 34;
 pub const SERVER_LIBRARY_CHANNEL: u8 = 53;
 pub const ADMIN_MESSAGE_PLAYER: u8 = 3;
@@ -123,6 +129,8 @@ pub struct ConnectionData {
     pub client_public: Option<[u8; 32]>,
     pub payload_hash: [u8; 32],
     pub ready: ReadyInfo,
+    /// C# `BasisNetworkVersion.ClientCapabilities`.
+    pub capabilities: u8,
 }
 
 pub fn parse_connection_data(data: &[u8]) -> WireResult<ConnectionData> {
@@ -148,6 +156,7 @@ pub fn parse_connection_data(data: &[u8]) -> WireResult<ConnectionData> {
     let client_public = Some(key_bytes);
     let payload_hash = basis_crypto::hash_connection_payload(&data[payload_start..]);
     let ready = parse_ready(&mut r)?;
+    let capabilities = r.get_u8().unwrap_or(0);
     Ok(ConnectionData {
         version,
         company_name,
@@ -156,6 +165,7 @@ pub fn parse_connection_data(data: &[u8]) -> WireResult<ConnectionData> {
         client_public,
         payload_hash,
         ready,
+        capabilities,
     })
 }
 
@@ -543,6 +553,8 @@ pub struct ResourceSummary {
     pub creator: String,
     pub persistent: bool,
     pub admin_locked: bool,
+    pub is_static: bool,
+    pub static_admin: bool,
     pub strategy: u8,
 }
 
@@ -601,8 +613,8 @@ pub fn parse_resource_summary(data: &[u8]) -> WireResult<ResourceSummary> {
     let creator = r.get_string()?;
     let admin_locked = r.get_bool()?;
     let persistent = r.get_bool()?;
-    let _static = r.get_bool()?;
-    let _static_admin = r.get_bool()?;
+    let is_static = r.get_bool()?;
+    let static_admin = r.get_bool()?;
     let _modify_scale = r.get_bool()?;
     let strategy = r.get_u8()?;
     if mode == 0 {
@@ -617,6 +629,8 @@ pub fn parse_resource_summary(data: &[u8]) -> WireResult<ResourceSummary> {
         creator,
         persistent,
         admin_locked,
+        is_static,
+        static_admin,
         strategy,
     })
 }
@@ -643,6 +657,65 @@ pub fn authorize_resource(data: &[u8], creator: &str, moderator: bool) -> WireRe
     w.put_bytes(r.get_bytes(r.remaining())?);
     Ok(w.into_vec())
 }
+pub const MODIFY_STATIC: u8 = 0;
+pub const MODIFY_SAVE_TO_DISK: u8 = 1;
+pub const MODIFY_REMOVE_FROM_DISK: u8 = 2;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModifyResource {
+    pub id: String,
+    pub is_static: bool,
+    pub static_admin: bool,
+    pub op: u8,
+}
+
+pub fn parse_modify_resource(data: &[u8]) -> WireResult<ModifyResource> {
+    let mut r = Reader::new(data);
+    let id = r.get_string()?;
+    let _mode = r.get_u8()?;
+    let is_static = r.get_bool()?;
+    let static_admin = r.get_bool()?;
+    // The rest is optional: older clients only toggle the static flags.
+    let op = if r.remaining() >= 3 {
+        r.get_u8()?
+    } else {
+        MODIFY_STATIC
+    };
+    Ok(ModifyResource {
+        id,
+        is_static,
+        static_admin,
+        op,
+    })
+}
+
+pub fn build_modify_static(id: &str, mode: u8, is_static: bool, static_admin: bool) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.put_string(id);
+    w.put_u8(mode);
+    w.put_bool(is_static);
+    w.put_bool(static_admin);
+    w.put_u8(MODIFY_STATIC);
+    w.put_bool(false); // saved to disk
+    w.put_bool(false); // transform follows
+    w.into_vec()
+}
+
+/// Overwrites the static flags of a stored LoadResource payload.
+pub fn set_resource_static(data: &mut [u8], is_static: bool, static_admin: bool) -> WireResult<()> {
+    let mut r = Reader::new(data);
+    r.get_u8()?;
+    for _ in 0..4 {
+        r.get_string()?;
+    }
+    r.get_bytes(2)?; // admin-locked, persist
+    let at = r.position();
+    r.get_bytes(2)?;
+    data[at] = u8::from(is_static);
+    data[at + 1] = u8::from(static_admin);
+    Ok(())
+}
+
 /// Overwrites the server-decided fields of a client's LoadResource payload.
 pub fn set_resource_fields(data: &mut [u8], admin_locked: bool, strategy: u8) -> WireResult<()> {
     let mut r = Reader::new(data);

@@ -68,12 +68,25 @@ Clients on protocol 58 and 59 are accepted (C# `OldestClientVersion`); 57 and ol
 `basis.contentkeys` relays sealed content keys between players, and synchronized loads support the
 replace-worlds / clear-all / keep-all strategies.
 
-Not implemented: server-held content keys (deriving keys from a BEE file for server-configured,
-passworded content such as the initial world, REST loads and the default library), key custody for
-persisted content, the `basis.avatarhost` (including share asks) and `basis.screenshare` relays,
-predownload progress tracking, shared-media persistence, port mapping and the new allowlist admin
-requests. Not yet verified against a real protocol 59 client.
+Scene and avatar data (including the direct-connect fallback channels 57/59) keep the sender's
+delivery method and are limited to 1 MiB per message and 64 Mbit/s per player. Picture-in-picture
+cameras, camera puck sharing, content sharing and the static flag of loaded objects are relayed,
+checked and replayed to late joiners as in C#.
 
+Not implemented:
+
+- server-held content keys (initial world, REST loads and default library with a password) and key
+  custody for persisted content
+- the `basis.avatarhost` and `basis.screenshare` relays and predownload progress tracking
+- the shared image and video caches, so late joiners do not get images or clips shared earlier
+- saving objects to the server's disk and the initial resources folder
+- player storage (channel 32) and server statistics (channel 35)
+- the admin requests for protection settings, allowlist listing, keeping shared media and avatar
+  share requests
+- per-player limits on loading objects and ownership requests, port mapping, and the `config.xml`
+  fields of the features above
+
+Verified with the C# network client of protocol 59, not yet with a real Unity client.
 ## Feature coverage
 
 - Reduction scheduling: distance-based quality tiers, interval advertisement and send throttle,
@@ -204,8 +217,8 @@ avatar frames and voice; the console reports:
 [RESOURCE] id=headless-res-0 mode=0
 ```
 
-The scene line is from a late joiner: it received the scene state cached from the client that
-joined earlier.
+The scene line is from a late joiner under protocol 56. Scene data is no longer cached: the C# server
+relays it only to players who are already connected.
 
 The same headless process can be killed after connecting; within the 30s LiteNetLib liveness
 window the server emits:

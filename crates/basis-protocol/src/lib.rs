@@ -5,6 +5,7 @@ pub mod lz4;
 pub mod permission_bitset;
 pub mod permission_compression;
 pub mod protocol;
+pub mod share;
 pub mod wordfilter;
 mod wordfilter_data;
 mod wordfilter_words;

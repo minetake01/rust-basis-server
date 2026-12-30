@@ -123,7 +123,6 @@ Invoke-RestMethod http://127.0.0.1:10666/health
 - SceneDataMessage の受信・送信者 ID 付き中継（channel 24）
 - AudioRecipients（channel 5 / 39 / 49 / 50 / 51）を保存し、ボイス中継先を送信者ごとの受信者リストで制御
 - ヘッドレス 56 クライアント 2 台で認証・参加通知・アバター中継・ボイス中継・チャット送受信を確認（`[Fairness] 2 senders seen` / `[VOICE] delivered 100.00% ... streams=2` / `[CHAT] sender=...`）
-- SceneDataMessage を送信者・messageIndex 単位でキャッシュし、後から参加したピアへ初期 scene 状態を再送（ヘッドレスで `[SCENE] sender=0 index=100` を受信）
 - Ownership の取得・変更・削除（channel 19 / 20 / 21）と新規参加者への所有状態再送（`[OWNER] owner=1 id=...`）
 - LoadResource / UnloadResource（channel 25 / 26）のキャッシュ・中継・新規参加者への再送（`[RESOURCE] id=...`）
 - ヘッドレス切断後 5 秒で `Peer removed` / `broadcast departure` / `Player N removed and cleaned up.` を確認し、残存クライアント側でも `[DEPARTURE] id=...` を受信
