@@ -119,6 +119,9 @@ jobs:
       - name: Compare
         run: parity/run.sh
 
+      - name: Check that the comparison notices faults
+        run: python3 parity/mutate.py
+
       - name: Keep what the servers did
         if: failure()
         uses: actions/upload-artifact@v4

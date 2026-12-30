@@ -28,6 +28,10 @@ public sealed class Identity
 
     /// Someone who names this DID without being able to sign for it.
     public Identity Impostor() => new(Did);
+
+    /// The owner, who sets up the encryption but keeps the signature back.
+    public Identity Hesitant() => new(Key!.V[0]) { Hesitates = true };
+    public bool Hesitates { get; private init; }
 }
 
 /// One connection made with the official C# network client.
@@ -153,6 +157,7 @@ public sealed class Client
                 case BasisNetworkCommons.AuthIdentityChannel:
                     if (Identity.Key != null && BasisDIDAuthIdentityClient.RespondToChallenge(_network, Identity.Key, Identity.Did, reader, out var answer))
                     {
+                        if (Identity.Hesitates) return;
                         Inventory.Note(_coverage, channel, answer.CopyData());
                         peer.Send(answer, channel, DeliveryMethod.ReliableOrdered);
                     }

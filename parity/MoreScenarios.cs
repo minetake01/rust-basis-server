@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using Basis.Network.Core;
@@ -339,6 +340,49 @@ public static partial class Scenarios
                 foreach (var (_, net) in sockets) net.Stop();
             }
         });
+    }
+
+    /// What exactly the server tells players on the same or on different networks. The second address
+    /// of this machine stands for another network.
+    private static void Introductions()
+    {
+        foreach (var (name, address, inner) in new[] { ("one machine", "127.0.0.1", "10.0.0.1"), ("one network", "127.0.0.1", "10.0.0.2"), ("two networks", "127.0.0.2", "10.0.0.1") })
+            Add($"addresses told on {name}", w =>
+            {
+                var (_, alice, bob) = w.Crowd();
+                void Signal(Client from, byte op, int other) => from.Send(N.P2PChannel, ReliableOrdered, Wire(writer => { writer.Put(op); new BasisP2PSignalMessage { otherPlayerId = u(other), sessionToken = "token" }.Serialize(writer); }));
+                w.Step("request", () => Signal(alice, N.P2PSub_Request, 2));
+                w.Step("accept", () => Signal(bob, N.P2PSub_Accept, 1));
+                using var a = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+                using var b = new UdpClient(new IPEndPoint(IPAddress.Parse(address), 0));
+                string Known(IPEndPoint at) => at.Equals(a.Client.LocalEndPoint) ? "alice" : at.Equals(b.Client.LocalEndPoint) ? "bob" : at.ToString();
+                void Ask(UdpClient from, string inside, int port)
+                {
+                    var request = new LiteNetLib.Utils.NetDataWriter();
+                    request.Put((byte)16);
+                    request.Put("LiteNetLib.NatPunchModule+NatIntroduceRequestPacket".Aggregate(14695981039346656037UL, (hash, c) => (hash ^ c) * 1099511628211UL));
+                    request.Put(new IPEndPoint(IPAddress.Parse(inside), port));
+                    request.Put("token");
+                    from.Send(request.Data, request.Length, new IPEndPoint(IPAddress.Loopback, w.Port));
+                }
+                IEnumerable<string> Heard(string who, UdpClient by)
+                {
+                    while (by.Available > 0)
+                    {
+                        IPEndPoint? from = null;
+                        var answer = new LiteNetLib.Utils.NetDataReader(by.Receive(ref from));
+                        yield return $"{who} <- {answer.GetByte()} {answer.GetULong():x} inside {answer.GetIPEndPoint()} outside {Known(answer.GetIPEndPoint())} {answer.GetString()} +{answer.GetByte()} left={answer.AvailableBytes}";
+                    }
+                }
+                foreach (var step in new[] { "first", "again" })
+                {
+                    Ask(a, "10.0.0.1", 1111);
+                    w.PumpFor(100);
+                    Ask(b, inner, 2222);
+                    w.PumpFor(300);
+                    w.Record(step, Heard("alice", a).Concat(Heard("bob", b)).ToList());
+                }
+            });
     }
 
     // ------------------------------------------------------------------ restarts

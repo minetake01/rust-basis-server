@@ -35,6 +35,7 @@ public static partial class Scenarios
         PluginMessages();
         SharedMedia();
         DirectLinks();
+        Introductions();
         Restarts();
         Http();
     }
@@ -118,6 +119,15 @@ public static partial class Scenarios
             {
                 fake.Send(N.AdminChannel, ReliableOrdered, AdminRequestMode.GlobalToggleAvatars);
                 fake.Send(N.ChatChannel, ReliableOrdered, u(2), Encoding.UTF8.GetBytes("hi"), true);
+            });
+            // This one's messages can be read, but nothing proves who sent them.
+            var hesitant = w.Join("hesitant", World.Admin.Hesitant(), wait: false);
+            w.PumpFor(500);
+            w.Step("ignored without a signature", () =>
+            {
+                hesitant.Send(N.AdminChannel, ReliableOrdered, AdminRequestMode.GlobalToggleAvatars);
+                hesitant.Send(N.ChatChannel, ReliableOrdered, u(2), Encoding.UTF8.GetBytes("hi"), true);
+                hesitant.Send(N.netIDAssignChannel, ReliableOrdered, "thing");
             });
         });
         Add("many arrivals", w =>
@@ -211,7 +221,9 @@ public static partial class Scenarios
             foreach (float meters in new[] { 1f, 15f, 30f, 100f })
                 w.Move($"alice at {meters} m", () => { alice.Send(N.PlayerAvatarHighChannel, Sequenced, ++seq, Pose.At(meters, 5)); bob.Send(N.PlayerAvatarHighChannel, Sequenced, seq, Pose.At(0)); });
             byte[] extra = [1, 0, 2, 1, 0xAA, 0xBB];
-            // At 100 m updates are seconds apart; the last one must not run into the next step.
+            foreach (float meters in new[] { 101f, 31f, 16f })
+                w.Move($"with additional data at {meters} m", () => { alice.Send(N.PlayerAvatarHighAdditionalChannel, Sequenced, ++seq, Pose.At(meters, 5), extra); w.PumpFor(250); });
+            // Far away updates are seconds apart; the last one must not run into the next step.
             w.PumpFor(3000);
             w.Move("with additional data", () => alice.Send(N.PlayerAvatarHighAdditionalChannel, Sequenced, ++seq, Pose.At(2, 6), extra));
             var still = Pose.At(2, 6);
