@@ -111,6 +111,8 @@ pub struct HealthStats {
     pub tx_packets: AtomicU64,
     pub rx_bytes: AtomicU64,
     pub tx_bytes: AtomicU64,
+    /// Packets the operating system refused since the last telemetry report.
+    pub send_failures: AtomicU64,
     pub start_time: Option<DateTime<Utc>>,
 }
 

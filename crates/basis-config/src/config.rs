@@ -1,138 +1,299 @@
-/// Runtime configuration. Field names mirror the C# `BasisServerConfiguration` where the
-/// Rust implementation already consumes them, so one `config.xml` can drive either server.
-#[derive(Debug, Clone)]
-pub struct ServerConfig {
-    pub bind: String,
-    pub port: u16,
-    pub peer_limit: usize,
-    pub password: String,
-    pub use_auth: bool,
-    pub use_auth_identity: bool,
-    pub company_name: String,
-    pub product_name: String,
-    pub server_uuid: String,
-    pub server_name: String,
-    pub server_motd: String,
-    pub health_host: String,
-    pub health_port: u16,
-    pub health_path: String,
-    pub api_enabled: bool,
-    pub api_host: String,
-    pub api_port: u16,
-    pub api_key: String,
-    pub max_pending_logins_per_address: i32,
-    pub max_pending_logins: i32,
-    pub avatar_reduction: bool,
-    pub has_file_support: bool,
-    pub enable_statistics: bool,
-    pub log_connection_handshake: bool,
-    pub crash_reporting_enabled: bool,
-    pub auth_validation_timeout_ms: u64,
-    pub how_many_duplicate_auth_can_exist: usize,
-    pub disallow_headless: bool,
-    pub control_socket: bool,
-    pub high_quality_distance: f32,
-    pub medium_quality_distance: f32,
-    pub low_quality_distance: f32,
-    pub log_dir: String,
-    pub initial_world_url: String,
-    pub initial_world_password: String,
-    pub config_path: String,
-    pub restriction_mode: u8,
-    pub enable_avatar_bundle_compression: bool,
-    pub max_microphone_range_meters: f32,
-    pub max_hearing_range_meters: f32,
-    pub min_avatar_eye_height_meters: f32,
-    pub max_avatar_eye_height_meters: f32,
-    pub max_content_spheres_per_player: i32,
-    pub content_sphere_leave_timeout_seconds: i32,
-    pub content_sphere_deletion_timer_seconds: i32,
-    pub locomotion_policy_fields: u8,
-    pub locomotion_policy_jump_height: f32,
-    pub locomotion_policy_walk_speed: f32,
-    pub locomotion_policy_run_speed: f32,
-    pub locomotion_policy_gravity: f32,
-    pub locomotion_policy_mode: u8,
-    pub image_share_egress_mbps: i32,
-    pub image_share_download_mbps: i32,
-    pub image_share_enforcement_percent: i32,
-    pub avatar_bundle_min_messages: i32,
-    pub avatar_bundle_min_bytes: i32,
-    pub avatar_hosting_locked: bool,
-    pub video_clips_locked: bool,
-    pub image_max_resolution_k: u8,
-    pub video_clip_max_megabytes: u16,
-    pub video_clip_max_per_player: u8,
+//! The settings of the C# `Configuration` class that this server acts on. `default-config.xml` is
+//! the file the C# server writes on its first start, so it also names every other setting.
+
+use std::path::Path;
+
+/// How a setting is written in config.xml and in environment variables.
+trait Setting: Sized {
+    fn parse(text: &str) -> Option<Self>;
+    fn text(&self) -> String;
 }
 
-impl Default for ServerConfig {
-    fn default() -> Self {
-        Self {
-            bind: "0.0.0.0".into(),
-            port: 4296,
-            peer_limit: 65535,
-            password: "default_password".into(),
-            use_auth: true,
-            use_auth_identity: true,
-            company_name: "Basis Unity".into(),
-            product_name: "Basis Unity".into(),
-            server_uuid: "rust-server".into(),
-            server_name: "Basis Server".into(),
-            server_motd: String::new(),
-            health_host: "localhost".into(),
-            health_port: 10666,
-            health_path: "/health".into(),
-            api_enabled: false,
-            api_host: "localhost".into(),
-            api_port: 10667,
-            api_key: String::new(),
-            max_pending_logins_per_address: 32,
-            max_pending_logins: 4096,
-            avatar_reduction: true,
-            has_file_support: true,
-            enable_statistics: true,
-            log_connection_handshake: false,
-            crash_reporting_enabled: true,
-            auth_validation_timeout_ms: 9000,
-            how_many_duplicate_auth_can_exist: 2,
-            disallow_headless: false,
-            control_socket: true,
-            high_quality_distance: 10.0,
-            medium_quality_distance: 20.0,
-            low_quality_distance: 40.0,
-            log_dir: "Logs".into(),
-            initial_world_url: String::new(),
-            initial_world_password: String::new(),
-            config_path: "config/config.xml".into(),
-            restriction_mode: 0,
-            enable_avatar_bundle_compression: true,
-            max_microphone_range_meters: 25.0,
-            max_hearing_range_meters: 25.0,
-            min_avatar_eye_height_meters: 0.1,
-            max_avatar_eye_height_meters: 100.0,
-            max_content_spheres_per_player: 32,
-            content_sphere_leave_timeout_seconds: 60,
-            content_sphere_deletion_timer_seconds: 0,
-            locomotion_policy_fields: 0,
-            locomotion_policy_jump_height: 1.0,
-            locomotion_policy_walk_speed: 2.5,
-            locomotion_policy_run_speed: 4.0,
-            locomotion_policy_gravity: -9.81,
-            locomotion_policy_mode: 0,
-            image_share_egress_mbps: 200,
-            image_share_download_mbps: 200,
-            image_share_enforcement_percent: 150,
-            avatar_bundle_min_messages: 2,
-            avatar_bundle_min_bytes: 128,
-            avatar_hosting_locked: false,
-            video_clips_locked: false,
-            image_max_resolution_k: 4,
-            video_clip_max_megabytes: 96,
-            video_clip_max_per_player: 3,
+macro_rules! plain_settings {
+    ($($kind:ty),*) => {$(
+        impl Setting for $kind {
+            fn parse(text: &str) -> Option<Self> {
+                text.parse().ok()
+            }
+            fn text(&self) -> String {
+                self.to_string()
+            }
+        }
+    )*};
+}
+plain_settings!(i32, u16, u8, f32, String);
+
+impl Setting for bool {
+    fn parse(text: &str) -> Option<Self> {
+        match text.to_ascii_lowercase().as_str() {
+            "true" | "1" => Some(true),
+            "false" | "0" => Some(false),
+            _ => None,
         }
     }
+    fn text(&self) -> String {
+        self.to_string()
+    }
 }
-use std::path::Path;
+
+/// Counts and durations are `int` in C#; what is below zero works like zero there.
+macro_rules! unsigned_settings {
+    ($($kind:ty),*) => {$(
+        impl Setting for $kind {
+            fn parse(text: &str) -> Option<Self> {
+                text.parse::<i32>().ok().map(|value| value.max(0) as $kind)
+            }
+            fn text(&self) -> String {
+                self.to_string()
+            }
+        }
+    )*};
+}
+unsigned_settings!(usize, u64);
+
+/// C# `BasisUserRestrictionMode`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum RestrictionMode {
+    #[default]
+    Normal,
+    BanList,
+    AllowList,
+    RejoinOnly,
+}
+
+impl RestrictionMode {
+    pub const ALL: [Self; 4] = [
+        Self::Normal,
+        Self::BanList,
+        Self::AllowList,
+        Self::RejoinOnly,
+    ];
+}
+
+impl Setting for RestrictionMode {
+    fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|mode| mode.text() == text)
+    }
+    fn text(&self) -> String {
+        format!("{self:?}")
+    }
+}
+
+macro_rules! settings {
+    ($($name:ident $field:ident: $kind:ty = $default:expr;)*) => {
+        #[derive(Debug, Clone)]
+        pub struct ServerConfig {
+            $(pub $field: $kind,)*
+            /// Everything below is given on the command line only.
+            pub bind: String,
+            pub control_socket: bool,
+            pub log_dir: String,
+            pub initial_world_url: String,
+            pub initial_world_password: String,
+            pub config_path: String,
+        }
+
+        impl Default for ServerConfig {
+            fn default() -> Self {
+                Self {
+                    $($field: $default,)*
+                    bind: "0.0.0.0".into(),
+                    control_socket: true,
+                    log_dir: "Logs".into(),
+                    initial_world_url: String::new(),
+                    initial_world_password: String::new(),
+                    config_path: "config/config.xml".into(),
+                }
+            }
+        }
+
+        const SETTINGS: &[&str] = &[$(stringify!($name)),*];
+
+        impl ServerConfig {
+            /// Changes a setting by name. `None` if there is no such setting, `Some(false)` if
+            /// `text` is not a value for it.
+            pub fn set(&mut self, name: &str, text: &str) -> Option<bool> {
+                match name {
+                    $(stringify!($name) => {
+                        let value = Setting::parse(text);
+                        let valid = value.is_some();
+                        if let Some(value) = value {
+                            self.$field = value;
+                        }
+                        Some(valid)
+                    })*
+                    _ => None,
+                }
+            }
+
+            /// Value of a setting as config.xml has it.
+            pub fn text(&self, name: &str) -> Option<String> {
+                match name {
+                    $(stringify!($name) => Some(self.$field.text()),)*
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+settings! {
+    PeerLimit peer_limit: usize = 65535;
+    SetPort port: u16 = 4296;
+    ServerName server_name: String = "Basis Server".into();
+    ServerMotd server_motd: String = String::new();
+    ServerUUID server_uuid: String = new_server_uuid();
+    CompanyName company_name: String = "Basis Unity".into();
+    ProductName product_name: String = "Basis Unity".into();
+    EnableStatistics enable_statistics: bool = true;
+    HasFileSupport has_file_support: bool = true;
+    HealthCheckHost health_host: String = "localhost".into();
+    HealthCheckPort health_port: u16 = 10666;
+    HealthPath health_path: String = "/health".into();
+    BSRSMillisecondDefaultInterval reduction_interval: i32 = 50;
+    BSRBaseMultiplier reduction_base: i32 = 1;
+    BSRSIncreaseRate reduction_rate: f32 = 0.005;
+    BSRSlowestSendRate reduction_slowest: f32 = 2.55;
+    HighQualityDistance high_quality_distance: f32 = 10.0;
+    MediumQualityDistance medium_quality_distance: f32 = 20.0;
+    LowQualityDistance low_quality_distance: f32 = 40.0;
+    OverrideAutoDiscoveryOfIpv override_addresses: bool = false;
+    IPv4Address ipv4_address: String = "0.0.0.0".into();
+    Password password: String = "default_password".into();
+    UseAuth use_auth: bool = true;
+    UseAuthIdentity use_auth_identity: bool = true;
+    BasisUserRestrictionMode restriction_mode: RestrictionMode = RestrictionMode::Normal;
+    HowManyDuplicateAuthCanExist how_many_duplicate_auth_can_exist: usize = 2;
+    AuthValidationTimeOutMiliseconds auth_validation_timeout_ms: u64 = 9000;
+    MaxPendingLoginsPerAddress max_pending_logins_per_address: i32 = 32;
+    MaxPendingLogins max_pending_logins: i32 = 4096;
+    EnableAvatarBundleCompression bundle_compression: bool = true;
+    AvatarBundleMinMessages bundle_min_messages: i32 = 2;
+    AvatarBundleMinBytes bundle_min_bytes: i32 = 128;
+    EnableAvatarBundleZstd bundle_zstd: bool = true;
+    AvatarBundleZstdDeltaBundles bundle_zstd_deltas: bool = false;
+    AvatarBundleZstdLevel bundle_zstd_level: i32 = -2;
+    AvatarBundleZstdMaxShedTier bundle_zstd_max_shed: i32 = 1;
+    EnableAvatarDeltaCompression delta_compression: bool = true;
+    AvatarDeltaKeyframeIntervalMs delta_keyframe_interval_ms: i32 = 500;
+    AvatarDeltaKeyframeMaxIntervalMs delta_keyframe_max_interval_ms: i32 = 2000;
+    StripAdditionalDataAtLowQuality strip_additional_at_low_quality: bool = true;
+    EnableUplinkAvatarDelta uplink_delta: bool = true;
+    ImageShareEgressMegabitsPerSecond image_egress_mbps: i32 = 200;
+    ScreenShareMaxKilobitsPerSecond screen_share_max_kbps: i32 = 12000;
+    ScreenShareEgressMegabitsPerSecond screen_share_egress_mbps: i32 = 200;
+    ScreenShareMaxConcurrent screen_share_max_concurrent: i32 = 8;
+    AvatarHostMaxMegabytes avatar_host_max_megabytes: i32 = 256;
+    AvatarHostCacheMegabytes avatar_host_cache_megabytes: i32 = 1024;
+    ImageShareDownloadMegabitsPerSecond image_download_mbps: i32 = 200;
+    ImageShareEgressEnforcementPercent image_enforcement_percent: i32 = 150;
+    ImagePickupRangeMeters image_pickup_range_meters: f32 = 64.0;
+    EnableBSRProfiling bsr_profiling: bool = false;
+    LogConnectionHandshake log_connection_handshake: bool = false;
+    VoiceFrameDurationMs voice_frame_duration_ms: i32 = 20;
+    DisallowHeadless disallow_headless: bool = false;
+    AvatarsLocked avatars_locked: bool = false;
+    PropsLocked props_locked: bool = false;
+    WorldsLocked worlds_locked: bool = true;
+    ServersLocked servers_locked: bool = false;
+    ThirdPersonDisabled third_person_disabled: bool = false;
+    AdditionalAvatarDataLock additional_avatar_data_lock: bool = false;
+    CameraMetadataDisallowMask camera_metadata_mask: u8 = 0;
+    CrashReportingEnabled crash_reporting_enabled: bool = true;
+    MaxMicrophoneRangeMeters max_microphone_range_meters: f32 = 25.0;
+    MaxHearingRangeMeters max_hearing_range_meters: f32 = 25.0;
+    MinAvatarEyeHeightMeters min_avatar_eye_height_meters: f32 = 0.1;
+    MaxAvatarEyeHeightMeters max_avatar_eye_height_meters: f32 = 100.0;
+    LocomotionPolicyFields locomotion_fields: u8 = 0;
+    LocomotionPolicyJumpHeight locomotion_jump_height: f32 = 1.0;
+    LocomotionPolicyWalkSpeed locomotion_walk_speed: f32 = 2.5;
+    LocomotionPolicyRunSpeed locomotion_run_speed: f32 = 4.0;
+    LocomotionPolicyGravity locomotion_gravity: f32 = -9.81;
+    LocomotionPolicyMode locomotion_mode: u8 = 0;
+    MaxContentSpheresPerPlayer max_spheres: i32 = 32;
+    ContentSphereLeaveTimeoutSeconds sphere_leave_timeout: i32 = 60;
+    ContentSphereDeletionTimerSeconds sphere_deletion_timer: i32 = 0;
+    MaxNetworkIdsPerPlayer max_network_ids_per_player: i32 = 32768;
+    MaxLoadedResourcesPerPlayer max_loaded_resources_per_player: i32 = 4096;
+    MaxSceneRelayMegabitsPerSecondPerPlayer max_scene_relay_mbps: i32 = 64;
+    MaxAvatarRelayMegabitsPerSecondPerPlayer max_avatar_relay_mbps: i32 = 64;
+    MaxRelayPayloadBytes max_relay_payload_bytes: i32 = 1024 * 1024;
+    AvatarChangesPerSecondPerPlayer avatar_changes_per_second: f32 = 2.0;
+    AvatarChangeBurstPerPlayer avatar_change_burst: i32 = 10;
+    OwnershipRequestsPerSecondPerPlayer ownership_requests_per_second: f32 = 200.0;
+    OwnershipRequestBurstPerPlayer ownership_request_burst: i32 = 4096;
+    MaxOwnershipEntries max_ownership_entries: i32 = 65536;
+    LoadResourcesPerSecondPerPlayer load_resources_per_second: f32 = 20.0;
+    LoadResourceBurstPerPlayer load_resource_burst: i32 = 200;
+    MaxResourceIdLength max_resource_id_length: i32 = 256;
+    MaxResourcePasswordLength max_resource_password_length: i32 = 1024;
+    MaxResourceUrlLength max_resource_url_length: i32 = 4096;
+    StateChangesPerSecondPerPlayer state_changes_per_second: f32 = 10.0;
+    StateChangeBurstPerPlayer state_change_burst: i32 = 30;
+    CameraEventsPerSecondPerPlayer camera_events_per_second: f32 = 5.0;
+    CameraEventBurstPerPlayer camera_event_burst: i32 = 15;
+    CrashReportsPerSecondPerPlayer crash_reports_per_second: f32 = 1.0;
+    CrashReportBurstPerPlayer crash_report_burst: i32 = 20;
+    MaxCrashReportKilobytesPerPlayer max_crash_report_kilobytes_per_player: i32 = 1024;
+    MaxCrashReportFolderMegabytes max_crash_report_folder_megabytes: i32 = 256;
+    MaxCrashReportDecompressedKilobytes max_crash_report_decompressed_kilobytes: i32 = 32;
+    RepeatedLogIntervalSeconds repeated_log_interval_seconds: i32 = 5;
+    PlayspaceMoverLocked playspace_mover_locked: bool = false;
+    DirectConnectLocked direct_connect_locked: bool = false;
+    CilboxLocked cilbox_locked: bool = false;
+    ImagesLocked images_locked: bool = false;
+    ImageMaxResolutionK image_max_resolution_k: i32 = 4;
+    VideoClipMaxMegabytes video_clip_max_megabytes: i32 = 96;
+    VideoClipMaxPerPlayer video_clip_max_per_player: i32 = 3;
+    EndEffectorIKDisabled end_effector_ik_disabled: bool = false;
+    TextChatLocked text_chat_locked: bool = false;
+    VoiceChatLocked voice_chat_locked: bool = false;
+    MediaPlayerLocked media_player_locked: bool = false;
+    CameraCaptureLocked camera_capture_locked: bool = false;
+    PropGrabbingLocked prop_grabbing_locked: bool = false;
+    SafeDisplayNamesForced safe_display_names_forced: bool = false;
+    GifsLocked gifs_locked: bool = false;
+    ContentRemovalLocked content_removal_locked: bool = false;
+    ExternalLinksLocked external_links_locked: bool = false;
+    AvatarHostingLocked avatar_hosting_locked: bool = false;
+    VideoClipsLocked video_clips_locked: bool = false;
+    KeepSharedMediaOnLeave keep_shared_media_on_leave: bool = false;
+    AvatarShareRequestsLocked avatar_share_requests_locked: bool = false;
+    ApiEnabled api_enabled: bool = false;
+    ApiHost api_host: String = "localhost".into();
+    ApiPort api_port: u16 = 10667;
+    ApiKey api_key: String = String::new();
+    // Not a C# setting: turns the quality tiers off.
+    EnableAvatarReduction avatar_reduction: bool = true;
+}
+
+const TEMPLATE: &str = include_str!("../default-config.xml");
+const TEMPLATE_UUID: &str = "f12d7031c1a34d129273472645ad3c55";
+
+fn new_server_uuid() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos() as u64);
+    format!("{nanos:016x}{:016x}", std::process::id())
+}
+
+/// The explanation config.xml gives for a setting; empty if it has none.
+pub fn description(name: &str) -> String {
+    let document = roxmltree::Document::parse(TEMPLATE).expect("the template is valid XML");
+    document
+        .root_element()
+        .children()
+        .find(|node| node.has_tag_name(name))
+        .and_then(|node| {
+            node.prev_siblings()
+                .skip(1)
+                .find(|before| before.is_comment() || before.is_element())
+        })
+        .filter(roxmltree::Node::is_comment)
+        .and_then(|comment| comment.text())
+        .map_or_else(String::new, |text| text.trim().to_string())
+}
 
 /// C# first-boot behaviour: write the shipped default configuration before loading it.
 /// Returns true when the file was created.
@@ -145,389 +306,154 @@ pub fn ensure_default_file(path: &Path) -> std::io::Result<bool> {
             std::fs::create_dir_all(parent)?;
         }
     }
-    let mut template = include_str!("../default-config.xml").to_string();
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0);
-    let uuid = format!("{nanos:016x}{:016x}", std::process::id());
-    template = template.replace(
-        "<ServerUUID>f12d7031c1a34d129273472645ad3c55</ServerUUID>",
-        &format!("<ServerUUID>{uuid}</ServerUUID>"),
-    );
-    std::fs::write(path, template)?;
+    std::fs::write(path, TEMPLATE.replace(TEMPLATE_UUID, &new_server_uuid()))?;
     Ok(true)
 }
 
-/// Loads the subset of the C# `config.xml` schema the Rust data plane currently uses.
-/// Unknown fields are ignored, which keeps an existing server config usable while the
-/// implementation grows. Environment variables with the same names override the file,
-/// matching `Configuration.ProcessEnvironmentalOverrides`.
+/// Loads config.xml. Settings this server does not act on are skipped. Environment variables of
+/// the same name win, as in `Configuration.ProcessEnvironmentalOverrides`.
 pub fn apply_file(config: &mut ServerConfig, path: &Path) -> anyhow::Result<()> {
     if !path.exists() {
         return Ok(());
     }
     let xml = std::fs::read_to_string(path)?;
-    let doc = roxmltree::Document::parse(&xml)?;
-    let root = doc.root_element();
-
-    for node in root.children().filter(|n| n.is_element()) {
+    let document = roxmltree::Document::parse(&xml)?;
+    for node in document
+        .root_element()
+        .children()
+        .filter(|n| n.is_element())
+    {
         let name = node.tag_name().name();
         let text = node.text().unwrap_or("").trim();
-        match name {
-            "SetPort" => config.port = parse(text, name)?,
-            "PeerLimit" => config.peer_limit = parse(text, name)?,
-            "Password" => config.password = text.to_string(),
-            "UseAuth" => config.use_auth = parse(text, name)?,
-            "UseAuthIdentity" => config.use_auth_identity = parse(text, name)?,
-            "CompanyName" => config.company_name = text.to_string(),
-            "ProductName" => config.product_name = text.to_string(),
-            "ServerUUID" => config.server_uuid = text.to_string(),
-            "ServerName" => config.server_name = text.to_string(),
-            "HealthCheckHost" => config.health_host = text.to_string(),
-            "HealthCheckPort" => config.health_port = parse(text, name)?,
-            "HealthPath" => config.health_path = normalize_path(text),
-            "ServerMotd" => config.server_motd = text.to_string(),
-            "ApiEnabled" => config.api_enabled = parse(text, name)?,
-            "ApiHost" => config.api_host = text.to_string(),
-            "ApiPort" => config.api_port = parse(text, name)?,
-            "ApiKey" => config.api_key = text.to_string(),
-            "MaxPendingLoginsPerAddress" => {
-                config.max_pending_logins_per_address = parse(text, name)?
-            }
-            "MaxPendingLogins" => config.max_pending_logins = parse(text, name)?,
-            "HowManyDuplicateAuthCanExist" => {
-                // Zero or less admits nobody, as in C#.
-                config.how_many_duplicate_auth_can_exist = parse::<i32>(text, name)?.max(0) as usize
-            }
-            "HasFileSupport" => config.has_file_support = parse(text, name)?,
-            "EnableStatistics" => config.enable_statistics = parse(text, name)?,
-            "LogConnectionHandshake" => config.log_connection_handshake = parse(text, name)?,
-            "CrashReportingEnabled" => config.crash_reporting_enabled = parse(text, name)?,
-            "MaxMicrophoneRangeMeters" => config.max_microphone_range_meters = parse(text, name)?,
-            "MaxHearingRangeMeters" => config.max_hearing_range_meters = parse(text, name)?,
-            "MinAvatarEyeHeightMeters" => config.min_avatar_eye_height_meters = parse(text, name)?,
-            "MaxAvatarEyeHeightMeters" => config.max_avatar_eye_height_meters = parse(text, name)?,
-            "MaxContentSpheresPerPlayer" => {
-                config.max_content_spheres_per_player = parse(text, name)?
-            }
-            "ContentSphereLeaveTimeoutSeconds" => {
-                config.content_sphere_leave_timeout_seconds = parse(text, name)?
-            }
-            "ContentSphereDeletionTimerSeconds" => {
-                config.content_sphere_deletion_timer_seconds = parse(text, name)?
-            }
-            "LocomotionPolicyFields" => config.locomotion_policy_fields = parse(text, name)?,
-            "LocomotionPolicyJumpHeight" => {
-                config.locomotion_policy_jump_height = parse(text, name)?
-            }
-            "LocomotionPolicyWalkSpeed" => config.locomotion_policy_walk_speed = parse(text, name)?,
-            "LocomotionPolicyRunSpeed" => config.locomotion_policy_run_speed = parse(text, name)?,
-            "LocomotionPolicyGravity" => config.locomotion_policy_gravity = parse(text, name)?,
-            "LocomotionPolicyMode" => config.locomotion_policy_mode = parse(text, name)?,
-            "ImageShareEgressMegabitsPerSecond" => {
-                config.image_share_egress_mbps = parse(text, name)?
-            }
-            "ImageShareDownloadMegabitsPerSecond" => {
-                config.image_share_download_mbps = parse(text, name)?
-            }
-            "ImageShareEgressEnforcementPercent" => {
-                config.image_share_enforcement_percent = parse(text, name)?
-            }
-            "AvatarBundleMinMessages" => config.avatar_bundle_min_messages = parse(text, name)?,
-            "AvatarBundleMinBytes" => config.avatar_bundle_min_bytes = parse(text, name)?,
-            "AvatarHostingLocked" => config.avatar_hosting_locked = parse(text, name)?,
-            "VideoClipsLocked" => config.video_clips_locked = parse(text, name)?,
-            "ImageMaxResolutionK" => config.image_max_resolution_k = parse(text, name)?,
-            "VideoClipMaxMegabytes" => config.video_clip_max_megabytes = parse(text, name)?,
-            "VideoClipMaxPerPlayer" => config.video_clip_max_per_player = parse(text, name)?,
-            "EnableAvatarBundleCompression" => {
-                config.enable_avatar_bundle_compression = parse(text, name)?
-            }
-            "BasisUserRestrictionMode" => {
-                config.restriction_mode = match text.trim() {
-                    "Normal" => 0,
-                    "BanList" => 1,
-                    "AllowList" => 2,
-                    "RejoinOnly" => 3,
-                    other => parse(other, name)?,
-                }
-            }
-            "AuthValidationTimeOutMiliseconds" => {
-                config.auth_validation_timeout_ms = parse(text, name)?
-            }
-            "HighQualityDistance" => config.high_quality_distance = parse(text, name)?,
-            "MediumQualityDistance" => config.medium_quality_distance = parse(text, name)?,
-            "LowQualityDistance" => config.low_quality_distance = parse(text, name)?,
-            "EnableAvatarReduction" => config.avatar_reduction = parse(text, name)?,
-            _ => {}
+        if config.set(name, text) == Some(false) {
+            anyhow::bail!("invalid <{name}> value: {text:?}");
         }
     }
     apply_env(config);
+    if config.server_uuid.trim().is_empty() {
+        config.server_uuid = new_server_uuid();
+    }
+    if !config.health_path.starts_with('/') {
+        config.health_path = match config.health_path.as_str() {
+            "" => "/health".to_string(),
+            path => format!("/{path}"),
+        };
+    }
+    if config.override_addresses {
+        config.bind = config.ipv4_address.clone();
+    }
+    // C# `StartServer`: this mode only lasts as long as the players it was made for.
+    if config.restriction_mode == RestrictionMode::RejoinOnly {
+        config.restriction_mode = RestrictionMode::Normal;
+    }
     Ok(())
 }
 
 pub fn apply_env(config: &mut ServerConfig) {
-    fn report(field: &str, value: &str, secret: bool) {
-        let shown = if secret { "<redacted>" } else { value };
-        println!("Applying Environmental Override with Field:{field} Value:{shown}");
-    }
-
-    if let Ok(v) = std::env::var("SetPort") {
-        if let Ok(v) = v.parse() {
-            config.port = v;
-            report("SetPort", &v.to_string(), false);
+    for name in SETTINGS {
+        let Ok(value) = std::env::var(name) else {
+            continue;
+        };
+        // C# reads no enum from the environment.
+        if *name == "BasisUserRestrictionMode" {
+            continue;
         }
-    }
-    if let Ok(v) = std::env::var("PeerLimit") {
-        if let Ok(v) = v.parse() {
-            config.peer_limit = v;
-            report("PeerLimit", &v.to_string(), false);
-        }
-    }
-    if let Ok(v) = std::env::var("Password") {
-        config.password = v;
-        report("Password", &config.password, true);
-    }
-    if let Ok(v) = std::env::var("UseAuth") {
-        if let Ok(v) = v.parse() {
-            config.use_auth = v;
-            report("UseAuth", &v.to_string(), false);
-        }
-    }
-    if let Ok(v) = std::env::var("UseAuthIdentity") {
-        if let Ok(v) = v.parse() {
-            config.use_auth_identity = v;
-            report("UseAuthIdentity", &v.to_string(), false);
-        }
-    }
-    if let Ok(v) = std::env::var("CompanyName") {
-        config.company_name = v;
-    }
-    if let Ok(v) = std::env::var("ProductName") {
-        config.product_name = v;
-    }
-    if let Ok(v) = std::env::var("ServerUUID") {
-        config.server_uuid = v;
-    }
-    if let Ok(v) = std::env::var("HealthCheckHost") {
-        config.health_host = v;
-    }
-    if let Ok(v) = std::env::var("HealthCheckPort") {
-        if let Ok(v) = v.parse() {
-            config.health_port = v;
-        }
-    }
-    if let Ok(v) = std::env::var("EnableAvatarReduction") {
-        if let Ok(v) = v.parse() {
-            config.avatar_reduction = v;
-        }
-    }
-    if let Ok(v) = std::env::var("ServerMotd") {
-        config.server_motd = v;
-    }
-    if let Ok(v) = std::env::var("HasFileSupport") {
-        if let Ok(v) = v.parse() {
-            config.has_file_support = v;
-            report("HasFileSupport", &v.to_string(), false);
-        }
-    }
-    if let Ok(v) = std::env::var("EnableStatistics") {
-        if let Ok(v) = v.parse() {
-            config.enable_statistics = v;
-            report("EnableStatistics", &v.to_string(), false);
-        }
-    }
-    if let Ok(v) = std::env::var("AuthValidationTimeOutMiliseconds") {
-        if let Ok(v) = v.parse() {
-            config.auth_validation_timeout_ms = v;
-            report("AuthValidationTimeOutMiliseconds", &v.to_string(), false);
-        }
-    }
-    if let Ok(v) = std::env::var("LogConnectionHandshake") {
-        if let Ok(v) = v.parse() {
-            config.log_connection_handshake = v;
-            report("LogConnectionHandshake", &v.to_string(), false);
-        }
-    }
-    if let Ok(v) = std::env::var("CrashReportingEnabled") {
-        if let Ok(v) = v.parse() {
-            config.crash_reporting_enabled = v;
-            report("CrashReportingEnabled", &v.to_string(), false);
-        }
-    }
-    if let Ok(v) = std::env::var("HighQualityDistance") {
-        if let Ok(v) = v.parse() {
-            config.high_quality_distance = v;
-        }
-    }
-    if let Ok(v) = std::env::var("MediumQualityDistance") {
-        if let Ok(v) = v.parse() {
-            config.medium_quality_distance = v;
-        }
-    }
-    if let Ok(v) = std::env::var("LowQualityDistance") {
-        if let Ok(v) = v.parse() {
-            config.low_quality_distance = v;
-        }
-    }
-    if let Ok(v) = std::env::var("HealthPath") {
-        config.health_path = normalize_path(&v);
-    }
-    fn read<T: std::str::FromStr>(field: &str, target: &mut T) {
-        if let Some(value) = std::env::var(field).ok().and_then(|v| v.parse().ok()) {
-            *target = value;
-        }
-    }
-    read("ApiEnabled", &mut config.api_enabled);
-    read("ApiHost", &mut config.api_host);
-    read("ApiPort", &mut config.api_port);
-    read("ApiKey", &mut config.api_key);
-    read(
-        "MaxPendingLoginsPerAddress",
-        &mut config.max_pending_logins_per_address,
-    );
-    read("MaxPendingLogins", &mut config.max_pending_logins);
-    if let Some(limit) = std::env::var("HowManyDuplicateAuthCanExist")
-        .ok()
-        .and_then(|v| v.parse::<i32>().ok())
-    {
-        config.how_many_duplicate_auth_can_exist = limit.max(0) as usize;
-    }
-    if let Ok(v) = std::env::var("AvatarHostingLocked") {
-        if let Ok(v) = v.parse() {
-            config.avatar_hosting_locked = v;
-        }
-    }
-    if let Ok(v) = std::env::var("VideoClipsLocked") {
-        if let Ok(v) = v.parse() {
-            config.video_clips_locked = v;
-        }
-    }
-    if let Ok(v) = std::env::var("ImageMaxResolutionK") {
-        if let Ok(v) = v.parse() {
-            config.image_max_resolution_k = v;
-        }
-    }
-    if let Ok(v) = std::env::var("VideoClipMaxMegabytes") {
-        if let Ok(v) = v.parse() {
-            config.video_clip_max_megabytes = v;
-        }
-    }
-    if let Ok(v) = std::env::var("VideoClipMaxPerPlayer") {
-        if let Ok(v) = v.parse() {
-            config.video_clip_max_per_player = v;
+        let secret = ["password", "apikey"].contains(&name.to_ascii_lowercase().as_str());
+        let shown = if secret { "<redacted>" } else { &value };
+        println!("Applying Environmental Override with Field:{name} Value:{shown}");
+        if config.set(name, &value) == Some(false) {
+            println!("Could not read the value for {name}. Failed Override.");
         }
     }
 }
 
-fn parse<T: std::str::FromStr>(text: &str, field: &str) -> anyhow::Result<T> {
-    text.parse()
-        .map_err(|_| anyhow::anyhow!("invalid <{field}> value: {text:?}"))
-}
-
-fn normalize_path(path: &str) -> String {
-    if path.is_empty() {
-        "/health".to_string()
-    } else if path.starts_with('/') {
-        path.to_string()
-    } else {
-        format!("/{path}")
+/// The element `tag` of `text` with its value, and the comments in front of it.
+fn documented_element<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
+    let element = extract_element(text, tag)?;
+    let start = element.as_ptr() as usize - text.as_ptr() as usize;
+    let mut from = start;
+    while text[..from].trim_end().ends_with("-->") {
+        from = text[..from].rfind("<!--")?;
     }
+    Some(&text[from..start + element.len()])
 }
 
-const SCHEMA_TAGS: &[&str] = &[
-    "ConfigVersion",
-    "PeerLimit",
-    "SetPort",
-    "ServerName",
-    "ServerMotd",
-    "ServerUUID",
-    "CompanyName",
-    "ProductName",
-    "EnableStatistics",
-    "HasFileSupport",
-    "HealthCheckHost",
-    "HealthCheckPort",
-    "HealthPath",
-    "EnableAvatarReduction",
-    "Password",
-    "UseAuth",
-    "UseAuthIdentity",
-    "LogConnectionHandshake",
-    "CrashReportingEnabled",
-    "AuthValidationTimeOutMiliseconds",
-    "HighQualityDistance",
-    "MediumQualityDistance",
-    "LowQualityDistance",
-    "AvatarHostingLocked",
-    "VideoClipsLocked",
-    "ImageMaxResolutionK",
-    "VideoClipMaxMegabytes",
-    "VideoClipMaxPerPlayer",
-    "HowManyDuplicateAuthCanExist",
-    "MaxPendingLoginsPerAddress",
-    "MaxPendingLogins",
-    "ApiEnabled",
-    "ApiHost",
-    "ApiPort",
-    "ApiKey",
-];
-
-fn extract_element(template: &str, tag: &str) -> Option<String> {
-    let open = format!("<{tag}");
-    let start = template.find(&open)?;
-    let after_open = template[start..].find('>')? + start;
-    if template[start..=after_open].ends_with("/>") {
-        return Some(template[start..=after_open].to_string());
+fn extract_element<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
+    let start = [format!("<{tag}>"), format!("<{tag} "), format!("<{tag}/")]
+        .iter()
+        .filter_map(|open| text.find(open.as_str()))
+        .min()?;
+    let open_end = text[start..].find('>')? + start;
+    if text[..open_end].ends_with('/') {
+        return Some(&text[start..=open_end]);
     }
     let close = format!("</{tag}>");
-    let end = template[after_open..].find(&close)? + after_open + close.len();
-    Some(template[start..end].to_string())
+    let end = text[open_end..].find(&close)? + open_end + close.len();
+    Some(&text[start..end])
 }
 
-/// C# `BasisConfigXmlDocs.NeedsUpgrade` equivalent for the fields this server uses:
-/// an existing config missing a known element is rewritten with the missing settings
-/// and the current schema version. Returns true when the file was upgraded.
+/// C# `BasisConfigXmlDocs.NeedsUpgrade`: settings a config.xml does not have yet are added with
+/// their defaults and explanations. Returns true when the file was upgraded.
 pub fn ensure_schema(path: &Path) -> std::io::Result<bool> {
     let Ok(text) = std::fs::read_to_string(path) else {
         return Ok(false);
     };
-    let template = include_str!("../default-config.xml");
-    let mut missing = Vec::new();
-    for tag in SCHEMA_TAGS {
-        if !text.contains(&format!("<{tag}")) {
-            if let Some(block) = extract_element(template, tag) {
-                missing.push(block);
-            }
-        }
-    }
-    let version_current = text.contains("<ConfigVersion>19</ConfigVersion>");
-    if missing.is_empty() && version_current {
+    let template = roxmltree::Document::parse(TEMPLATE).expect("the template is valid XML");
+    let names = template
+        .root_element()
+        .children()
+        .filter(|n| n.is_element());
+    let missing: Vec<&str> = names
+        .map(|node| node.tag_name().name())
+        .filter(|name| extract_element(&text, name).is_none())
+        .collect();
+    let value = |text: &str, name: &str| {
+        let element = extract_element(text, name)?;
+        let start = element.find('>')? + 1;
+        Some(element[start..].split('<').next()?.trim().to_string())
+    };
+    let current = value(TEMPLATE, "ConfigVersion").unwrap_or_default();
+    let version = value(&text, "ConfigVersion").unwrap_or_default();
+    if missing.is_empty() && version == current {
         return Ok(false);
     }
     let Some(close) = text.rfind("</Configuration>") else {
         return Ok(false);
     };
-    let mut updated = text[..close].to_string();
-    updated.push('\n');
-    for block in &missing {
-        updated.push_str("  ");
-        updated.push_str(block);
-        updated.push('\n');
+    let mut updated = text[..close].trim_end().to_string();
+    for name in missing {
+        updated.push_str("\n  ");
+        updated.push_str(documented_element(TEMPLATE, name).unwrap_or_default());
     }
+    updated.push('\n');
     updated.push_str(&text[close..]);
-    if !version_current {
-        let current = extract_element(template, "ConfigVersion").unwrap_or_default();
-        if updated.contains("<ConfigVersion>") {
-            let start = updated.find("<ConfigVersion>").unwrap();
-            if let Some(end) = updated[start..].find("</ConfigVersion>") {
-                updated.replace_range(start..start + end + "</ConfigVersion>".len(), &current);
+    if version.parse().unwrap_or(0) < 19 {
+        // Defaults that turned out to let one player overload the server.
+        for (name, old) in [
+            ("MaxLoadedResourcesPerPlayer", "16384"),
+            ("MaxSceneRelayMegabitsPerSecondPerPlayer", "0"),
+        ] {
+            if value(&updated, name).as_deref() == Some(old) {
+                let new = value(TEMPLATE, name).unwrap_or_default();
+                updated = set_element(&updated, name, &new);
             }
         }
     }
+    updated = set_element(&updated, "ConfigVersion", &current);
     std::fs::write(path, updated)?;
     Ok(true)
+}
+
+impl ServerConfig {
+    /// Writes the named settings into config.xml, leaving everything else in it alone.
+    pub fn save(&self, names: &[&str]) -> std::io::Result<()> {
+        let values: Vec<(&str, String)> = names
+            .iter()
+            .filter_map(|name| Some((*name, self.text(name)?)))
+            .collect();
+        let values: Vec<(&str, &str)> = values.iter().map(|(n, v)| (*n, v.as_str())).collect();
+        update_values(Path::new(&self.config_path), &values)
+    }
 }
 
 /// Replace top-level element values in an existing config.xml, preserving
@@ -550,47 +476,22 @@ fn xml_escape(value: &str) -> String {
 }
 
 fn set_element(text: &str, tag: &str, value: &str) -> String {
-    let open = format!("<{tag}");
     let replacement = if value.is_empty() {
         format!("<{tag} />")
     } else {
         format!("<{tag}>{}</{tag}>", xml_escape(value))
     };
-    let Some(start) = text.find(&open) else {
-        if let Some(close) = text.rfind("</Configuration>") {
-            let mut out = text[..close].to_string();
-            out.push_str("  ");
-            out.push_str(&replacement);
-            out.push('\n');
-            out.push_str(&text[close..]);
-            return out;
-        }
-        return text.to_string();
-    };
-    let Some(open_end_rel) = text[start..].find('>') else {
-        return text.to_string();
-    };
-    let open_end = start + open_end_rel;
-    if text[start..=open_end].ends_with("/>") {
-        let mut out = text.to_string();
-        out.replace_range(start..=open_end, &replacement);
-        return out;
+    if let Some(element) = extract_element(text, tag) {
+        let start = element.as_ptr() as usize - text.as_ptr() as usize;
+        let rest = &text[start + element.len()..];
+        return format!("{}{replacement}{rest}", &text[..start]);
     }
-    let close = format!("</{tag}>");
-    let Some(close_rel) = text[open_end..].find(&close) else {
-        return text.to_string();
-    };
-    let close_start = open_end + close_rel;
-    let close_end = close_start + close.len();
-    let mut out = text.to_string();
-    out.replace_range(open_end + 1..close_start, &xml_escape(value));
-    if value.is_empty() {
-        out.replace_range(start..close_end, &format!("<{tag} />"));
+    match text.rfind("</Configuration>") {
+        Some(close) => format!("{}  {replacement}\n{}", &text[..close], &text[close..]),
+        None => text.to_string(),
     }
-    out
 }
 
-/// Rewrites simple element values in an existing config.xml without touching other settings.
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -682,14 +583,14 @@ mod tests {
         let template = include_str!("../default-config.xml");
         let broken = template
             .replace(
-                "<ConfigVersion>19</ConfigVersion>",
+                "<ConfigVersion>20</ConfigVersion>",
                 "<ConfigVersion>14</ConfigVersion>",
             )
             .replace("<ServerName>Basis Server</ServerName>\n", "");
         std::fs::write(&path, broken).unwrap();
         assert!(ensure_schema(&path).unwrap());
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains("<ConfigVersion>19</ConfigVersion>"));
+        assert!(text.contains("<ConfigVersion>20</ConfigVersion>"));
         assert!(text.contains("<ServerName>Basis Server</ServerName>"));
         assert!(!ensure_schema(&path).unwrap());
         let _ = std::fs::remove_file(path);
@@ -734,5 +635,53 @@ mod tests {
         assert_eq!(c.image_max_resolution_k, 4);
         assert_eq!(c.video_clip_max_megabytes, 96);
         assert_eq!(c.video_clip_max_per_player, 3);
+        assert!(c.worlds_locked);
+    }
+
+    /// Values the server starts with must be the ones the C# server writes into its config.xml.
+    #[test]
+    fn every_default_equals_the_csharp_file() {
+        let defaults = ServerConfig::default();
+        let template = roxmltree::Document::parse(TEMPLATE).unwrap();
+        for name in SETTINGS {
+            if ["ServerUUID", "EnableAvatarReduction"].contains(name) {
+                continue;
+            }
+            let node = template
+                .root_element()
+                .children()
+                .find(|node| node.has_tag_name(*name))
+                .unwrap_or_else(|| panic!("{name} is not a C# setting"));
+            let written = node.text().unwrap_or("");
+            assert_eq!(defaults.text(name).as_deref(), Some(written), "{name}");
+        }
+    }
+
+    #[test]
+    fn upgrades_replace_unsafe_defaults_and_keep_the_rest() {
+        let path = std::env::current_dir()
+            .unwrap()
+            .join(format!("basis-upgrade-test-{}.xml", std::process::id()));
+        std::fs::write(
+            &path,
+            "<Configuration>\n  <ConfigVersion>18</ConfigVersion>\n  <PeerLimit>7</PeerLimit>\n  \
+             <MaxLoadedResourcesPerPlayer>16384</MaxLoadedResourcesPerPlayer>\n</Configuration>\n",
+        )
+        .unwrap();
+        assert!(ensure_schema(&path).unwrap());
+        let mut c = ServerConfig::default();
+        apply_file(&mut c, &path).unwrap();
+        assert_eq!(c.peer_limit, 7);
+        assert_eq!(c.max_loaded_resources_per_player, 4096);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("Display name shown as the row title"));
+        assert!(!ensure_schema(&path).unwrap());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn descriptions_come_from_the_file() {
+        assert!(description("MaxPendingLogins").starts_with("Logins the whole server"));
+        assert!(description("ImageCacheEnabled").is_empty());
     }
 }

@@ -2,12 +2,14 @@
 <Configuration xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
   <!-- Basis dedicated-server configuration. Any environment variable whose name matches a field below overrides it at launch (e.g. PeerLimit=256). These comments are emitted from code, so they survive restarts AND in-game admin-panel saves. -->
   <!-- Config schema version, managed automatically. When the server gains new settings this file is rewritten to add them (with their defaults) and this number is bumped — don't edit by hand. -->
-  <ConfigVersion>19</ConfigVersion>
+  <ConfigVersion>20</ConfigVersion>
   <!-- ===== Networking / listener ===== -->
   <!-- Maximum number of simultaneously connected peers (players). int. Default 65535. -->
   <PeerLimit>65535</PeerLimit>
-  <!-- UDP port the server binds and listens on; clients connect to this. ushort, range 1-65535. -->
+  <!-- UDP port the server binds and listens on; clients connect to this. Other transports in NetworkStackId listen on the same number by default, over their own protocol, unless their file in config/transports sets its own port. ushort, range 1-65535. -->
   <SetPort>4296</SetPort>
+  <!-- Ask the router to forward SetPort (UDP) with PCP, NAT-PMP or UPnP while the server runs, and remove the forward on shutdown, so players outside the network can reach a server hosted at home. Does nothing on a machine with a public address or behind a router without these protocols. Set false to manage forwarding yourself. true|false. -->
+  <PortMapping>true</PortMapping>
   <!-- Display name shown as the row title in client server-list UIs (server-info query). string. -->
   <ServerName>Basis Server</ServerName>
   <!-- Short message-of-the-day returned alongside the server name. string; empty = none. -->
@@ -75,18 +77,18 @@
   <UseAuth>true</UseAuth>
   <!-- Require cryptographic player-identity (DID) verification in addition to the password. true|false. The headless load-test client console supports this, so it can stay enabled. -->
   <UseAuthIdentity>true</UseAuthIdentity>
-  <!-- Transport stack id. Empty = the default ('litenetlib'); only 'litenetlib' is registered and unknown ids fall back to it. Per-stack tuning lives in config/transports/<id>.xml. string. -->
+  <!-- Transports the server listens on, as a comma-separated list of stack ids. Empty = the default ('litenetlib', UDP only). Other transports come from server packages and add their own ids: with the WebSocket transport package installed, 'litenetlib,websocket' also accepts web browsers and native clients on networks that block UDP. Every transport shares one player id space, so players on different transports see each other normally. An id whose package is not installed is skipped with a warning. Per-stack tuning lives in config/transports/<id>.xml. string. -->
   <NetworkStackId />
   <!-- Player join restriction mode. Allowed values: Normal | BanList | AllowList | RejoinOnly. RejoinOnly locks the server to the players connected when it was enabled (admins may still join) and resets to Normal on restart. -->
   <BasisUserRestrictionMode>Normal</BasisUserRestrictionMode>
   <!-- How many connections sharing the same auth identity may exist at once. int. -->
   <HowManyDuplicateAuthCanExist>2</HowManyDuplicateAuthCanExist>
+  <!-- Time a client has to complete auth validation before being dropped. int (ms). -->
+  <AuthValidationTimeOutMiliseconds>9000</AuthValidationTimeOutMiliseconds>
   <!-- Logins one address may have in progress at once (connected, not yet signed in). IPv6 addresses are counted per /64 network; loopback is not counted. Further attempts are told the server is busy. int; default 32; 0 or negative removes the limit. Editable live. -->
   <MaxPendingLoginsPerAddress>32</MaxPendingLoginsPerAddress>
   <!-- Logins the whole server may have in progress at once. Stops connections that never finish signing in from filling the server or its memory; players already signed in are unaffected. Loopback is not counted. int; default 4096; 0 or negative removes the limit. Editable live. -->
   <MaxPendingLogins>4096</MaxPendingLogins>
-  <!-- Time a client has to complete auth validation before being dropped. int (ms). -->
-  <AuthValidationTimeOutMiliseconds>9000</AuthValidationTimeOutMiliseconds>
   <!-- ===== Console / persistence ===== -->
   <!-- Enable the interactive server console (CLI input). Set false for headless/daemon deployments. true|false. -->
   <EnableConsole>true</EnableConsole>
@@ -121,6 +123,18 @@
   <ImageCacheMinimumPerOwnerMegabytes>32</ImageCacheMinimumPerOwnerMegabytes>
   <!-- Server egress one sharing player may spend on image replication, in megabits per second. A shared image is relayed once per recipient who is not on a direct P2P link, so this budget divided by the fan-out is the rate the sharer actually uploads at - at the old client-side assumption of 4 Mb/s a twenty-player instance moved a picture at about 25 KB/s. Sized per sharer, so the worst case is this times the number of people sharing at once; divide it down on a small pipe and raise it on a large one. int (Mb/s); 0 leaves the client on its own conservative default; default 200. This figure is BOTH advertised to clients so they pace themselves and enforced server-side so a modified one cannot ignore it - see ImageShareEgressEnforcementPercent. Editable live from the admin panel. -->
   <ImageShareEgressMegabitsPerSecond>200</ImageShareEgressMegabitsPerSecond>
+  <!-- Highest video bitrate one screen share may send, in kilobits per second. Told to each sharer when their share starts, so the client clamps its own quality choice to it, and enforced on the server at one and a half times this figure. int (kb/s); minimum 500; default 12000. -->
+  <ScreenShareMaxKilobitsPerSecond>12000</ScreenShareMaxKilobitsPerSecond>
+  <!-- Server egress one screen share may spend relaying to its viewers, in megabits per second. A share is relayed once per viewer, and only to players who are looking at it, so this divided by the viewer count is the bitrate each viewer can be sent. Over budget, frames are dropped and viewers resume at the next keyframe. int (Mb/s); 0 = unlimited; default 200. -->
+  <ScreenShareEgressMegabitsPerSecond>200</ScreenShareEgressMegabitsPerSecond>
+  <!-- Most screen shares that may run at once on this server. A player can run one. int; 0 = unlimited; default 8. -->
+  <ScreenShareMaxConcurrent>8</ScreenShareMaxConcurrent>
+  <!-- Stop players without basis.moderation.globallock from sharing their screen. Enforced on the server: new shares are refused and running ones end when it is turned on. Viewing is unaffected for shares by players who are exempt. Toggled live from the admin tab's lock section. true|false; default false. -->
+  <ScreenShareLocked>false</ScreenShareLocked>
+  <!-- Largest single piece of a shared local avatar the server will relay, in megabytes. A piece is one platform section of the .BEE (the connector is far smaller), so this is effectively the biggest avatar a player can share for one platform. Each requesting player may also pull at most twice this much per minute, which stops one client from asking for the same cached piece over and over. int (MB); default 256; 0 disables hosting. -->
+  <AvatarHostMaxMegabytes>256</AvatarHostMaxMegabytes>
+  <!-- Server memory kept for pieces of shared local avatars, in megabytes, least recently used dropped first. With room to cache, the wearer uploads each piece once and the server serves everyone after; with 0 every request goes back to the wearer. Entries for an avatar are dropped as soon as nobody is sharing it. int (MB); default 1024. -->
+  <AvatarHostCacheMegabytes>1024</AvatarHostCacheMegabytes>
   <!-- Rate the server replays cached images to ONE arriving player, in megabits per second. This is the download side of image sharing and the server's own send: when somebody joins, the cache hands them every image the room already holds so the original sharers do not have to send them again. Unpaced, that replay goes out in a single burst - an instance near the cache ceiling pushes hundreds of megabytes into one peer's queue the moment it connects, which is a bad first ten seconds for that player and a memory spike for everyone. Sized per arriving player, so a join burst after a restart costs this much each. int (Mb/s); 0 = unpaced (the old behaviour); default 200. Editable live from the admin panel. -->
   <ImageShareDownloadMegabitsPerSecond>200</ImageShareDownloadMegabitsPerSecond>
   <!-- How far over ImageShareEgressMegabitsPerSecond a client may go before the server starts dropping its image traffic, as a percentage. The advertised budget and the enforced one must not be the same number: a well-behaved client paces itself against the advertised figure but measures on its own clock, rounds chunks its own way and bursts across tick boundaries, so enforcing at exactly the advertised rate would break honest transfers on jitter alone - far worse than the abuse it is meant to stop. int; minimum 100, default 150 (drop only once a sender sustains half again what it was told it could have). Editable live from the admin panel. -->
@@ -176,9 +190,58 @@
   <LocomotionPolicyGravity>-9.81</LocomotionPolicyGravity>
   <LocomotionPolicyMode>0</LocomotionPolicyMode>
   <MaxContentSpheresPerPlayer>32</MaxContentSpheresPerPlayer>
+  <!-- How long a shared content orb stays in the instance after the player who dropped it leaves, so everyone else still has time to save it. int (seconds); 0 removes it the moment they leave; max 86400; default 60. Editable live from the admin panel. -->
+  <ContentSphereLeaveTimeoutSeconds>60</ContentSphereLeaveTimeoutSeconds>
+  <!-- Delete every shared content orb this long after it was dropped, even while its sharer is still here. int (seconds); 0 = never (orbs last until removed or until the leave timeout runs out); max 86400; default 0. Editable live from the admin panel. -->
+  <ContentSphereDeletionTimerSeconds>0</ContentSphereDeletionTimerSeconds>
   <MaxNetworkIdsPerPlayer>32768</MaxNetworkIdsPerPlayer>
-  <MaxLoadedResourcesPerPlayer>16384</MaxLoadedResourcesPerPlayer>
-  <MaxSceneRelayMegabitsPerSecondPerPlayer>0</MaxSceneRelayMegabitsPerSecondPerPlayer>
+  <MaxLoadedResourcesPerPlayer>4096</MaxLoadedResourcesPerPlayer>
+  <!-- Most non-image scene data one player may have the server send out, in megabits per second, counted after fan-out (payload times recipients). Short bursts of up to two seconds' worth are allowed. Messages over the budget are dropped. int; default 64; 0 or negative turns it off. Raise it for worlds that sync a lot of state to large rooms. -->
+  <MaxSceneRelayMegabitsPerSecondPerPlayer>64</MaxSceneRelayMegabitsPerSecondPerPlayer>
+  <!-- The same budget for avatar data messages (avatar scripts talking to each other, not avatar poses). int; default 64; 0 or negative turns it off. -->
+  <MaxAvatarRelayMegabitsPerSecondPerPlayer>64</MaxAvatarRelayMegabitsPerSecondPerPlayer>
+  <!-- Largest single non-image scene or avatar data message the server will relay, in bytes. Larger messages are dropped. int; default 1048576 (1 MB); 0 or negative removes the limit. -->
+  <MaxRelayPayloadBytes>1048576</MaxRelayPayloadBytes>
+  <!-- Avatar swaps one player may broadcast per second once their burst is spent. Extra swaps are dropped. float; default 2. Set this and AvatarChangeBurstPerPlayer to 0 to remove the limit. Editable live. -->
+  <AvatarChangesPerSecondPerPlayer>2</AvatarChangesPerSecondPerPlayer>
+  <!-- Avatar swaps one player may make back to back before AvatarChangesPerSecondPerPlayer applies. int; default 10. -->
+  <AvatarChangeBurstPerPlayer>10</AvatarChangeBurstPerPlayer>
+  <!-- Ownership requests and transfers one player may send per second once their burst is spent. float; default 200. Set this and the burst to 0 to remove the limit. Editable live. -->
+  <OwnershipRequestsPerSecondPerPlayer>200</OwnershipRequestsPerSecondPerPlayer>
+  <!-- Ownership requests one player may send back to back, sized for worlds that claim many objects when they load. int; default 4096. -->
+  <OwnershipRequestBurstPerPlayer>4096</OwnershipRequestBurstPerPlayer>
+  <!-- Most objects the server tracks ownership for at once. New objects past this are refused until some are released. Each one is sent to every player who joins. int; default 65536. Editable live. -->
+  <MaxOwnershipEntries>65536</MaxOwnershipEntries>
+  <!-- Prop or world load requests one player may send per second once their burst is spent. float; default 20. Set this and the burst to 0 to remove the limit. Editable live. -->
+  <LoadResourcesPerSecondPerPlayer>20</LoadResourcesPerSecondPerPlayer>
+  <!-- Load requests one player may send back to back. int; default 200. -->
+  <LoadResourceBurstPerPlayer>200</LoadResourceBurstPerPlayer>
+  <!-- Longest id a load request may carry, in characters. Longer requests are dropped. Every loaded resource is kept in memory and sent to each joiner. int; default 256. Editable live. -->
+  <MaxResourceIdLength>256</MaxResourceIdLength>
+  <!-- Longest unlock password a load request may carry, in characters. int; default 1024. Editable live. -->
+  <MaxResourcePasswordLength>1024</MaxResourcePasswordLength>
+  <!-- Longest URL a load request may carry, in characters. int; default 4096. Editable live. -->
+  <MaxResourceUrlLength>4096</MaxResourceUrlLength>
+  <!-- Mute, talk-mode and avatar update-rate changes one player may broadcast per second, each counted separately. Every change is sent to everyone. float; default 10. Set this and the burst to 0 to remove the limit. Editable live. -->
+  <StateChangesPerSecondPerPlayer>10</StateChangesPerSecondPerPlayer>
+  <!-- Changes of each kind one player may make back to back. int; default 30. -->
+  <StateChangeBurstPerPlayer>30</StateChangeBurstPerPlayer>
+  <!-- Camera shutter sounds and countdowns one player may broadcast per second, each counted separately. float; default 5. Set this and the burst to 0 to remove the limit. Editable live. -->
+  <CameraEventsPerSecondPerPlayer>5</CameraEventsPerSecondPerPlayer>
+  <!-- Camera events of each kind one player may send back to back. int; default 15. -->
+  <CameraEventBurstPerPlayer>15</CameraEventBurstPerPlayer>
+  <!-- Error reports one player may send per second once their burst is spent. Reports over the limit are not read at all. float; default 1. Editable live. -->
+  <CrashReportsPerSecondPerPlayer>1</CrashReportsPerSecondPerPlayer>
+  <!-- Error reports one player may send back to back. int; default 20. -->
+  <CrashReportBurstPerPlayer>20</CrashReportBurstPerPlayer>
+  <!-- Largest CrashReports file one player may grow, in kilobytes. Reports past it are not saved. int; default 1024. Editable live. -->
+  <MaxCrashReportKilobytesPerPlayer>1024</MaxCrashReportKilobytesPerPlayer>
+  <!-- Largest the whole CrashReports folder may grow, in megabytes. Reports past it are not saved until logs are deleted. int; default 256. Editable live. -->
+  <MaxCrashReportFolderMegabytes>256</MaxCrashReportFolderMegabytes>
+  <!-- Most a single error report may expand to when unpacked, in kilobytes. Bigger reports are thrown away. int; default 32. Editable live. -->
+  <MaxCrashReportDecompressedKilobytes>32</MaxCrashReportDecompressedKilobytes>
+  <!-- How often a log line that a client can trigger over and over (rejected connections, bad requests) is written, in seconds. Repeats in between are counted and the count is written with the next one. int; default 5; 0 writes every line. Editable live. -->
+  <RepeatedLogIntervalSeconds>5</RepeatedLogIntervalSeconds>
   <!-- Stop non-admin players from using the playspace mover (grabbing/dragging/rotating/scaling their play space). true|false; default false. -->
   <PlayspaceMoverLocked>false</PlayspaceMoverLocked>
   <!-- Refuse to broker direct (peer-to-peer) connections for non-admin players; clients also hide the direct-connect control. true|false; default false. -->
@@ -187,6 +250,20 @@
   <CilboxLocked>false</CilboxLocked>
   <!-- Stop non-bypass clients from sharing new image pickups and from accepting inbound ones. Enforced client-side (image pickups ride the generic scene relay). true|false; default false. -->
   <ImagesLocked>false</ImagesLocked>
+  <!-- Largest shared image side, in units of 1024 pixels: 1 is 1K (1024), 4 is 4K (4096), 16 is 16K (16384). Senders downscale to fit and receivers refuse anything larger; clients whose GPU cannot hold the size also refuse. Set live from the admin tab's lock section. 1-16; default 4. -->
+  <ImageMaxResolutionK>4</ImageMaxResolutionK>
+  <!-- Largest video or audio clip a player can paste or drop into the world, in megabytes. Senders refuse bigger files and receivers refuse bigger offers. Set live from the admin tab's lock section. 16-1024; default 96. -->
+  <VideoClipMaxMegabytes>96</VideoClipMaxMegabytes>
+  <!-- How many video or audio clips one player may share at once. Senders refuse past it and receivers ignore extra offers. Set live from the admin tab's lock section. 1-16; default 3. -->
+  <VideoClipMaxPerPlayer>3</VideoClipMaxPerPlayer>
+  <!-- Keep a copy of every shared video or audio clip on the server's disk so players who join later download it from the server instead of the sharer uploading it again. true|false; default true. -->
+  <VideoClipCacheEnabled>true</VideoClipCacheEnabled>
+  <!-- Disk space the clip cache may use, in megabytes. When full, the oldest clip of whoever holds the most is dropped and its sharer serves it again. 0 turns the cache off. Default 4096. -->
+  <VideoClipCacheMaxMegabytes>4096</VideoClipCacheMaxMegabytes>
+  <!-- Folder for cached clips. Empty uses BasisClipCache in the system temp folder. Cleared on shutdown. -->
+  <VideoClipCacheDirectory />
+  <!-- Total rate the server sends cached clips to players, in megabytes per second, shared by every download. 0 sends as fast as each connection takes it. Default 16. -->
+  <VideoClipCacheServeMegabytesPerSecond>16</VideoClipCacheServeMegabytesPerSecond>
   <!-- Tell every client to stop two-bone-IK anchoring remote avatars' tracked hands/feet, falling back to pure-FK playback. true|false; default false (feature on). -->
   <EndEffectorIKDisabled>false</EndEffectorIKDisabled>
   <!-- Drop text chat messages and typing state from peers lacking basis.chat.lockbypass. Enforced server-side, so a modified client cannot talk past it. true|false; default false. -->
@@ -203,12 +280,39 @@
   <SafeDisplayNamesForced>false</SafeDisplayNamesForced>
   <!-- Stop GIFs animating for players without basis.moderation.globallock: they see each GIF's first frame, the server drops GIF animation data they send, and it stops replaying cached GIF animations to them. Still images are unaffected, and animation resumes when the lock is lifted. true|false; default false. -->
   <GifsLocked>false</GifsLocked>
-  <!-- Basis protocol 57 global sharing policy. -->
+  <!-- Only the player who shared an orb or spawned a networked prop or world, or a player with basis.protection, can remove it. Off lets any player remove anything except what a basis.protection holder shared or spawned. true|false; default false. -->
+  <ContentRemovalLocked>false</ContentRemovalLocked>
+  <!-- Stop worlds and props from asking players without basis.moderation.globallock to open web pages in their browser. Enforced client-side; every request already asks the player first. Links players share as orbs are unaffected. true|false; default false. -->
+  <ExternalLinksLocked>false</ExternalLinksLocked>
+  <!-- Stop players without basis.moderation.globallock from sharing an avatar they loaded from a .BEE file on their own computer through this server. Turning it on also withdraws what those players are already sharing; anyone who has finished loading such an avatar keeps it. Size and memory limits are AvatarHostMaxMegabytes and AvatarHostCacheMegabytes. true|false; default false. -->
   <AvatarHostingLocked>false</AvatarHostingLocked>
+  <!-- Stop players without basis.moderation.globallock from sharing video files they paste or drop into the world. The server drops relayed clip offers and clip data from them, and clients refuse to start new shares. Clips that already finished arriving keep playing. true|false; default false. -->
   <VideoClipsLocked>false</VideoClipsLocked>
-  <ImageMaxResolutionK>4</ImageMaxResolutionK>
-  <VideoClipMaxMegabytes>96</VideoClipMaxMegabytes>
-  <VideoClipMaxPerPlayer>3</VideoClipMaxPerPlayer>
+  <!-- Keep the images and video or audio clips a player shared after they leave. The longest-connected remaining player becomes their owner and the server keeps serving its copy to later arrivals. Off removes them for everyone the moment their sharer leaves. true|false; default false. -->
+  <KeepSharedMediaOnLeave>false</KeepSharedMediaOnLeave>
+  <!-- Stop players without basis.moderation.globallock from asking someone whose avatar they could not download to share it through this server. The server declines their asks without passing them on, and clients stop sending them. true|false; default false. -->
+  <AvatarShareRequestsLocked>false</AvatarShareRequestsLocked>
+  <!-- ===== Player storage ===== -->
+  <!-- Let worlds, props and avatars keep a small amount of save data for each player on this server. Only players with a verified identity (UseAuthIdentity) and the basis.storage.use permission can use it, each player only ever reaches their own data, and a player's client asks them before any content may use it. true|false; default true. Takes effect on restart. -->
+  <StorageEnabled>true</StorageEnabled>
+  <!-- Where player storage lives. file = one checksummed file per player under the storage folder next to the server (default); memory = held in RAM and lost on restart; sqlite = a SQLite database (the standalone server ships it); other names come from server packages that register a database. Takes effect on restart. -->
+  <StorageBackend>file</StorageBackend>
+  <!-- Most bytes one player may keep on this server, counting every key, value and content name they store. int; default 16384 (16 KB); at most 1048576. Lowering it never deletes data: a player over the new limit can still read, shrink and delete, but not grow. Editable live. -->
+  <StorageMaxBytesPerPlayer>16384</StorageMaxBytesPerPlayer>
+  <!-- Ceiling on all player storage on this server together, in megabytes. Every player with saved data also counts 4 KB on top of it, about what one file costs on disk, so this also limits how many players' saves can exist. When it is reached nobody can store more until space is freed. int; default 256; 0 or negative restores the default. Editable live. -->
+  <StorageMaxTotalMegabytes>256</StorageMaxTotalMegabytes>
+  <!-- Database connection string for a database StorageBackend. Empty uses the backend's own default (sqlite: storage/storage.db next to the server). Never logged. Takes effect on restart. -->
+  <StorageConnectionString />
+  <!-- Table a database StorageBackend keeps player storage in; created if missing. Servers that point at the same database and table share their players' storage. Letters, digits and underscores, at most 63, not starting with a digit. Default basis_storage. Takes effect on restart. -->
+  <StorageSqlTable>basis_storage</StorageSqlTable>
+  <!-- How many players from one network address may save on this server for the first time within StorageNewOwnerWindowMinutes. Only a first save counts: players who already have saved data are never held back by it. IPv6 addresses are counted per /64 network. Stops one machine from filling the server cap with throwaway identities. A player refused by it is told to try again later. int; default 4; 0 or negative restores the default. Editable live. -->
+  <StorageNewOwnersPerAddress>4</StorageNewOwnersPerAddress>
+  <!-- The window StorageNewOwnersPerAddress is counted over, in minutes. int; default 60; 0 or negative restores the default. Editable live. -->
+  <StorageNewOwnerWindowMinutes>60</StorageNewOwnerWindowMinutes>
+  <!-- How many players in total may save on this server for the first time per hour, from every address together. Caps how fast the server cap can be filled by identities spread over many addresses. Only a first save counts. A player refused by it is told to try again later. int; default 60; 0 or negative restores the default. Editable live. -->
+  <StorageNewOwnersPerHour>60</StorageNewOwnersPerHour>
+  <!-- Delete a player's storage once nobody has read or written it for this many days, so abandoned saves and junk do not hold the server cap forever. Data used within this many days is never deleted. Checked once an hour. Needs a backend that records when data was used (file, memory and sqlite all do). int (days); 0 = never delete; default 365; at most 36500. Editable live. /storage prune <days> removes idle data by hand. -->
+  <StorageExpiryDays>365</StorageExpiryDays>
   <ApiEnabled>false</ApiEnabled>
   <ApiHost>localhost</ApiHost>
   <ApiPort>10667</ApiPort>

@@ -47,7 +47,7 @@ fn main() -> anyhow::Result<()> {
         if let Some(v) = arg.strip_prefix("--port=") {
             config.port = v.parse()?;
         } else if arg == "--bundle-compression" {
-            config.enable_avatar_bundle_compression = true;
+            config.bundle_compression = true;
         } else if let Some(v) = arg.strip_prefix("--peer-limit=") {
             config.peer_limit = v.parse()?;
         } else if let Some(v) = arg.strip_prefix("--bind=") {
@@ -107,6 +107,7 @@ fn main() -> anyhow::Result<()> {
             .and_then(|p| p.parent().map(|p| p.join("Logs")))
             .unwrap_or_else(|| PathBuf::from(&config.log_dir))
     };
+    config.log_dir = log_dir.display().to_string();
     basis_logging::init(LogConfig {
         use_logging: config.has_file_support,
         write_to_screen: true,

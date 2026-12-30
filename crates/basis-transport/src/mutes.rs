@@ -1,5 +1,6 @@
 //! C#-compatible muted_players.xml persistence.
 
+use crate::xml;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -18,32 +19,21 @@ pub struct MuteStore {
 
 impl MuteStore {
     pub fn load(path: &Path) -> Self {
-        let Ok(text) = std::fs::read_to_string(path) else {
-            return Self::default();
-        };
-        Self::parse(&text)
+        Self::parse(&std::fs::read_to_string(path).unwrap_or_default())
     }
 
     pub fn parse(text: &str) -> Self {
         let mut players = HashMap::new();
-        for block in text.split("<MutedPlayer>").skip(1) {
-            let Some(end) = block.find("</MutedPlayer>") else {
-                continue;
+        for record in xml::records(text, "MutedPlayer") {
+            let player = MutedPlayer {
+                uuid: xml::text(record, "UUID"),
+                voice_muted: xml::text(record, "VoiceMuted") == "true",
+                text_muted: xml::text(record, "TextMuted") == "true",
+                time_of_mute: xml::text(record, "TimeOfMute"),
             };
-            let block = &block[..end];
-            let uuid = tag(block, "UUID");
-            if uuid.is_empty() {
-                continue;
+            if !player.uuid.is_empty() && (player.voice_muted || player.text_muted) {
+                players.insert(player.uuid.clone(), player);
             }
-            players.insert(
-                uuid.clone(),
-                MutedPlayer {
-                    uuid: uuid.clone(),
-                    voice_muted: tag(block, "VoiceMuted").eq_ignore_ascii_case("true"),
-                    text_muted: tag(block, "TextMuted").eq_ignore_ascii_case("true"),
-                    time_of_mute: tag(block, "TimeOfMute"),
-                },
-            );
         }
         Self { players }
     }
@@ -87,61 +77,18 @@ impl MuteStore {
     }
 
     pub fn save(&self, path: &Path) {
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let mut xml = String::from("<?xml version=\"1.0\"?>\n<ArrayOfMutedPlayer>\n");
-        for player in self.players.values() {
-            xml.push_str("  <MutedPlayer>\n");
-            xml.push_str(&format!("    <UUID>{}</UUID>\n", escape(&player.uuid)));
-            xml.push_str(&format!(
-                "    <VoiceMuted>{}</VoiceMuted>\n",
-                if player.voice_muted { "true" } else { "false" }
-            ));
-            xml.push_str(&format!(
-                "    <TextMuted>{}</TextMuted>\n",
-                if player.text_muted { "true" } else { "false" }
-            ));
-            xml.push_str(&format!(
-                "    <TimeOfMute>{}</TimeOfMute>\n",
-                escape(&player.time_of_mute)
-            ));
-            xml.push_str("  </MutedPlayer>\n");
-        }
-        xml.push_str("</ArrayOfMutedPlayer>\n");
-        let _ = std::fs::write(path, xml);
+        let flag = |value| if value { "true" } else { "false" };
+        let record = |player: &MutedPlayer| {
+            vec![
+                xml::element("UUID", &player.uuid),
+                xml::element("VoiceMuted", flag(player.voice_muted)),
+                xml::element("TextMuted", flag(player.text_muted)),
+                xml::element("TimeOfMute", &player.time_of_mute),
+            ]
+        };
+        let list = xml::list("MutedPlayer", self.players.values().map(record));
+        xml::write(path, &list);
     }
-}
-
-fn tag(block: &str, name: &str) -> String {
-    let open = format!("<{name}>");
-    let close = format!("</{name}>");
-    let Some(start) = block.find(&open) else {
-        return String::new();
-    };
-    let rest = &block[start + open.len()..];
-    let Some(end) = rest.find(&close) else {
-        return String::new();
-    };
-    unescape(rest[..end].trim())
-}
-
-fn escape(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
-}
-
-fn unescape(value: &str) -> String {
-    value
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace("&amp;", "&")
 }
 
 #[cfg(test)]

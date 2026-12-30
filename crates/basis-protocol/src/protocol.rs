@@ -35,8 +35,13 @@ pub const PLAYER_AVATAR_HIGH_CHANNEL: u8 = 12;
 pub const PLAYER_AVATAR_HIGH_ADDITIONAL_CHANNEL: u8 = 13;
 pub const AVATAR_CHANGE_CHANNEL: u8 = 14;
 pub const AVATAR_CHANGE_KIND_FULL: u8 = 0;
+pub const AVATAR_CHANGE_KIND_BODY_FIT: u8 = 1;
 pub const AVATAR_CHANNEL: u8 = 15;
 pub const NET_ID_ASSIGN_CHANNEL: u8 = 22;
+pub const NET_ID_ASSIGNS_CHANNEL: u8 = 23;
+pub const SERVER_BOUND_CHANNEL: u8 = 31;
+pub const STORAGE_CHANNEL: u8 = 32;
+pub const STATISTICS_CHANNEL: u8 = 35;
 pub const EVENTS_CHANNEL: u8 = 38;
 pub const SCENE_CHANNEL: u8 = 24;
 pub const CONTENT_SHARE_CHANNEL: u8 = 29;
@@ -67,6 +72,12 @@ pub const VOICE_LARGE_CHANNEL: u8 = 40;
 pub const COMPRESSED_AVATAR_BUNDLE_CHANNEL: u8 = 52;
 pub const REGISTRY_CONTROL_CHANNEL: u8 = 60;
 pub const PLUGIN_RELIABLE_CHANNEL: u8 = 61;
+pub const PLUGIN_UNRELIABLE_CHANNEL: u8 = 63;
+
+/// Frames of the delta channel that are not deltas.
+pub const DELTA_CONTROL: u8 = 0x80;
+pub const DELTA_KEYFRAME_REQUEST: u8 = 0x80;
+pub const DELTA_UPLINK_KEYFRAME_REQUEST: u8 = 0xC0;
 
 pub const REGISTRY_SUB_SUPPLY: u8 = 0;
 pub const REGISTRY_SUB_SUBSCRIBE: u8 = 1;
@@ -107,140 +118,148 @@ pub struct ClientMetadata {
     pub platform: String,
 }
 
-#[derive(Debug, Clone)]
-pub struct ReadyInfo {
-    pub metadata: ClientMetadata,
-    pub metadata_raw: Vec<u8>,
-    pub ready_raw: Vec<u8>,
-    pub avatar_change_raw: Vec<u8>,
-    pub avatar_sync_raw: Vec<u8>,
-    pub avatar_quality: AvatarQuality,
-    pub avatar_payload: Vec<u8>,
-    pub avatar_additional: Vec<u8>,
-    pub avatar_change_len: usize,
+/// What C# writes in place of missing metadata.
+const UNSET: &str = "Failure";
+
+impl ClientMetadata {
+    fn read(r: &mut Reader<'_>) -> WireResult<Self> {
+        Ok(Self {
+            uuid: read_compact_id(r)?,
+            display_name: r.get_string()?,
+            platform: read_platform(r)?,
+        })
+    }
+
+    pub fn write(&self, w: &mut Writer) {
+        let or_unset = |text: &str| if text.is_empty() { UNSET } else { text }.to_string();
+        write_compact_id(w, &or_unset(&self.uuid));
+        w.put_string(&or_unset(&self.display_name));
+        let platform = or_unset(&self.platform);
+        match KNOWN_PLATFORMS.iter().position(|known| *known == platform) {
+            Some(index) => w.put_u8(index as u8 + 1),
+            None => {
+                w.put_u8(0);
+                w.put_string(&platform);
+            }
+        }
+    }
+
+    /// C# `ResolveUnauthenticatedUuid`: true if the client did not name itself.
+    pub fn is_anonymous(&self) -> bool {
+        self.uuid.is_empty() || self.uuid == UNSET
+    }
+
+    /// C# `BasisHeadlessConnectionPolicyManager.IsHeadlessPlatform`.
+    pub fn is_headless(&self) -> bool {
+        ["Headless", "WindowsServer", "LinuxServer", "OSXServer"]
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(&self.platform))
+    }
 }
 
+/// A full-quality pose and what avatar scripts attached to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pose {
+    pub payload: Vec<u8>,
+    /// `[count][linked avatar][entries]`, or empty.
+    pub additional: Vec<u8>,
+}
+
+impl Pose {
+    /// `with_additional` comes from the channel or delta header the pose arrived with.
+    pub fn read(r: &mut Reader<'_>, with_additional: bool) -> WireResult<Self> {
+        let payload = r.get_bytes(AvatarQuality::High.payload_size())?.to_vec();
+        let additional = if with_additional {
+            Self::read_additional(r)?
+        } else {
+            Vec::new()
+        };
+        Ok(Self {
+            payload,
+            additional,
+        })
+    }
+
+    pub fn read_additional(r: &mut Reader<'_>) -> WireResult<Vec<u8>> {
+        let start = r.position();
+        let count = r.get_u8()?;
+        if count == 0 {
+            return Ok(Vec::new());
+        }
+        let _linked = r.get_u8()?;
+        for _ in 0..count {
+            let size = r.get_u8()?;
+            let _index = r.get_u8()?;
+            r.get_bytes(usize::from(size))?;
+        }
+        Ok(r.raw()[start..r.position()].to_vec())
+    }
+}
+
+/// C# `BasisNetworkApplication.TryRead`: company and product name.
+pub fn read_application(r: &mut Reader<'_>) -> WireResult<(String, String)> {
+    match r.get_u8()? {
+        0 => Ok((r.get_string()?, r.get_string()?)),
+        1 => Ok(("Basis Unity".into(), "Basis Unity".into())),
+        other => Err(WireError(format!("unknown company tag {other}"))),
+    }
+}
+
+/// What a client says about itself after the password.
 #[derive(Debug, Clone)]
-pub struct ConnectionData {
-    pub version: u16,
-    pub company_name: String,
-    pub product_name: String,
-    pub auth: Vec<u8>,
+pub struct Login {
+    /// Needed to prove an identity.
     pub client_public: Option<[u8; 32]>,
     pub payload_hash: [u8; 32],
-    pub ready: ReadyInfo,
+    pub metadata: ClientMetadata,
+    /// C# `ClientAvatarChangeMessage`.
+    pub avatar_change: Vec<u8>,
+    pub pose: Pose,
     /// C# `BasisNetworkVersion.ClientCapabilities`.
     pub capabilities: u8,
 }
 
-pub fn parse_connection_data(data: &[u8]) -> WireResult<ConnectionData> {
-    let mut r = Reader::new(data);
-    let version = r.get_u16()?;
-    let tag = r.get_u8()?;
-    let (company_name, product_name) = match tag {
-        0 => (r.get_string()?, r.get_string()?),
-        1 => ("Basis Unity".to_string(), "Basis Unity".to_string()),
-        other => return Err(WireError(format!("unknown company tag {other}"))),
-    };
-    let auth = r.get_bytes_with_length()?.to_vec();
-    let payload_start = r.position();
-    let key = r.get_bytes_with_length()?;
-    if key.len() != 32 {
-        return Err(WireError(format!(
-            "invalid client connection key length {}",
-            key.len()
-        )));
-    }
-    let mut key_bytes = [0u8; 32];
-    key_bytes.copy_from_slice(key);
-    let client_public = Some(key_bytes);
-    let payload_hash = basis_crypto::hash_connection_payload(&data[payload_start..]);
-    let ready = parse_ready(&mut r)?;
-    let capabilities = r.get_u8().unwrap_or(0);
-    Ok(ConnectionData {
-        version,
-        company_name,
-        product_name,
-        auth,
-        client_public,
-        payload_hash,
-        ready,
-        capabilities,
-    })
-}
-
-fn parse_ready(r: &mut Reader<'_>) -> WireResult<ReadyInfo> {
-    let metadata_start = r.position();
-    let (metadata, metadata_end) = parse_client_metadata(r)?;
-    let metadata_raw = r.raw()[metadata_start..metadata_end].to_vec();
-
-    // ClientAvatarChangeMessage
-    let avatar_change_start = r.position();
-    let load_mode = r.get_u8()?;
-    let avatar_len = r.get_u16()? as usize;
-    let _avatar_bytes = r.get_bytes(avatar_len)?;
-    let _local_avatar_index = r.get_u8()?;
-    let _arm = r.get_u16()?;
-    let _leg = r.get_u16()?;
-    let _torso = r.get_u16()?;
-    let _ = load_mode;
-    let avatar_change_end = r.position();
-    let avatar_change_raw = r.raw()[avatar_change_start..avatar_change_end].to_vec();
-    let avatar_change_len = avatar_change_end - metadata_end;
-
-    // LocalAvatarSyncMessage (initial connection form, quality in payload)
-    let avatar_sync_start = r.position();
-    let q = r.get_u8()?;
-    let quality = AvatarQuality::from_u8(q)
-        .ok_or_else(|| WireError(format!("invalid avatar quality {q}")))?;
-    let payload = r.get_bytes(quality.payload_size())?.to_vec();
-    let additional_size = r.get_u8()? as usize;
-    let mut additional = Vec::new();
-    if additional_size > 0 {
-        let _linked = r.get_u8()?;
-        for _ in 0..additional_size {
-            let size = r.get_u8()? as usize;
-            let _index = r.get_u8()?;
-            let start = r.position();
-            let _ = r.get_bytes(size)?;
-            additional.extend_from_slice(&r.raw()[start..start + size]);
+impl Login {
+    /// The error is the reason C# gives the client. Without `identity` its key does not matter.
+    pub fn read(r: &mut Reader<'_>, identity: bool) -> Result<Self, &'static str> {
+        let payload_hash = basis_crypto::hash_connection_payload(&r.raw()[r.position()..]);
+        let key = r.get_bytes_with_length().ok();
+        let client_public = key.and_then(|key| key.try_into().ok());
+        if identity && client_public.is_none() {
+            return Err("Invalid connection key.");
         }
+        let unreadable = |_| "Connection could not be processed.";
+        let metadata = ClientMetadata::read(r).map_err(unreadable)?;
+        let (avatar_change, has_avatar) = read_avatar_change(r).map_err(unreadable)?;
+        let invalid = "Invalid ReadyMessage received.";
+        // Clients only ever send the full quality.
+        if r.get_u8() != Ok(AvatarQuality::High as u8) || !has_avatar {
+            return Err(invalid);
+        }
+        let pose = Pose::read(r, true).map_err(|_| invalid)?;
+        Ok(Self {
+            client_public,
+            payload_hash,
+            metadata,
+            avatar_change,
+            pose,
+            capabilities: r.get_u8().unwrap_or(0),
+        })
     }
-
-    let ready_end = r.position();
-    let avatar_sync_raw = r.raw()[avatar_sync_start..ready_end].to_vec();
-    Ok(ReadyInfo {
-        metadata,
-        metadata_raw,
-        ready_raw: r.raw()[metadata_start..ready_end].to_vec(),
-        avatar_change_raw,
-        avatar_sync_raw,
-        avatar_quality: quality,
-        avatar_payload: payload,
-        avatar_additional: additional,
-        avatar_change_len,
-    })
 }
 
-pub fn parse_client_metadata_bytes(data: &[u8]) -> WireResult<ClientMetadata> {
-    let mut r = Reader::new(data);
-    let (metadata, _) = parse_client_metadata(&mut r)?;
-    Ok(metadata)
+/// Bytes of a `ClientAvatarChangeMessage`, and whether it names an avatar. Its last six bytes are
+/// the arm, leg and torso scale of a `ClientBodyFitMessage`.
+pub fn read_avatar_change(r: &mut Reader<'_>) -> WireResult<(Vec<u8>, bool)> {
+    let start = r.position();
+    let _load_mode = r.get_u8()?;
+    let avatar = r.get_bytes_with_length()?;
+    let _index = r.get_u8()?;
+    r.get_bytes(BODY_FIT_BYTES)?;
+    Ok((r.raw()[start..r.position()].to_vec(), !avatar.is_empty()))
 }
 
-fn parse_client_metadata(r: &mut Reader<'_>) -> WireResult<(ClientMetadata, usize)> {
-    let uuid = read_compact_id(r)?;
-    let display_name = r.get_string()?;
-    let platform = read_platform(r)?;
-    Ok((
-        ClientMetadata {
-            uuid,
-            display_name,
-            platform,
-        },
-        r.position(),
-    ))
-}
+pub const BODY_FIT_BYTES: usize = 6;
 
 pub fn read_compact_id(r: &mut Reader<'_>) -> WireResult<String> {
     let tag = r.get_u8()?;
@@ -297,7 +316,42 @@ fn render_uuid(bytes: &[u8], format: u8) -> String {
     }
 }
 
+/// C# `BasisCompactId.Write`: the shortest form that reads back as the same text.
 pub fn write_compact_id(w: &mut Writer, value: &str) {
+    let hex = |text: &str| {
+        let upper = text.bytes().any(|c| c.is_ascii_uppercase());
+        let lower = text.bytes().any(|c| c.is_ascii_lowercase());
+        let digits = text.as_bytes();
+        if text.is_empty() || !digits.len().is_multiple_of(2) || upper && lower {
+            return None;
+        }
+        let digit = |c: u8| char::from(c).to_digit(16);
+        let bytes: Option<Vec<u8>> = digits
+            .chunks(2)
+            .map(|pair| Some((digit(pair[0])? << 4 | digit(pair[1])?) as u8))
+            .collect();
+        Some((upper, bytes?))
+    };
+    let plain = value.replace('-', "");
+    if let (32, Some((upper, bytes))) = (plain.len(), hex(&plain)) {
+        let format = u8::from(upper) + if value.len() == 32 { 2 } else { 0 };
+        // .NET stores the first three fields little-endian.
+        let order = [3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15];
+        let guid = order.map(|index| bytes[index]);
+        if render_uuid(&guid, format) == value {
+            w.put_u8(1);
+            w.put_u8(format);
+            w.put_bytes(&guid);
+            return;
+        }
+    }
+    if let Ok(number) = value.parse::<u64>() {
+        if number.to_string() == value {
+            w.put_u8(2);
+            w.put_u64(number);
+            return;
+        }
+    }
     if let Some(body) = value.strip_prefix("did:key:") {
         if !body.is_empty() && body.len() <= 255 {
             w.put_u8(4);
@@ -305,6 +359,13 @@ pub fn write_compact_id(w: &mut Writer, value: &str) {
             w.put_bytes(body.as_bytes());
             return;
         }
+    }
+    if let Some((upper, bytes)) = hex(value).filter(|(_, bytes)| bytes.len() <= 255) {
+        w.put_u8(3);
+        w.put_bool(upper);
+        w.put_u8(bytes.len() as u8);
+        w.put_bytes(&bytes);
+        return;
     }
     w.put_u8(0);
     w.put_string(value);
@@ -396,51 +457,147 @@ pub fn parse_auth_response(data: &[u8]) -> WireResult<(Vec<u8>, String)> {
     Ok((sig, frag))
 }
 
-pub fn build_server_metadata(metadata_raw: &[u8], server_uuid: &str, peer_limit: u16) -> Vec<u8> {
-    build_server_metadata_with_permissions(metadata_raw, server_uuid, peer_limit, &[], &[])
+/// C# `ServerMetaDataMessage`. Zero counts as unset for the first four numbers.
+pub struct ServerMetadata<'a> {
+    pub client: &'a ClientMetadata,
+    pub sync_interval: i32,
+    pub base_multiplier: i32,
+    pub increase_rate: f32,
+    pub slowest_send_rate: f32,
+    pub peer_limit: i32,
+    pub permissions: Vec<u8>,
+    pub extra_permissions: Vec<String>,
+    pub uplink_delta: bool,
+    pub image_egress_mbps: i32,
+    pub image_pickup_range: f32,
+    pub server_uuid: &'a str,
 }
 
-pub fn build_server_metadata_with_permissions(
-    metadata_raw: &[u8],
-    server_uuid: &str,
-    peer_limit: u16,
-    permissions_bitset: &[u8],
-    extra_permissions: &[String],
-) -> Vec<u8> {
-    let mut w = Writer::with_capacity(metadata_raw.len() + 96);
-    w.put_bytes(metadata_raw);
-    w.put_i32(50); // SyncInterval
-    w.put_i32(1); // BaseMultiplier
-    w.put_f32(0.005); // IncreaseRate
-    w.put_f32(2.55); // SlowestSendRate
-    w.put_i32(peer_limit as i32); // PeerLimit
-    w.put_bytes_with_length(permissions_bitset);
-    w.put_u16(extra_permissions.len() as u16);
-    if !extra_permissions.is_empty() {
-        let compressed = crate::permission_compression::compress(extra_permissions);
-        w.put_bytes_with_length(&compressed);
+impl ServerMetadata<'_> {
+    pub fn build(&self) -> Vec<u8> {
+        let or = |value: f32, fallback: f32| if value == 0.0 { fallback } else { value };
+        let mut w = Writer::with_capacity(256);
+        self.client.write(&mut w);
+        w.put_i32(if self.sync_interval == 0 {
+            50
+        } else {
+            self.sync_interval
+        });
+        w.put_i32(if self.base_multiplier == 0 {
+            1
+        } else {
+            self.base_multiplier
+        });
+        w.put_f32(or(self.increase_rate, 0.005));
+        w.put_f32(or(self.slowest_send_rate, 2.55));
+        w.put_i32(self.peer_limit);
+        w.put_bytes_with_length(&self.permissions);
+        w.put_u16(self.extra_permissions.len() as u16);
+        if !self.extra_permissions.is_empty() {
+            let packed = crate::permission_compression::compress(&self.extra_permissions);
+            w.put_bytes_with_length(&packed);
+        }
+        w.put_bool(self.uplink_delta);
+        w.put_i32(self.image_egress_mbps);
+        w.put_f32(self.image_pickup_range);
+        write_compact_id(&mut w, self.server_uuid);
+        w.into_vec()
     }
-    w.put_bool(true); // UplinkDeltaEnabled
-    w.put_i32(200); // ImageShareEgressMegabitsPerSecond
-    w.put_f32(64.0); // ImagePickupRangeMeters
-    write_compact_id(&mut w, server_uuid);
-    w.into_vec()
 }
 
+/// C# `BasisMessageCatalog`: the messages of every server, as `(channel, name)`.
+const CORE_MESSAGES: &[(u8, &str)] = &[
+    (0, "basis.core.auth.identity"),
+    (1, "basis.core.metadata"),
+    (2, "basis.core.disconnection"),
+    (3, "basis.core.voice"),
+    (4, "basis.core.voice.announce"),
+    (5, "basis.core.voice.recipients"),
+    (6, "basis.core.avatar.verylow"),
+    (7, "basis.core.avatar.verylow.additional"),
+    (8, "basis.core.avatar.low"),
+    (9, "basis.core.avatar.low.additional"),
+    (10, "basis.core.avatar.medium"),
+    (11, "basis.core.avatar.medium.additional"),
+    (12, "basis.core.avatar.high"),
+    (13, "basis.core.avatar.high.additional"),
+    (14, "basis.core.avatar.change"),
+    (15, "basis.core.avatar.data"),
+    (16, "basis.core.player.create"),
+    (17, "basis.core.player.create.bulk"),
+    (18, "basis.core.chat"),
+    (19, "basis.core.ownership.get"),
+    (20, "basis.core.ownership.change"),
+    (21, "basis.core.ownership.remove"),
+    (22, "basis.core.netid.assign"),
+    (23, "basis.core.netid.assigns"),
+    (24, "basis.core.scene.data"),
+    (25, "basis.core.resource.load"),
+    (26, "basis.core.resource.unload"),
+    (27, "basis.core.resource.preloadready"),
+    (28, "basis.core.resource.spawnpreloaded"),
+    (29, "basis.core.contentshare"),
+    (30, "basis.core.avatar.delta"),
+    (31, "basis.core.serverbound"),
+    (32, "basis.core.storage"),
+    (34, "basis.core.admin"),
+    (35, "basis.core.statistics"),
+    (36, "basis.core.camera.pip.state"),
+    (37, "basis.core.camera.pip.position"),
+    (38, "basis.core.events"),
+    (39, "basis.core.voice.recipients.large"),
+    (40, "basis.core.voice.large"),
+    (41, "basis.core.avatar.verylow.large"),
+    (42, "basis.core.avatar.verylow.additional.large"),
+    (43, "basis.core.avatar.low.large"),
+    (44, "basis.core.avatar.low.additional.large"),
+    (45, "basis.core.avatar.medium.large"),
+    (46, "basis.core.avatar.medium.additional.large"),
+    (47, "basis.core.avatar.high.large"),
+    (48, "basis.core.avatar.high.additional.large"),
+    (49, "basis.core.voice.recipients.inverted"),
+    (50, "basis.core.voice.recipients.inverted.large"),
+    (51, "basis.core.voice.recipients.bitfield"),
+    (52, "basis.core.avatar.bundle.compressed"),
+    (53, "basis.core.library"),
+    (54, "basis.core.p2p"),
+    (55, "basis.core.resource.modify"),
+    (56, "basis.core.scene.direct"),
+    (57, "basis.core.scene.direct.server"),
+    (58, "basis.core.avatar.direct"),
+    (59, "basis.core.avatar.direct.server"),
+    (60, "basis.core.registry.control"),
+];
+
+/// C# `BasisMessageSupply`: tells the client which messages the server knows, and which ids its
+/// plugin messages `(id, channel, name)` have.
 pub fn build_registry_supply(plugins: &[(u16, u8, &str)]) -> Vec<u8> {
     let mut w = Writer::new();
     w.put_u8(REGISTRY_SUB_SUPPLY);
-    // A minimal but valid manifest: core ids with their dedicated channels.
-    // The client resolves handlers by channel, so an empty supply is also tolerated.
-    w.put_u16(u16::try_from(plugins.len()).unwrap_or(u16::MAX));
-    for (id, channel, name) in plugins {
-        w.put_u16(*id);
+    w.put_u16((CORE_MESSAGES.len() + plugins.len()) as u16);
+    let mut put = |id: u16, channel: u8, multiplexed: bool, name: &str| {
+        w.put_u16(id);
         w.put_u8(1); // version
-        w.put_u8(*channel);
-        w.put_u8(1); // Multiplexed
+        w.put_u8(channel);
+        w.put_bool(multiplexed);
         w.put_string(name);
+    };
+    for (channel, name) in CORE_MESSAGES {
+        put(u16::from(*channel), *channel, false, name);
+    }
+    for (id, channel, name) in plugins {
+        put(*id, *channel, true, name);
     }
     w.into_vec()
+}
+
+/// C# `BasisMessageSubscribe`; unreadable means none.
+pub fn parse_subscription(r: &mut Reader<'_>) -> Vec<u16> {
+    let count = r.get_u16().unwrap_or(0);
+    if usize::from(count) * 2 > r.remaining() {
+        return Vec::new();
+    }
+    (0..count).filter_map(|_| r.get_u16().ok()).collect()
 }
 
 pub fn build_ready_batch(records: &[(u16, Vec<u8>)]) -> Vec<u8> {
@@ -475,13 +632,6 @@ pub fn build_ready_batch(records: &[(u16, Vec<u8>)]) -> Vec<u8> {
     w.into_vec()
 }
 
-pub fn build_server_ready(id: u16, ready: &[u8]) -> Vec<u8> {
-    let mut w = Writer::new();
-    w.put_u16(id);
-    w.put_bytes(ready);
-    w.into_vec()
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AvatarData {
     pub player_id: u16,
@@ -491,20 +641,25 @@ pub struct AvatarData {
     pub payload: Vec<u8>,
 }
 
+/// Recipients and payload of scene and avatar data. A message may end before either.
+fn parse_recipients(r: &mut Reader<'_>) -> WireResult<(Vec<u16>, Vec<u8>)> {
+    if r.remaining() < 2 {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let count = usize::from(r.get_u16()?);
+    if count > r.remaining() / 2 {
+        return Err(WireError("recipient count exceeds payload".into()));
+    }
+    let recipients = (0..count).map(|_| r.get_u16()).collect::<WireResult<_>>()?;
+    Ok((recipients, r.get_bytes(r.remaining())?.to_vec()))
+}
+
 pub fn parse_avatar_data(data: &[u8]) -> WireResult<AvatarData> {
     let mut r = Reader::new(data);
     let player_id = r.get_u16()?;
     let avatar_link_index = r.get_u8()?;
     let message_index = r.get_u8()?;
-    let recipient_count = r.get_u16()? as usize;
-    if recipient_count > r.remaining() / 2 {
-        return Err(WireError("avatar recipient count exceeds payload".into()));
-    }
-    let mut recipients = Vec::with_capacity(recipient_count);
-    for _ in 0..recipient_count {
-        recipients.push(r.get_u16()?);
-    }
-    let payload = r.get_bytes(r.remaining())?.to_vec();
+    let (recipients, payload) = parse_recipients(&mut r)?;
     Ok(AvatarData {
         player_id,
         avatar_link_index,
@@ -531,10 +686,13 @@ pub struct SceneData {
     pub payload: Vec<u8>,
 }
 
+/// Longer ids of owned objects and network ids read as empty.
+const MAX_ID_LENGTH: usize = 256;
+
 pub fn parse_ownership(data: &[u8]) -> WireResult<(u16, String)> {
     let mut r = Reader::new(data);
     let owner = r.get_u16()?;
-    let id = r.get_string()?;
+    let id = r.get_string_up_to(MAX_ID_LENGTH)?;
     Ok((owner, id))
 }
 
@@ -549,6 +707,7 @@ pub fn build_ownership(owner: u16, id: &str) -> Vec<u8> {
 pub struct ResourceSummary {
     pub mode: u8,
     pub id: String,
+    pub password: String,
     pub url: String,
     pub creator: String,
     pub persistent: bool,
@@ -608,7 +767,7 @@ pub fn parse_resource_summary(data: &[u8]) -> WireResult<ResourceSummary> {
     let mut r = Reader::new(data);
     let mode = r.get_u8()?;
     let id = r.get_string()?;
-    let _password = r.get_string()?;
+    let password = r.get_string()?;
     let url = r.get_string()?;
     let creator = r.get_string()?;
     let admin_locked = r.get_bool()?;
@@ -625,6 +784,7 @@ pub fn parse_resource_summary(data: &[u8]) -> WireResult<ResourceSummary> {
     Ok(ResourceSummary {
         mode,
         id,
+        password,
         url,
         creator,
         persistent,
@@ -661,44 +821,51 @@ pub const MODIFY_STATIC: u8 = 0;
 pub const MODIFY_SAVE_TO_DISK: u8 = 1;
 pub const MODIFY_REMOVE_FROM_DISK: u8 = 2;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ModifyResource {
     pub id: String,
+    pub mode: u8,
     pub is_static: bool,
     pub static_admin: bool,
     pub op: u8,
+    pub saved: bool,
+    /// Position, rotation and scale, relayed unread.
+    pub transform: Vec<u8>,
 }
 
-pub fn parse_modify_resource(data: &[u8]) -> WireResult<ModifyResource> {
-    let mut r = Reader::new(data);
-    let id = r.get_string()?;
-    let _mode = r.get_u8()?;
-    let is_static = r.get_bool()?;
-    let static_admin = r.get_bool()?;
-    // The rest is optional: older clients only toggle the static flags.
-    let op = if r.remaining() >= 3 {
-        r.get_u8()?
-    } else {
-        MODIFY_STATIC
-    };
-    Ok(ModifyResource {
-        id,
-        is_static,
-        static_admin,
-        op,
-    })
-}
+impl ModifyResource {
+    pub fn parse(data: &[u8]) -> WireResult<Self> {
+        let mut r = Reader::new(data);
+        let mut message = Self {
+            id: r.get_string()?,
+            mode: r.get_u8()?,
+            is_static: r.get_bool()?,
+            static_admin: r.get_bool()?,
+            ..Self::default()
+        };
+        // The rest is optional: older clients only toggle the static flags.
+        if r.remaining() >= 3 {
+            message.op = r.get_u8()?;
+            message.saved = r.get_bool()?;
+            if r.get_bool()? {
+                message.transform = r.get_bytes(40).unwrap_or_default().to_vec();
+            }
+        }
+        Ok(message)
+    }
 
-pub fn build_modify_static(id: &str, mode: u8, is_static: bool, static_admin: bool) -> Vec<u8> {
-    let mut w = Writer::new();
-    w.put_string(id);
-    w.put_u8(mode);
-    w.put_bool(is_static);
-    w.put_bool(static_admin);
-    w.put_u8(MODIFY_STATIC);
-    w.put_bool(false); // saved to disk
-    w.put_bool(false); // transform follows
-    w.into_vec()
+    pub fn build(&self) -> Vec<u8> {
+        let mut w = Writer::new();
+        w.put_string(&self.id);
+        w.put_u8(self.mode);
+        w.put_bool(self.is_static);
+        w.put_bool(self.static_admin);
+        w.put_u8(self.op);
+        w.put_bool(self.saved);
+        w.put_bool(!self.transform.is_empty());
+        w.put_bytes(&self.transform);
+        w.into_vec()
+    }
 }
 
 /// Overwrites the static flags of a stored LoadResource payload.
@@ -734,31 +901,15 @@ pub fn set_resource_fields(data: &mut [u8], admin_locked: bool, strategy: u8) ->
     Ok(())
 }
 
-pub fn parse_resource_id(data: &[u8]) -> WireResult<(u8, String)> {
+pub fn parse_unload_resource(data: &[u8]) -> WireResult<(u8, String)> {
     let mut r = Reader::new(data);
-    let mode = r.get_u8()?;
-    let id = r.get_string()?;
-    Ok((mode, id))
-}
-
-pub fn parse_unload_resource_id(data: &[u8]) -> WireResult<String> {
-    let mut r = Reader::new(data);
-    let _mode = r.get_u8()?;
-    r.get_string()
+    Ok((r.get_u8()?, r.get_string()?))
 }
 
 pub fn parse_scene_data(data: &[u8]) -> WireResult<SceneData> {
     let mut r = Reader::new(data);
     let message_index = r.get_u16()?;
-    let recipient_count = r.get_u16()? as usize;
-    if recipient_count > r.remaining() / 2 {
-        return Err(WireError("scene recipient count exceeds payload".into()));
-    }
-    let mut recipients = Vec::with_capacity(recipient_count);
-    for _ in 0..recipient_count {
-        recipients.push(r.get_u16()?);
-    }
-    let payload = r.get_bytes(r.remaining())?.to_vec();
+    let (recipients, payload) = parse_recipients(&mut r)?;
     Ok(SceneData {
         message_index,
         recipients,
@@ -775,8 +926,7 @@ pub fn build_server_scene_data(sender: u16, data: &SceneData) -> Vec<u8> {
 }
 
 pub fn parse_net_id(data: &[u8]) -> WireResult<String> {
-    let mut r = Reader::new(data);
-    r.get_string()
+    Reader::new(data).get_string_up_to(MAX_ID_LENGTH)
 }
 
 pub fn build_net_id(id: &str, value: u16) -> Vec<u8> {
@@ -843,13 +993,6 @@ pub fn build_admin_text(mode: u8, message: &str) -> Vec<u8> {
     w.into_vec()
 }
 
-pub fn build_admin_message(mode: u8, message: &str) -> Vec<u8> {
-    let mut w = Writer::new();
-    w.put_u8(mode);
-    w.put_string(&sanitize_chat(message));
-    w.into_vec()
-}
-
 #[derive(Debug, Clone)]
 pub struct ServerLibraryItem {
     pub mode: u8,
@@ -857,7 +1000,8 @@ pub struct ServerLibraryItem {
     pub password: String,
 }
 
-pub fn build_server_library(items: &[ServerLibraryItem]) -> Vec<u8> {
+/// `None` if the list does not fit into a message.
+pub fn build_server_library(items: &[ServerLibraryItem]) -> Option<Vec<u8>> {
     let mut raw = Writer::new();
     raw.put_u16(items.len() as u16);
     for item in items {
@@ -867,10 +1011,10 @@ pub fn build_server_library(items: &[ServerLibraryItem]) -> Vec<u8> {
     }
     let raw = raw.into_vec();
     let mut wire = Writer::new();
-    wire.put_u16(raw.len() as u16);
-    wire.put_u16(0);
+    wire.put_u16(u16::try_from(raw.len()).ok()?);
+    wire.put_u16(0); // not compressed
     wire.put_bytes(&raw);
-    wire.into_vec()
+    Some(wire.into_vec())
 }
 
 pub fn parse_voice(data: &[u8]) -> WireResult<(u8, u8, Vec<u8>)> {
@@ -942,18 +1086,6 @@ pub fn build_announce_voice(sender: u16, seq: u8, silence: u8, frame: &[u8]) -> 
     w.into_vec()
 }
 
-pub fn parse_avatar_uplink(data: &[u8]) -> WireResult<(u8, AvatarQuality, Vec<u8>, Vec<u8>)> {
-    let mut r = Reader::new(data);
-    let seq = r.get_u8()?;
-    let q = AvatarQuality::from_u8(r.get_u8()?)
-        .ok_or_else(|| WireError("invalid avatar uplink quality".into()))?;
-    // Uplink channel payload is quality-less, but some paths include the quality byte.
-    // The caller distinguishes by channel; this helper is for the quality-in-payload form.
-    let _ = q;
-    let payload = r.get_bytes(r.remaining())?.to_vec();
-    Ok((seq, q, payload, Vec::new()))
-}
-
 pub fn encode_avatar_interval(interval_ms: i32, base_ms: i32) -> u8 {
     let relative = interval_ms - base_ms;
     if relative <= 0 {
@@ -984,79 +1116,41 @@ pub fn avatar_channel(quality: AvatarQuality, has_additional: bool, sender: u16)
     first + quality as u8 * 2 + u8::from(has_additional)
 }
 
+/// `[player][interval][sequence][pose][additional?]`.
 pub fn build_avatar_relay(sender: u16, seq: u8, payload: &[u8], additional: &[u8]) -> Vec<u8> {
-    build_avatar_relay_with_interval(sender, seq, payload, additional, 0)
-}
-
-pub fn build_avatar_relay_with_interval(
-    sender: u16,
-    seq: u8,
-    payload: &[u8],
-    additional: &[u8],
-    interval: u8,
-) -> Vec<u8> {
     let mut w = Writer::with_capacity(payload.len() + additional.len() + 4);
-    // [playerId:1 or 2][interval:1][sequence:1][payload][additional?]
     put_player_id(&mut w, sender);
-    w.put_u8(interval);
+    w.put_u8(0);
     w.put_u8(seq);
     w.put_bytes(payload);
-    if !additional.is_empty() {
-        // Already framed as [count][linked][entries] or [0].
-        w.put_bytes(additional);
-    }
+    w.put_bytes(additional);
     w.into_vec()
 }
 
-/// Builds the server-to-client delta frame from a client delta uplink.
-/// Uplink: [header][seq][baseSeq][body][additional?]
-/// Downlink: [header][playerId:1 or 2][interval:1][seq][baseSeq][body][additional?]
-pub fn build_delta_relay(sender: u16, uplink: &[u8]) -> Option<Vec<u8>> {
-    if uplink.len() < 3 {
-        return None;
-    }
-    let header = uplink[0];
-    if header & 0x80 != 0 {
-        return None; // control frame, not a delta
-    }
-    let mut w = Writer::with_capacity(uplink.len() + 2);
-    // Quality and additional-data bits of the client; bit 3 announces a two-byte id.
-    w.put_u8((header & 0x07) | if is_large_id(sender) { 0x08 } else { 0 });
-    put_player_id(&mut w, sender);
-    w.put_u8(0); // interval
-    w.put_bytes(&uplink[1..]);
-    Some(w.into_vec())
+/// Where both of the above hold the interval until the next update, which depends on the receiver.
+pub fn interval_offset(channel: u8, sender: u16) -> usize {
+    usize::from(channel == DELTA_AVATAR_CHANNEL) + if is_large_id(sender) { 2 } else { 1 }
 }
 
-/// Parses a channel-based avatar uplink (channel 12/13): [seq][payload][additional?].
-pub fn parse_avatar_channel_payload(
-    data: &[u8],
-    has_additional: bool,
-) -> WireResult<(u8, Vec<u8>, Vec<u8>)> {
-    let mut r = Reader::new(data);
-    let seq = r.get_u8()?;
-    let payload = r.get_bytes(AvatarQuality::High.payload_size())?.to_vec();
-    let mut additional = Vec::new();
-    if has_additional && r.remaining() > 0 {
-        let count = r.get_u8()? as usize;
-        if count > 0 {
-            let linked = r.get_u8()?;
-            let mut aw = Writer::new();
-            aw.put_u8(count as u8);
-            aw.put_u8(linked);
-            for _ in 0..count {
-                let start = r.position();
-                let size = r.get_u8()? as usize;
-                let _index = r.get_u8()?;
-                let _ = r.get_bytes(size)?;
-                aw.put_bytes(&r.raw()[start..r.position()]);
-            }
-            additional = aw.into_vec();
-        } else {
-            additional.push(0);
-        }
-    }
-    Ok((seq, payload, additional))
+/// `[header][player][interval][sequence][keyframe sequence][delta][additional?]`.
+pub fn build_delta_relay(
+    sender: u16,
+    quality: AvatarQuality,
+    sequences: (u8, u8),
+    delta: &[u8],
+    additional: &[u8],
+) -> Vec<u8> {
+    let mut w = Writer::with_capacity(delta.len() + additional.len() + 6);
+    let with_additional = if additional.is_empty() { 0 } else { 0x04 };
+    let large = if is_large_id(sender) { 0x08 } else { 0 };
+    w.put_u8(quality as u8 | with_additional | large);
+    put_player_id(&mut w, sender);
+    w.put_u8(0);
+    w.put_u8(sequences.0);
+    w.put_u8(sequences.1);
+    w.put_bytes(delta);
+    w.put_bytes(additional);
+    w.into_vec()
 }
 
 #[cfg(test)]
@@ -1186,17 +1280,12 @@ mod tests {
             mode: 2,
             url: "https://example.invalid/prop.bee".into(),
             password: "pw".into(),
-        }]);
+        }])
+        .unwrap();
         let raw_len = u16::from_le_bytes([wire[0], wire[1]]) as usize;
         let compressed = u16::from_le_bytes([wire[2], wire[3]]);
         assert_eq!(compressed, 0);
         assert_eq!(wire.len(), raw_len + 4);
-    }
-
-    #[test]
-    fn admin_message_has_mode_prefix() {
-        let payload = build_admin_message(ADMIN_MESSAGE_ALL, "hello");
-        assert_eq!(payload[0], ADMIN_MESSAGE_ALL);
     }
 
     #[test]
@@ -1214,21 +1303,9 @@ mod tests {
         assert_eq!(summary.url, "https://example.invalid/world.bee");
         assert!(summary.persistent);
         assert_eq!(
-            parse_unload_resource_id(&build_unload_resource(1, "world-1")).unwrap(),
-            "world-1"
+            parse_unload_resource(&build_unload_resource(1, "world-1")).unwrap(),
+            (1, "world-1".to_string())
         );
-    }
-
-    #[test]
-    fn resource_id_round_trip() {
-        let mut message = Vec::new();
-        message.push(0);
-        message.extend_from_slice(&(7u16).to_le_bytes());
-        message.extend_from_slice(b"prop-1");
-        let (mode, object) = parse_resource_id(&message).unwrap();
-        assert_eq!(mode, 0);
-        assert_eq!(object, "prop-1");
-        assert_eq!(parse_unload_resource_id(&message).unwrap(), "prop-1");
     }
 
     #[test]
@@ -1272,5 +1349,29 @@ mod tests {
         assert_eq!(r.get_u16().unwrap(), 5);
         assert_eq!(r.get_bytes(5).unwrap(), b"hello");
         assert!(r.get_bool().unwrap());
+    }
+
+    #[test]
+    fn ids_take_their_shortest_form_and_read_back_unchanged() {
+        for (id, tag) in [
+            ("0123456789abcdef0123456789abcdef", 1),
+            ("0123456789ABCDEF0123456789ABCDEF", 1),
+            ("01234567-89ab-cdef-0123-456789abcdef", 1),
+            ("01234567890123456789012345678901", 1),
+            ("76561198000000000", 2),
+            ("007", 0),
+            ("0aff", 3),
+            ("0AFF", 3),
+            ("0aFF", 0),
+            ("did:key:z6Mk", 4),
+            ("did:key:", 0),
+            ("somebody", 0),
+            ("", 0),
+        ] {
+            let mut w = Writer::new();
+            write_compact_id(&mut w, id);
+            assert_eq!(w.as_slice()[0], tag, "{id}");
+            assert_eq!(read_compact_id(&mut Reader::new(w.as_slice())).unwrap(), id);
+        }
     }
 }

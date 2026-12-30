@@ -1,0 +1,92 @@
+//! Text the way .NET writes it, for messages that must read the same from both servers.
+
+/// `{scientific}` is Rust's `{:e}` form, which has the same shortest digits .NET uses.
+fn number(plain: String, scientific: String, largest_exponent: i32) -> String {
+    let Some((digits, exponent)) = scientific.split_once('e') else {
+        return match plain.as_str() {
+            "inf" => "\u{221E}".into(),
+            "-inf" => "-\u{221E}".into(),
+            _ => "NaN".into(),
+        };
+    };
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    if (-4..=largest_exponent).contains(&exponent) {
+        return plain;
+    }
+    let sign = if exponent < 0 { '-' } else { '+' };
+    format!("{digits}E{sign}{:02}", exponent.abs())
+}
+
+pub fn float(value: f32) -> String {
+    number(value.to_string(), format!("{value:e}"), 8)
+}
+
+pub fn boolean(value: bool) -> &'static str {
+    if value {
+        "True"
+    } else {
+        "False"
+    }
+}
+
+/// `Substring(0, max)` in UTF-16 units, without cutting a character in half.
+pub fn truncate(text: &str, max: usize) -> String {
+    let mut units = 0;
+    let fits = |c: &char| {
+        units += c.len_utf16();
+        units <= max
+    };
+    text.chars().take_while(fits).collect()
+}
+
+/// C# `BasisDisplayNameSanitizer`: empty if nothing visible is left.
+pub fn sanitize_display_name(name: &str) -> String {
+    let kept = name.chars().filter(|c| {
+        !c.is_control()
+            && !matches!(c,
+                // Unicode category Format.
+                '\u{AD}' | '\u{600}'..='\u{605}' | '\u{61C}' | '\u{6DD}' | '\u{70F}'
+                | '\u{890}' | '\u{891}' | '\u{8E2}' | '\u{180E}' | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}'
+                | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}'
+                // Glyphs that render as nothing.
+                | '\u{115F}' | '\u{1160}' | '\u{3164}' | '\u{FFA0}' | '\u{2800}')
+    });
+    let spaced: String = kept
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .collect();
+    spaced.trim().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_read_like_dotnet() {
+        for (value, text) in [
+            (0.1, "0.1"),
+            (100.0, "100"),
+            (123_456_789.0, "123456790"),
+            (1e9, "1E+09"),
+            (1.5e10, "1.5E+10"),
+            (0.0001, "0.0001"),
+            (0.00001, "1E-05"),
+            (-9.81, "-9.81"),
+            (0.0, "0"),
+            (f32::MAX, "3.4028235E+38"),
+            (f32::NAN, "NaN"),
+            (f32::NEG_INFINITY, "-\u{221E}"),
+        ] {
+            assert_eq!(float(value), text);
+        }
+    }
+
+    #[test]
+    fn invisible_names_become_empty() {
+        assert_eq!(sanitize_display_name(" \u{200B}\u{3164}\t"), "");
+        assert_eq!(sanitize_display_name(" A\u{3000}\u{202E}b\n "), "A b");
+        assert_eq!(truncate("a\u{1F600}b", 2), "a");
+        assert_eq!(truncate("a\u{1F600}b", 3), "a\u{1F600}");
+    }
+}

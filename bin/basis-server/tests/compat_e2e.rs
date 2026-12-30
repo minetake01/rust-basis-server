@@ -504,7 +504,7 @@ fn first_boot_matches_the_csharp_config_schema() {
         "config.xml must keep the C# XML declaration"
     );
     for expected in [
-        "<ConfigVersion>19</ConfigVersion>",
+        "<ConfigVersion>20</ConfigVersion>",
         "<PeerLimit>65535</PeerLimit>",
         "<SetPort>4296</SetPort>",
         "<ServerName>Basis Server</ServerName>",
@@ -610,7 +610,7 @@ fn older_config_is_upgraded_the_way_the_csharp_server_upgrades_it() {
 
     let config = server.config();
     assert!(
-        config.contains("<ConfigVersion>19</ConfigVersion>"),
+        config.contains("<ConfigVersion>20</ConfigVersion>"),
         "schema version was not bumped:\n{config}"
     );
     assert!(
@@ -1091,7 +1091,8 @@ fn invalid_client_data_reject_matches_the_csharp_disconnect() {
     }
     let server = Launch::new("invalid-data").no_health().start();
 
-    let response = server.send_connect_request(b"not-a-connection-message");
+    // Half a protocol version.
+    let response = server.send_connect_request(&[59]);
     assert_eq!(response[0] & 0x1F, PROP_DISCONNECT);
     let connect_time = i64::from_le_bytes(response[1..9].try_into().unwrap());
     assert_eq!(connect_time, 0x0102_0304_0506_0708);

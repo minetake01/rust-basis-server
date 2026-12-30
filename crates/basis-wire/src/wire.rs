@@ -11,6 +11,12 @@ impl fmt::Display for WireError {
 
 impl std::error::Error for WireError {}
 
+impl From<WireError> for String {
+    fn from(error: WireError) -> Self {
+        error.0
+    }
+}
+
 pub type WireResult<T> = Result<T, WireError>;
 
 #[derive(Default, Clone)]
@@ -78,6 +84,10 @@ impl Writer {
     }
 
     pub fn put_f32(&mut self, v: f32) {
+        self.buf.extend_from_slice(&v.to_le_bytes());
+    }
+
+    pub fn put_f64(&mut self, v: f64) {
         self.buf.extend_from_slice(&v.to_le_bytes());
     }
 
@@ -214,6 +224,10 @@ impl<'a> Reader<'a> {
         Ok(f32::from_le_bytes(b))
     }
 
+    pub fn get_f64(&mut self) -> WireResult<f64> {
+        Ok(f64::from_bits(self.get_u64()?))
+    }
+
     pub fn get_bytes(&mut self, len: usize) -> WireResult<&'a [u8]> {
         if self.remaining() < len {
             return Err(WireError(format!(
@@ -234,6 +248,16 @@ impl<'a> Reader<'a> {
         let len = framed - 1;
         let bytes = self.get_bytes(len)?;
         Ok(String::from_utf8_lossy(bytes).into_owned())
+    }
+
+    /// C# `GetString(maxLength)`: a longer text (in UTF-16 units) reads as empty.
+    pub fn get_string_up_to(&mut self, max: usize) -> WireResult<String> {
+        let text = self.get_string()?;
+        Ok(if text.encode_utf16().count() > max {
+            String::new()
+        } else {
+            text
+        })
     }
 
     pub fn get_bytes_with_length(&mut self) -> WireResult<&'a [u8]> {

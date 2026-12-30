@@ -270,7 +270,8 @@ fn split_fragment(raw: &str) -> (String, Option<String>) {
     (raw[..at].to_string(), password)
 }
 
-fn base64_decode(input: &str) -> Option<Vec<u8>> {
+/// Standard Base64 with its padding, as C# `Convert.FromBase64String` takes it.
+pub fn base64_decode(input: &str) -> Option<Vec<u8>> {
     let padding = input.bytes().rev().take_while(|b| *b == b'=').count();
     if !input.len().is_multiple_of(4) || padding > 2 {
         return None;
