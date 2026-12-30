@@ -25,6 +25,8 @@ const DEFAULT_NODES: &[&str] = &[
     "basis.ownership.get",
     "basis.contentshare.delete",
     "basis.contentshare.create",
+    "basis.storage.use",
+    "basis.screenshare",
 ];
 
 const MODERATOR_NODES: &[&str] = &[
@@ -55,25 +57,67 @@ const MODERATOR_NODES: &[&str] = &[
     NODE_VOICE_LOCK_BYPASS,
 ];
 
+/// Names that differ only in case are the same name, as with C# `OrdinalIgnoreCase`.
+fn fold(name: &str) -> String {
+    name.trim().to_uppercase()
+}
+
+#[derive(Default, Debug, Clone)]
+pub struct Names(Vec<String>);
+
+impl Names {
+    pub fn contains(&self, name: &str) -> bool {
+        self.0.iter().any(|known| fold(known) == fold(name))
+    }
+
+    /// False if it was there already.
+    pub fn insert(&mut self, name: &str) -> bool {
+        let new = !self.contains(name);
+        if new {
+            self.0.push(name.trim().to_string());
+        }
+        new
+    }
+
+    pub fn remove(&mut self, name: &str) -> bool {
+        let before = self.0.len();
+        self.0.retain(|known| fold(known) != fold(name));
+        self.0.len() != before
+    }
+
+    pub fn iter(&self) -> std::slice::Iter<'_, String> {
+        self.0.iter()
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
 #[derive(Default, Debug, Clone)]
 pub struct PermissionUser {
     pub uuid: String,
-    pub nodes: HashSet<String>,
-    pub groups: HashSet<String>,
+    pub nodes: Names,
+    pub groups: Names,
 }
 
 #[derive(Default, Debug, Clone)]
 pub struct PermissionGroup {
     pub name: String,
-    pub nodes: HashSet<String>,
-    pub parents: HashSet<String>,
+    pub nodes: Names,
+    pub parents: Names,
 }
 
 #[derive(Default, Debug, Clone)]
 pub struct PermissionStore {
-    pub users: HashMap<String, PermissionUser>,
-    pub groups: HashMap<String, PermissionGroup>,
-    pub seeded: HashMap<String, HashSet<String>>,
+    /// Keyed by [`fold`]ed name.
+    users: HashMap<String, PermissionUser>,
+    groups: HashMap<String, PermissionGroup>,
+    seeded: HashMap<String, (String, Names)>,
 }
 
 impl PermissionStore {
@@ -94,25 +138,54 @@ impl PermissionStore {
     }
 
     fn seed_group(&mut self, name: &str, parent: Option<&str>, nodes: &[&str]) {
-        let seeded = self.seeded.entry(name.to_string()).or_default();
-        let group = match self.groups.entry(name.to_string()) {
-            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-            std::collections::hash_map::Entry::Vacant(entry) => {
-                let mut group = PermissionGroup {
-                    name: name.to_string(),
-                    ..Default::default()
-                };
-                if let Some(parent) = parent {
-                    group.parents.insert(parent.to_string());
-                }
-                entry.insert(group)
-            }
-        };
+        let new = !self.groups.contains_key(&fold(name));
+        let group = self.group_mut(name);
+        if let (true, Some(parent)) = (new, parent) {
+            group.parents.insert(parent);
+        }
+        let mut denied: Vec<&str> = nodes.to_vec();
+        denied.retain(|node| group.nodes.contains(&format!("-{node}")));
+        let seeded = &mut self.seeded_mut(name).1;
+        if new {
+            *seeded = Names::default();
+        }
+        let mut wanted = Vec::new();
         for node in nodes {
-            if seeded.insert(node.to_string()) && !group.nodes.contains(&format!("-{node}")) {
-                group.nodes.insert(node.to_string());
+            if seeded.insert(node) && !denied.contains(node) {
+                wanted.push(*node);
             }
         }
+        for node in wanted {
+            self.group_mut(name).nodes.insert(node);
+        }
+    }
+
+    fn group_mut(&mut self, name: &str) -> &mut PermissionGroup {
+        self.groups
+            .entry(fold(name))
+            .or_insert_with(|| PermissionGroup {
+                name: name.to_string(),
+                ..Default::default()
+            })
+    }
+
+    fn seeded_mut(&mut self, name: &str) -> &mut (String, Names) {
+        self.seeded
+            .entry(fold(name))
+            .or_insert_with(|| (name.to_string(), Names::default()))
+    }
+
+    /// C# `GetOrCreateUser`: whoever gets a record of their own keeps the default group.
+    fn user_mut(&mut self, uuid: &str) -> &mut PermissionUser {
+        self.users.entry(fold(uuid)).or_insert_with(|| {
+            let mut groups = Names::default();
+            groups.insert("default");
+            PermissionUser {
+                uuid: uuid.to_string(),
+                groups,
+                ..Default::default()
+            }
+        })
     }
 
     pub fn load(path: &Path) -> std::io::Result<Self> {
@@ -146,25 +219,20 @@ impl PermissionStore {
                     match section {
                         Section::Groups => {
                             if !value.is_empty() {
-                                store.groups.entry(value.clone()).or_insert_with(|| {
-                                    PermissionGroup {
-                                        name: value.clone(),
-                                        ..Default::default()
-                                    }
-                                });
+                                store.group_mut(&value);
                                 group = Some(value);
                             }
                         }
                         Section::Users => {
                             if let (Some(uuid), false) = (user.clone(), value.is_empty()) {
-                                if let Some(existing) = store.users.get_mut(&uuid) {
-                                    existing.groups.insert(value);
+                                if let Some(existing) = store.users.get_mut(&fold(&uuid)) {
+                                    existing.groups.insert(&value);
                                 }
                             }
                         }
                         Section::Seeded => {
                             if !value.is_empty() {
-                                store.seeded.entry(value.clone()).or_default();
+                                store.seeded_mut(&value);
                                 seeded = Some(value);
                             }
                         }
@@ -176,7 +244,7 @@ impl PermissionStore {
                     if !uuid.is_empty() {
                         store
                             .users
-                            .entry(uuid.clone())
+                            .entry(fold(&uuid))
                             .or_insert_with(|| PermissionUser {
                                 uuid: uuid.clone(),
                                 ..Default::default()
@@ -188,8 +256,8 @@ impl PermissionStore {
                     if let Some(group_name) = group.as_ref() {
                         let parent = attr(body, "name");
                         if !parent.is_empty() {
-                            if let Some(existing) = store.groups.get_mut(group_name) {
-                                existing.parents.insert(parent);
+                            if let Some(existing) = store.groups.get_mut(&fold(group_name)) {
+                                existing.parents.insert(&parent);
                             }
                         }
                     }
@@ -203,21 +271,21 @@ impl PermissionStore {
                     match section {
                         Section::Groups => {
                             if let Some(group_name) = group.as_ref() {
-                                if let Some(existing) = store.groups.get_mut(group_name) {
-                                    existing.nodes.insert(value);
+                                if let Some(existing) = store.groups.get_mut(&fold(group_name)) {
+                                    existing.nodes.insert(&value);
                                 }
                             }
                         }
                         Section::Users => {
                             if let Some(uuid) = user.as_ref() {
-                                if let Some(existing) = store.users.get_mut(uuid) {
-                                    existing.nodes.insert(value);
+                                if let Some(existing) = store.users.get_mut(&fold(uuid)) {
+                                    existing.nodes.insert(&value);
                                 }
                             }
                         }
                         Section::Seeded => {
                             if let Some(name) = seeded.as_ref() {
-                                store.seeded.entry(name.clone()).or_default().insert(value);
+                                store.seeded_mut(name).1.insert(&value);
                             }
                         }
                         Section::None => {}
@@ -259,16 +327,17 @@ impl PermissionStore {
     }
 
     pub fn effective(&self, uuid: &str) -> EffectivePermissions {
-        let mut user = self.users.get(uuid).cloned().unwrap_or_default();
-        if user.groups.is_empty() {
-            user.groups.insert("default".to_string());
-        }
-        let mut decisions = HashMap::<String, bool>::new();
+        let mut decisions = HashMap::new();
         let mut visited = HashSet::new();
-        for group in &user.groups {
-            self.apply_group(group, &mut visited, &mut decisions);
+        match self.users.get(&fold(uuid)) {
+            Some(user) => {
+                for group in user.groups.iter() {
+                    self.apply_group(group, &mut visited, &mut decisions);
+                }
+                apply_nodes(&user.nodes, &mut decisions);
+            }
+            None => self.apply_group("default", &mut visited, &mut decisions),
         }
-        apply_nodes(&user.nodes, &mut decisions);
         EffectivePermissions { decisions }
     }
 
@@ -276,82 +345,76 @@ impl PermissionStore {
         &self,
         name: &str,
         visited: &mut HashSet<String>,
-        decisions: &mut HashMap<String, bool>,
+        decisions: &mut HashMap<String, (String, bool)>,
     ) {
-        if !visited.insert(name.to_string()) {
+        if !visited.insert(fold(name)) {
             return;
         }
-        let Some(group) = self.groups.get(name) else {
+        let Some(group) = self.groups.get(&fold(name)) else {
             return;
         };
-        for parent in &group.parents {
+        for parent in group.parents.iter() {
             self.apply_group(parent, visited, decisions);
         }
         apply_nodes(&group.nodes, decisions);
     }
 
-    pub fn add_user_to_group(&mut self, uuid: &str, group: &str) {
-        let user = self
-            .users
-            .entry(uuid.to_string())
-            .or_insert_with(|| PermissionUser {
-                uuid: uuid.to_string(),
-                ..Default::default()
-            });
-        user.groups.insert(group.to_string());
-    }
+    // Edits return whether they changed anything. Blank names never do.
 
-    pub fn remove_user_from_group(&mut self, uuid: &str, group: &str) {
-        if let Some(user) = self.users.get_mut(uuid) {
-            user.groups.remove(group);
+    pub fn set_user_group(&mut self, uuid: &str, group: &str, add: bool) -> bool {
+        if uuid.trim().is_empty() || group.trim().is_empty() {
+            return false;
         }
-    }
-
-    pub fn add_user_node(&mut self, uuid: &str, node: &str) {
-        let user = self
-            .users
-            .entry(uuid.to_string())
-            .or_insert_with(|| PermissionUser {
-                uuid: uuid.to_string(),
-                ..Default::default()
-            });
-        user.nodes.insert(node.to_string());
-    }
-
-    pub fn remove_user_node(&mut self, uuid: &str, node: &str) {
-        if let Some(user) = self.users.get_mut(uuid) {
-            user.nodes.remove(node);
+        if add {
+            return self.user_mut(uuid).groups.insert(group);
         }
+        self.users
+            .get_mut(&fold(uuid))
+            .is_some_and(|user| user.groups.remove(group))
     }
 
-    pub fn add_group_node(&mut self, group: &str, node: &str) {
-        let group = self
-            .groups
-            .entry(group.to_string())
-            .or_insert_with(|| PermissionGroup {
-                name: group.to_string(),
-                ..Default::default()
-            });
-        group.nodes.insert(node.to_string());
-    }
-
-    pub fn remove_group_node(&mut self, group: &str, node: &str) {
-        if let Some(group) = self.groups.get_mut(group) {
-            group.nodes.remove(node);
+    pub fn set_user_node(&mut self, uuid: &str, node: &str, add: bool) -> bool {
+        if uuid.trim().is_empty() || node.trim().is_empty() {
+            return false;
         }
+        if add {
+            return self.user_mut(uuid).nodes.insert(node);
+        }
+        self.users
+            .get_mut(&fold(uuid))
+            .is_some_and(|user| user.nodes.remove(node))
+    }
+
+    pub fn set_group_node(&mut self, group: &str, node: &str, add: bool) -> bool {
+        if group.trim().is_empty() || node.trim().is_empty() {
+            return false;
+        }
+        if add {
+            return self.group_mut(group).nodes.insert(node);
+        }
+        self.groups
+            .get_mut(&fold(group))
+            .is_some_and(|group| group.nodes.remove(node))
+    }
+
+    pub fn set_group_parent(&mut self, group: &str, parent: &str, add: bool) -> bool {
+        if group.trim().is_empty() || parent.trim().is_empty() {
+            return false;
+        }
+        if add {
+            return self.group_mut(group).parents.insert(parent);
+        }
+        self.groups
+            .get_mut(&fold(group))
+            .is_some_and(|group| group.parents.remove(parent))
     }
 
     pub fn create_group(&mut self, group: &str) {
-        self.groups
-            .entry(group.to_string())
-            .or_insert_with(|| PermissionGroup {
-                name: group.to_string(),
-                ..Default::default()
-            });
+        self.group_mut(group);
     }
 
     pub fn delete_group(&mut self, group: &str) -> bool {
-        if self.groups.remove(group).is_none() {
+        if self.groups.remove(&fold(group)).is_none() {
             return false;
         }
         for user in self.users.values_mut() {
@@ -361,18 +424,6 @@ impl PermissionStore {
             existing.parents.remove(group);
         }
         true
-    }
-
-    pub fn add_group_parent(&mut self, group: &str, parent: &str) {
-        if let Some(group) = self.groups.get_mut(group) {
-            group.parents.insert(parent.to_string());
-        }
-    }
-
-    pub fn remove_group_parent(&mut self, group: &str, parent: &str) {
-        if let Some(group) = self.groups.get_mut(group) {
-            group.parents.remove(parent);
-        }
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
@@ -385,10 +436,10 @@ impl PermissionStore {
             String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<Permissions>\n  <Groups>\n");
         for group in self.groups.values() {
             xml.push_str(&format!("    <Group name=\"{}\">\n", escape(&group.name)));
-            for parent in &group.parents {
+            for parent in group.parents.iter() {
                 xml.push_str(&format!("      <Parent name=\"{}\" />\n", escape(parent)));
             }
-            for node in &group.nodes {
+            for node in group.nodes.iter() {
                 xml.push_str(&format!("      <Node value=\"{}\" />\n", escape(node)));
             }
             xml.push_str("    </Group>\n");
@@ -396,18 +447,18 @@ impl PermissionStore {
         xml.push_str("  </Groups>\n  <Users>\n");
         for user in self.users.values() {
             xml.push_str(&format!("    <User uuid=\"{}\">\n", escape(&user.uuid)));
-            for group in &user.groups {
+            for group in user.groups.iter() {
                 xml.push_str(&format!("      <Group name=\"{}\" />\n", escape(group)));
             }
-            for node in &user.nodes {
+            for node in user.nodes.iter() {
                 xml.push_str(&format!("      <Node value=\"{}\" />\n", escape(node)));
             }
             xml.push_str("    </User>\n");
         }
         xml.push_str("  </Users>\n  <SeededDefaults>\n");
-        for (group, nodes) in &self.seeded {
+        for (group, nodes) in self.seeded.values() {
             xml.push_str(&format!("    <Group name=\"{}\">\n", escape(group)));
-            for node in nodes {
+            for node in nodes.iter() {
                 xml.push_str(&format!("      <Node value=\"{}\" />\n", escape(node)));
             }
             xml.push_str("    </Group>\n");
@@ -425,34 +476,30 @@ impl PermissionStore {
     }
 
     pub fn is_in_group(&self, uuid: &str, target: &str) -> bool {
-        let groups = self
-            .users
-            .get(uuid)
-            .map(|user| user.groups.clone())
-            .unwrap_or_else(|| ["default".to_string()].into_iter().collect());
-        let mut visited = HashSet::new();
-        for group in groups {
-            if self.group_inherits(&group, target, &mut visited) {
-                return true;
-            }
+        if uuid.trim().is_empty() || target.trim().is_empty() {
+            return false;
         }
-        false
+        let mut visited = HashSet::new();
+        match self.users.get(&fold(uuid)) {
+            Some(user) => user
+                .groups
+                .iter()
+                .any(|group| self.group_inherits(group, target, &mut visited)),
+            None => self.group_inherits("default", target, &mut visited),
+        }
     }
 
     fn group_inherits(&self, name: &str, target: &str, visited: &mut HashSet<String>) -> bool {
-        if !visited.insert(name.to_string()) {
+        if !visited.insert(fold(name)) {
             return false;
         }
-        if name.eq_ignore_ascii_case(target) {
-            return true;
-        }
-        let Some(group) = self.groups.get(name) else {
-            return false;
-        };
-        group
-            .parents
-            .iter()
-            .any(|parent| self.group_inherits(parent, target, visited))
+        fold(name) == fold(target)
+            || self.groups.get(&fold(name)).is_some_and(|group| {
+                group
+                    .parents
+                    .iter()
+                    .any(|parent| self.group_inherits(parent, target, visited))
+            })
     }
 }
 
@@ -464,30 +511,20 @@ enum Section {
     Seeded,
 }
 
-fn apply_nodes(nodes: &HashSet<String>, decisions: &mut HashMap<String, bool>) {
-    for raw in nodes {
-        let mut node = raw.trim();
+/// A deny always wins over an allow of the same node.
+fn apply_nodes(nodes: &Names, decisions: &mut HashMap<String, (String, bool)>) {
+    for raw in nodes.iter() {
+        let (node, allow) = match raw.trim().strip_prefix('-') {
+            Some(denied) => (denied.trim(), false),
+            None => (raw.trim(), true),
+        };
         if node.is_empty() {
             continue;
         }
-        let mut allow = true;
-        if let Some(stripped) = node.strip_prefix('-') {
-            allow = false;
-            node = stripped.trim();
-            if node.is_empty() {
-                continue;
-            }
-        }
-        match decisions.get(node).copied() {
-            Some(false) => {}
-            Some(true) if !allow => {
-                decisions.insert(node.to_string(), false);
-            }
-            Some(_) => {}
-            None => {
-                decisions.insert(node.to_string(), allow);
-            }
-        }
+        let decision = decisions
+            .entry(fold(node))
+            .or_insert_with(|| (node.to_string(), allow));
+        decision.1 &= allow;
     }
 }
 
@@ -534,42 +571,45 @@ fn migrate_legacy_node(node: &str) -> String {
 
 #[derive(Debug, Clone)]
 pub struct EffectivePermissions {
-    decisions: HashMap<String, bool>,
+    /// By [`fold`]ed node: the node as written and whether it is allowed.
+    decisions: HashMap<String, (String, bool)>,
 }
 
 impl EffectivePermissions {
     pub fn has(&self, node: &str) -> bool {
-        if node.trim().is_empty() {
+        let node = fold(node);
+        if node.is_empty() {
             return false;
         }
-        let mut current = node.trim();
-        if let Some(value) = self.decisions.get(current) {
-            return *value;
+        if let Some((_, allowed)) = self.decisions.get(&node) {
+            return *allowed;
         }
+        let mut current = node.as_str();
         while let Some(index) = current.rfind('.') {
             current = &current[..index];
-            let wildcard = format!("{current}.*");
-            if let Some(value) = self.decisions.get(&wildcard) {
-                return *value;
+            if let Some((_, allowed)) = self.decisions.get(&format!("{current}.*")) {
+                return *allowed;
             }
         }
-        self.decisions.get(NODE_ALL).copied().unwrap_or(false)
+        self.decisions
+            .get(NODE_ALL)
+            .is_some_and(|(_, allowed)| *allowed)
+    }
+
+    fn rules(&self, wanted: bool) -> Vec<String> {
+        let rules = self.decisions.values();
+        rules
+            .filter(|(_, allowed)| *allowed == wanted)
+            .map(|(node, _)| node.clone())
+            .collect()
     }
 
     pub fn allowed_rules(&self) -> Vec<String> {
-        self.decisions
-            .iter()
-            .filter(|(_, allow)| **allow)
-            .map(|(node, _)| node.clone())
-            .collect()
+        self.rules(true)
     }
 
     pub fn denied_rules(&self) -> Vec<String> {
-        self.decisions
-            .iter()
-            .filter(|(_, allow)| !**allow)
-            .map(|(node, _)| node.clone())
-            .collect()
+        self.rules(false)
     }
 }
 
@@ -622,7 +662,7 @@ mod tests {
   <Users />
 </Permissions>"#;
         let store = PermissionStore::parse(text);
-        let nodes = &store.groups.get("default").unwrap().nodes;
+        let nodes = &store.groups["DEFAULT"].nodes;
         assert!(nodes.contains("basis.moderation.announce"));
         assert!(nodes.contains("-basis.moderation.announce"));
         assert!(!nodes.contains("basis.moderation.shout"));
@@ -633,10 +673,10 @@ mod tests {
         let mut store = PermissionStore::parse(XML);
         assert!(store.delete_group("moderator"));
         store.create_group("helpers");
-        store.add_group_node("helpers", "basis.command.help");
-        store.add_user_to_group("did:key:new", "helpers");
-        store.add_user_node("did:key:new", "basis.custom");
-        store.remove_user_node("did:key:banned", "-basis.command.help");
+        store.set_group_node("helpers", "basis.command.help", true);
+        store.set_user_group("did:key:new", "helpers", true);
+        store.set_user_node("did:key:new", "basis.custom", true);
+        store.set_user_node("did:key:banned", "-basis.command.help", false);
         let path = std::env::current_dir()
             .unwrap()
             .join(format!("basis-permissions-edit-{}.xml", std::process::id()));
@@ -645,7 +685,7 @@ mod tests {
         assert!(loaded.is_in_group("did:key:new", "helpers"));
         assert!(loaded.effective("did:key:new").has("basis.custom"));
         assert!(loaded.effective("did:key:banned").has("basis.command.help"));
-        assert!(!loaded.groups.contains_key("moderator"));
+        assert!(!loaded.groups.contains_key("MODERATOR"));
         let _ = std::fs::remove_file(path);
     }
 
@@ -702,7 +742,7 @@ mod tests {
     fn saved_seeded_defaults_survive_a_round_trip() {
         let mut store = PermissionStore::parse(XML);
         store.ensure_defaults();
-        store.remove_group_node("default", "basis.resource.load.prop");
+        store.set_group_node("default", "basis.resource.load.prop", false);
         let path = std::env::current_dir().unwrap().join(format!(
             "basis-permissions-seeded-{}.xml",
             std::process::id()
@@ -721,9 +761,23 @@ mod tests {
     #[test]
     fn default_store_seeds_three_groups() {
         let store = PermissionStore::with_defaults();
-        assert!(store.groups.contains_key("default"));
-        assert!(store.groups.contains_key("moderator"));
-        assert!(store.groups.contains_key("admin"));
+        assert!(store.groups.contains_key("DEFAULT"));
+        assert!(store.groups.contains_key("MODERATOR"));
+        assert!(store.groups.contains_key("ADMIN"));
         assert!(store.effective("did:key:any").has(NODE_HELP));
+    }
+
+    #[test]
+    fn names_ignore_case_and_edits_tell_whether_they_changed_anything() {
+        let mut store = PermissionStore::with_defaults();
+        assert!(store.set_group_node("Helpers", "-Basis.Resource.Load.Prop", true));
+        assert!(!store.set_group_node("helpers", "-basis.resource.load.prop", true));
+        assert!(store.set_user_group("did:key:A", "HELPERS", true));
+        assert!(!store.set_user_group("did:key:a", "helpers", true));
+        assert!(!store.set_user_group(" ", "helpers", true));
+        let user = store.effective("DID:key:a");
+        assert!(!user.has("basis.resource.load.prop"));
+        assert!(user.has("BASIS.resource.load.world"), "still in default");
+        assert!(store.is_in_group("did:key:a", "hELPers"));
     }
 }

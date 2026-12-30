@@ -9,7 +9,6 @@ pub const DICTIONARY: &[u8] = include_bytes!("avatar_bundle_dictionary.bin");
 const MAGICLESS: i32 = 1;
 const FORMAT_C: u32 = 10; // ZSTD_c_experimentalParam2
 const FORMAT_D: u32 = 1000; // ZSTD_d_experimentalParam1
-const LEVEL: i32 = -2;
 const CONTENT_SIZE_FLAG: u32 = 200;
 const CHECKSUM_FLAG: u32 = 201;
 const DICT_ID_FLAG: u32 = 202;
@@ -19,7 +18,7 @@ fn is_error(code: usize) -> bool {
 }
 
 /// Compresses `raw` into a magicless dictionary frame.
-pub fn compress(raw: &[u8]) -> Option<Vec<u8>> {
+pub fn compress(raw: &[u8], level: i32) -> Option<Vec<u8>> {
     if DICTIONARY.is_empty() {
         return None;
     }
@@ -33,7 +32,7 @@ pub fn compress(raw: &[u8]) -> Option<Vec<u8>> {
             let code = zstd_sys::ZSTD_CCtx_setParameter(context, parameter, value);
             !is_error(code)
         };
-        let configured = set(100, LEVEL)
+        let configured = set(100, level)
             && set(FORMAT_C, MAGICLESS)
             && set(CONTENT_SIZE_FLAG, 0)
             && set(CHECKSUM_FLAG, 0)
@@ -112,7 +111,7 @@ mod tests {
     #[test]
     fn round_trips_against_the_embedded_dictionary() {
         let raw = b"avatar bundle payload with dictionary references".repeat(4);
-        let compressed = compress(&raw).expect("compress");
+        let compressed = compress(&raw, -2).expect("compress");
         assert!(!compressed.is_empty());
         let decoded = decompress(&compressed, raw.len()).expect("decompress");
         assert_eq!(decoded, raw);
@@ -121,7 +120,7 @@ mod tests {
     #[test]
     fn rejects_output_larger_than_the_bound() {
         let raw = vec![7u8; 512];
-        let compressed = compress(&raw).expect("compress");
+        let compressed = compress(&raw, -2).expect("compress");
         assert!(decompress(&compressed, 128).is_none());
     }
 }

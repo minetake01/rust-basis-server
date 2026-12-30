@@ -11,6 +11,12 @@ impl fmt::Display for WireError {
 
 impl std::error::Error for WireError {}
 
+impl From<WireError> for String {
+    fn from(error: WireError) -> Self {
+        error.0
+    }
+}
+
 pub type WireResult<T> = Result<T, WireError>;
 
 #[derive(Default, Clone)]
@@ -78,6 +84,10 @@ impl Writer {
     }
 
     pub fn put_f32(&mut self, v: f32) {
+        self.buf.extend_from_slice(&v.to_le_bytes());
+    }
+
+    pub fn put_f64(&mut self, v: f64) {
         self.buf.extend_from_slice(&v.to_le_bytes());
     }
 
@@ -162,8 +172,9 @@ impl<'a> Reader<'a> {
         Ok(v)
     }
 
+    /// C# `NetDataReader.GetBool`: only 1 is true.
     pub fn get_bool(&mut self) -> WireResult<bool> {
-        Ok(self.get_u8()? != 0)
+        Ok(self.get_u8()? == 1)
     }
 
     pub fn get_u16(&mut self) -> WireResult<u16> {
@@ -213,6 +224,10 @@ impl<'a> Reader<'a> {
         Ok(f32::from_le_bytes(b))
     }
 
+    pub fn get_f64(&mut self) -> WireResult<f64> {
+        Ok(f64::from_bits(self.get_u64()?))
+    }
+
     pub fn get_bytes(&mut self, len: usize) -> WireResult<&'a [u8]> {
         if self.remaining() < len {
             return Err(WireError(format!(
@@ -233,6 +248,16 @@ impl<'a> Reader<'a> {
         let len = framed - 1;
         let bytes = self.get_bytes(len)?;
         Ok(String::from_utf8_lossy(bytes).into_owned())
+    }
+
+    /// C# `GetString(maxLength)`: a longer text (in UTF-16 units) reads as empty.
+    pub fn get_string_up_to(&mut self, max: usize) -> WireResult<String> {
+        let text = self.get_string()?;
+        Ok(if text.encode_utf16().count() > max {
+            String::new()
+        } else {
+            text
+        })
     }
 
     pub fn get_bytes_with_length(&mut self) -> WireResult<&'a [u8]> {
@@ -262,5 +287,39 @@ mod tests {
         assert_eq!(w.as_slice(), &[0, 0]);
         let mut r = Reader::new(w.as_slice());
         assert_eq!(r.get_string().unwrap(), "");
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    fn no_text(_: std::fmt::Arguments<'_>) -> String {
+        String::new()
+    }
+
+    /// One read from anywhere in any input. Every message is a sequence of these, so by induction
+    /// no message makes the reader panic or go past the end.
+    #[kani::proof]
+    #[kani::stub(std::fmt::format, no_text)]
+    #[kani::unwind(10)]
+    fn no_read_panics_or_leaves_the_input() {
+        let buf: [u8; 12] = kani::any();
+        let (len, start): (usize, usize) = (kani::any(), kani::any());
+        kani::assume(len <= 12 && start <= len);
+        let mut r = Reader::new(&buf[..len]);
+        assert!(r.set_position(start).is_ok());
+        match kani::any::<u8>() % 9 {
+            0 => std::mem::forget(r.get_u8()),
+            1 => std::mem::forget(r.get_bool()),
+            2 => std::mem::forget(r.get_u16()),
+            3 => std::mem::forget(r.get_i32()),
+            4 => std::mem::forget(r.get_u32()),
+            5 => std::mem::forget(r.get_i64()),
+            6 => std::mem::forget(r.get_u64()),
+            7 => std::mem::forget(r.get_bytes_with_length()),
+            _ => std::mem::forget(r.get_bytes(kani::any())),
+        }
+        assert!(r.position() >= start && r.position() <= len);
     }
 }

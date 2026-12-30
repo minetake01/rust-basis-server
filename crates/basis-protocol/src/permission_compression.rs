@@ -8,7 +8,8 @@ use flate2::write::DeflateEncoder;
 use flate2::Compression;
 use std::io::{Read, Write};
 
-const MAX_DECOMPRESSED_BYTES: u64 = 1024 * 1024;
+/// Most the C# side accepts for permissions.
+pub const MAX_BYTES: usize = 1024 * 1024;
 
 pub fn compress(strings: &[String]) -> Vec<u8> {
     if strings.is_empty() {
@@ -35,26 +36,27 @@ pub fn compress(strings: &[String]) -> Vec<u8> {
     }
 }
 
-pub fn decompress(data: &[u8], expected_count: usize) -> Vec<String> {
+/// Empty when the text is longer than `max_bytes`. The last string takes whatever is left.
+pub fn decompress(data: &[u8], expected_count: usize, max_bytes: usize) -> Vec<String> {
     if data.is_empty() || expected_count == 0 {
         return Vec::new();
     }
     let flag = data[0];
     let payload: Vec<u8> = if flag == 1 {
-        let mut decoder = DeflateDecoder::new(&data[1..]).take(MAX_DECOMPRESSED_BYTES + 1);
+        let mut decoder = DeflateDecoder::new(&data[1..]).take(max_bytes as u64 + 1);
         let mut output = Vec::new();
         if decoder.read_to_end(&mut output).is_err() {
-            return Vec::new();
-        }
-        if output.len() as u64 > MAX_DECOMPRESSED_BYTES {
             return Vec::new();
         }
         output
     } else {
         data[1..].to_vec()
     };
+    if payload.len() > max_bytes {
+        return Vec::new();
+    }
     String::from_utf8_lossy(&payload)
-        .split('\0')
+        .splitn(expected_count, '\0')
         .map(str::to_string)
         .collect()
 }
@@ -66,7 +68,7 @@ mod tests {
     fn round_trip(values: &[&str]) {
         let input: Vec<String> = values.iter().map(|value| value.to_string()).collect();
         let payload = compress(&input);
-        assert_eq!(decompress(&payload, input.len()), input);
+        assert_eq!(decompress(&payload, input.len(), MAX_BYTES), input);
     }
 
     #[test]
@@ -82,16 +84,16 @@ mod tests {
     #[test]
     fn empty_inputs_are_empty() {
         assert!(compress(&[]).is_empty());
-        assert!(decompress(&[], 3).is_empty());
+        assert!(decompress(&[], 3, MAX_BYTES).is_empty());
         let valid = compress(&["x".to_string(), "y".to_string()]);
-        assert!(decompress(&valid, 0).is_empty());
+        assert!(decompress(&valid, 0, MAX_BYTES).is_empty());
     }
 
     #[test]
     fn tiny_input_uses_raw_flag() {
         let payload = compress(&["a".to_string()]);
         assert_eq!(payload[0], 0);
-        assert_eq!(decompress(&payload, 1), vec!["a".to_string()]);
+        assert_eq!(decompress(&payload, 1, MAX_BYTES), vec!["a".to_string()]);
     }
 
     #[test]
@@ -99,7 +101,7 @@ mod tests {
         let big = "a".repeat(1_100_000);
         let payload = compress(&[big]);
         assert_eq!(payload[0], 1, "large input should be Deflate-compressed");
-        assert!(decompress(&payload, 1).is_empty());
+        assert!(decompress(&payload, 1, MAX_BYTES).is_empty());
     }
 
     #[test]
@@ -118,6 +120,6 @@ mod tests {
             strings.push(value);
         }
         let payload = compress(&strings);
-        assert_eq!(decompress(&payload, strings.len()), strings);
+        assert_eq!(decompress(&payload, strings.len(), MAX_BYTES), strings);
     }
 }

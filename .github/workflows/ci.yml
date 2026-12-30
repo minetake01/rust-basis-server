@@ -78,14 +78,83 @@ jobs:
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
 
-      # Starts the real basis-server-rs and checks the C# compatibility contract end to end:
-      # config.xml schema v19 / upgrade, permissions seeding, log shape, health and REST statuses,
-      # the unconnected server-info UDP query, and the structured reject payloads.
-      # The full C# harness lives in the Unity workspace (it references BasisNetworkClient and
-      # BasisNetworkServer), so it cannot be built here; scripts/run-compat.ps1 remains the
-      # local/self-hosted check for that side.
+      # Starts the real basis-server-rs and checks what does not need the official server: config.xml
+      # and its upgrade, admin seeding, log shape, health and REST, server info and refusals.
       - name: Run compatibility suite
         run: cargo test -p basis-server --test compat_e2e --locked -- --test-threads=1
+
+  parity:
+    name: Same behaviour as the official server
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Name the official version
+        id: upstream
+        run: echo "commit=$(tr -d '\r\n' < parity/upstream.txt)" >> "$GITHUB_OUTPUT"
+
+      - name: Fetch the official server
+        uses: actions/checkout@v4
+        with:
+          repository: BasisVR/Basis
+          ref: ${{ steps.upstream.outputs.commit }}
+          path: parity/upstream
+          sparse-checkout: |
+            Basis Server
+          filter: blob:none
+
+      - name: Install .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Compare
+        run: parity/run.sh
+
+      - name: Check that the comparison notices faults
+        run: python3 parity/mutate.py
+
+      - name: Keep what the servers did
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: parity-runs
+          path: |
+            parity/work/*.txt
+            parity/work/runs/*/transcript.txt
+            parity/work/runs/*/server.log
+
+  proofs:
+    name: Proofs
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install the provers
+        run: |
+          cargo install --locked kani-verifier --version 0.69.0
+          cargo kani setup
+          curl -sSfL -o dafny.zip https://github.com/dafny-lang/dafny/releases/download/v4.11.0/dafny-4.11.0-x64-ubuntu-22.04.zip
+          unzip -q dafny.zip -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/dafny" >> "$GITHUB_PATH"
+          curl -sSfL -o "$RUNNER_TEMP/tla2tools.jar" https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
+          echo "TLA2TOOLS=$RUNNER_TEMP/tla2tools.jar" >> "$GITHUB_ENV"
+
+      - name: Prove
+        run: bash verification/run.sh
 
   build:
     name: Release build

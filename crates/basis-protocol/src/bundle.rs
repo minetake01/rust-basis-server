@@ -22,14 +22,18 @@ pub fn dict_generation_of(flags: u8) -> u8 {
     (flags >> CODEC_BITS) & MAX_DICT_GENERATION
 }
 
-/// Builds a one-message LZ4 bundle for `channel`.
-pub fn build_single(channel: u8, payload: &[u8]) -> Option<Vec<u8>> {
-    build_groups(&[(channel, vec![payload.to_vec()])])
+/// When bundles are compressed with Zstd instead of LZ4.
+#[derive(Clone, Copy)]
+pub struct Zstd {
+    pub enabled: bool,
+    /// Also for bundles that hold nothing but deltas.
+    pub deltas: bool,
+    pub level: i32,
 }
 
 /// Builds a bundle from channel-grouped payloads. Returns `None` when a group is empty,
 /// a payload exceeds u16, or the raw body would exceed u16.
-pub fn build_groups(groups: &[(u8, Vec<Vec<u8>>)]) -> Option<Vec<u8>> {
+pub fn build_groups(groups: &[(u8, Vec<Vec<u8>>)], zstd: Zstd) -> Option<Vec<u8>> {
     let mut raw = Vec::new();
     for (channel, payloads) in groups {
         if payloads.is_empty() {
@@ -71,8 +75,8 @@ pub fn build_groups(groups: &[(u8, Vec<Vec<u8>>)]) -> Option<Vec<u8>> {
         return None;
     }
     let keyframe = groups.iter().any(|(channel, _)| *channel != 30);
-    if keyframe {
-        if let Some(body) = crate::zstd_dict::compress(&raw) {
+    if zstd.enabled && (keyframe || zstd.deltas) {
+        if let Some(body) = crate::zstd_dict::compress(&raw, zstd.level) {
             let mut out = Vec::with_capacity(BUNDLE_HEADER + body.len());
             out.push(pack_flags(CODEC_ZSTD_DICT, crate::zstd_dict::GENERATION));
             out.extend_from_slice(&(raw.len() as u16).to_le_bytes());
@@ -163,9 +167,15 @@ pub fn decode(data: &[u8]) -> Option<Vec<(u8, Vec<u8>)>> {
 mod tests {
     use super::*;
 
+    const ZSTD: Zstd = Zstd {
+        enabled: true,
+        deltas: false,
+        level: -2,
+    };
+
     #[test]
     fn single_message_bundle_round_trips() {
-        let bundle = build_single(12, b"avatar payload").unwrap();
+        let bundle = build_groups(&[(12, vec![b"avatar payload".to_vec()])], ZSTD).unwrap();
         let (flags, raw_len, _) = parse(&bundle).unwrap();
         assert_eq!(codec_of(flags), CODEC_ZSTD_DICT);
         assert_eq!(dict_generation_of(flags), crate::zstd_dict::GENERATION);
@@ -178,10 +188,13 @@ mod tests {
 
     #[test]
     fn multi_group_bundle_round_trips() {
-        let bundle = build_groups(&[
-            (12, vec![b"one".to_vec(), b"two".to_vec()]),
-            (13, vec![b"three".to_vec()]),
-        ])
+        let bundle = build_groups(
+            &[
+                (12, vec![b"one".to_vec(), b"two".to_vec()]),
+                (13, vec![b"three".to_vec()]),
+            ],
+            ZSTD,
+        )
         .unwrap();
         assert_eq!(
             decode(&bundle),
@@ -195,7 +208,7 @@ mod tests {
 
     #[test]
     fn delta_groups_are_column_transposed_and_round_trip() {
-        let bundle = build_groups(&[(30, vec![b"abc".to_vec(), b"de".to_vec()])]).unwrap();
+        let bundle = build_groups(&[(30, vec![b"abc".to_vec(), b"de".to_vec()])], ZSTD).unwrap();
         assert_eq!(
             decode(&bundle),
             Some(vec![(30, b"abc".to_vec()), (30, b"de".to_vec())])
@@ -216,6 +229,6 @@ mod tests {
     fn rejects_truncated_and_oversize() {
         assert!(parse(&[0, 1]).is_none());
         let oversize = vec![0u8; u16::MAX as usize + 1];
-        assert!(build_single(12, &oversize).is_none());
+        assert!(build_groups(&[(12, vec![oversize])], ZSTD).is_none());
     }
 }

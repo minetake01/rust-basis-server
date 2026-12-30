@@ -1,24 +1,16 @@
 //! Scene and avatar data, picture-in-picture cameras, shared content and static objects:
 //! ports of C# `BasisNetworkingGeneric`, `BasisNetworkPIPCamera`,
-//! `BasisNetworkHandleCameraPuckShare`, `BasisNetworkContentShare` and
-//! `BasisNetworkResourceManagement.SetStatic`.
+//! `BasisNetworkHandleCameraPuckShare` and `BasisNetworkContentShare`.
 
 use super::*;
 use basis_protocol::share::*;
 
 /// LiteNetLib `DeliveryMethod` values.
 pub(super) const RELIABLE_UNORDERED: u8 = 0;
-const SEQUENCED: u8 = 1;
-const RELIABLE_ORDERED: u8 = 2;
+pub(super) const SEQUENCED: u8 = 1;
+pub(super) const RELIABLE_ORDERED: u8 = 2;
 pub(super) const UNRELIABLE: u8 = 4;
 
-/// C# defaults of `MaxRelayPayloadBytes` and `Max(Scene|Avatar)RelayMegabitsPerSecondPerPlayer`.
-const MAX_RELAY_PAYLOAD: usize = 1024 * 1024;
-const RELAY_BYTES_PER_SECOND: f64 = 64.0 * 125_000.0;
-const RELAY_BURST: f64 = RELAY_BYTES_PER_SECOND * 2.0;
-
-const IMAGE_SHARE_ID: &str = "BasisImagePickupManager";
-const CLIP_SHARE_ID: &str = "BasisMediaClipShare";
 const EVENT_PUCK_SHARE: u8 = 11;
 const PUCK_SHARED: u8 = 0;
 const PUCK_MOVE: u8 = 1;
@@ -27,30 +19,34 @@ const PUCK_RELEASE: u8 = 2;
 const POSE_BYTES: usize = 28;
 const CAPABILITY_DIRECT_CAMERA: u8 = 4;
 
-/// Bytes a sender may still have fanned out. One wide relay may overdraw it: requiring the whole
-/// charge to fit would stop that sender forever.
+/// Bytes a sender may have fanned out: two seconds' worth of the allowed rate. One wide relay may
+/// overdraw it: requiring the whole charge to fit would stop that sender forever.
+#[derive(Default)]
 pub(super) struct Egress {
-    tokens: f64,
-    last: Instant,
+    state: Option<(f64, Instant)>,
 }
 
 impl Egress {
-    pub(super) fn new() -> Self {
-        Self {
-            tokens: RELAY_BURST,
-            last: Instant::now(),
+    /// `megabits` per second; zero or less means no limit.
+    fn try_spend(&mut self, megabits: f64, bytes: usize, now: Instant) -> bool {
+        if megabits <= 0.0 || bytes == 0 {
+            return true;
         }
-    }
-
-    fn try_spend(&mut self, bytes: usize, now: Instant) -> bool {
-        let elapsed = now.duration_since(self.last).as_secs_f64();
-        self.last = now;
-        self.tokens = (self.tokens + elapsed * RELAY_BYTES_PER_SECOND).min(RELAY_BURST);
-        if self.tokens <= 0.0 {
-            return false;
-        }
-        self.tokens -= bytes as f64;
-        true
+        let rate = megabits * 125_000.0;
+        let burst = rate * 2.0;
+        let (tokens, last) = self.state.unwrap_or((burst, now));
+        let elapsed = now.duration_since(last).as_secs_f64();
+        let tokens = (tokens + elapsed * rate).min(burst);
+        let allowed = tokens > 0.0;
+        self.state = Some((
+            if allowed {
+                tokens - bytes as f64
+            } else {
+                tokens
+            },
+            now,
+        ));
+        allowed
     }
 }
 
@@ -92,34 +88,15 @@ fn puck_event(op: u8, player: u16, body: &[u8]) -> Vec<u8> {
 }
 
 impl Server {
-    /// Sends with the delivery method the original sender chose.
-    fn send_as(&mut self, to: SocketAddr, channel: u8, payload: &[u8], delivery: u8) {
-        let sent = if delivery == UNRELIABLE {
-            self.send_unreliable(to, channel, payload)
-        } else {
-            self.send_ordered(to, channel, payload, delivery)
-        };
-        if let Err(e) = sent {
-            debug!("relay on channel {channel} to {to} failed: {e}");
-        }
-    }
-
-    fn broadcast_except(&mut self, from: SocketAddr, channel: u8, payload: &[u8]) {
-        for to in self.relay_targets(from, &[]) {
-            self.send_as(to, channel, payload, RELIABLE_ORDERED);
-        }
-    }
-
     /// Everyone but the sender, or exactly the listed players.
     fn relay_targets(&self, from: SocketAddr, recipients: &[u16]) -> Vec<SocketAddr> {
-        self.peers
-            .values()
-            .filter(|peer| peer.authenticated)
-            .filter(|peer| match recipients {
-                [] => peer.endpoint != from,
-                listed => listed.contains(&peer.id),
+        self.players()
+            .into_iter()
+            .filter(|(id, addr)| match recipients {
+                [] => *addr != from,
+                listed => listed.contains(id),
             })
-            .map(|peer| peer.endpoint)
+            .map(|(_, addr)| addr)
             .collect()
     }
 
@@ -137,25 +114,43 @@ impl Server {
         channel: u8,
         scene: &SceneData,
         delivery: u8,
-    ) -> Result<(), String> {
+    ) {
         let index = Some(scene.message_index);
-        let is_image = self.net_ids.get(IMAGE_SHARE_ID).copied() == index;
-        let is_clip = self.net_ids.get(CLIP_SHARE_ID).copied() == index;
-        // Offers and chunks of a clip.
-        if is_clip
-            && self.locks.video_clips
-            && matches!(scene.payload.first(), Some(1 | 2))
-            && !self.peer_has_permission(from, "basis.moderation.globallock")
-        {
-            return Ok(());
+        let is_image = self.net_ids.get(images::SHARE_ID).copied() == index;
+        let is_clip = !is_image && self.net_ids.get(clips::SHARE_ID).copied() == index;
+        if is_image {
+            if self.is_blocked_animation(from, &scene.payload) {
+                return;
+            }
+            self.observe_image(from, scene);
         }
+        if is_clip {
+            if self.is_blocked_clip(from, &scene.payload) {
+                return;
+            }
+            let for_server = clips::is_for_server(self.peers[&from].id, &scene.recipients);
+            self.observe_clip(from, &scene.payload, for_server);
+            if for_server {
+                return;
+            }
+        }
+        let c = &self.config;
         let bytes = scene.payload.len() * self.fan_out(&scene.recipients);
-        let peer = self.peers.get_mut(&from).ok_or("peer vanished")?;
-        if !is_image
-            && (scene.payload.len() > MAX_RELAY_PAYLOAD
-                || !peer.scene_egress.try_spend(bytes, Instant::now()))
-        {
-            return Ok(());
+        let enforced = f64::from(c.image_enforcement_percent.max(100)) / 100.0;
+        let image_megabits = f64::from(c.image_egress_mbps) * enforced;
+        let megabits = f64::from(c.max_scene_relay_mbps);
+        let too_large = self.is_too_large(&scene.payload);
+        let Some(peer) = self.peers.get_mut(&from) else {
+            return;
+        };
+        let now = Instant::now();
+        let allowed = if is_image {
+            peer.image_egress.try_spend(image_megabits, bytes, now)
+        } else {
+            !too_large && peer.scene_egress.try_spend(megabits, bytes, now)
+        };
+        if !allowed {
+            return;
         }
         let relay = build_server_scene_data(peer.id, scene);
         for to in self.relay_targets(from, &scene.recipients) {
@@ -164,7 +159,11 @@ impl Server {
                 self.send_as(to, channel, &relay, delivery);
             }
         }
-        Ok(())
+    }
+
+    fn is_too_large(&self, payload: &[u8]) -> bool {
+        let most = self.config.max_relay_payload_bytes;
+        most > 0 && payload.len() > most as usize
     }
 
     pub(super) fn relay_avatar_data(
@@ -173,19 +172,23 @@ impl Server {
         channel: u8,
         avatar: &AvatarData,
         delivery: u8,
-    ) -> Result<(), String> {
+    ) {
         let bytes = avatar.payload.len() * self.fan_out(&avatar.recipients);
-        let peer = self.peers.get_mut(&from).ok_or("peer vanished")?;
-        if avatar.payload.len() > MAX_RELAY_PAYLOAD
-            || !peer.avatar_egress.try_spend(bytes, Instant::now())
-        {
-            return Ok(());
+        let megabits = f64::from(self.config.max_avatar_relay_mbps);
+        if self.is_too_large(&avatar.payload) {
+            return;
+        }
+        let Some(peer) = self.peers.get_mut(&from) else {
+            return;
+        };
+        let egress = &mut peer.avatar_egress;
+        if !egress.try_spend(megabits, bytes, Instant::now()) {
+            return;
         }
         let relay = build_server_avatar_data(peer.id, avatar);
         for to in self.relay_targets(from, &avatar.recipients) {
             self.send_as(to, channel, &relay, delivery);
         }
-        Ok(())
     }
 
     pub(super) fn handle_camera_state(
@@ -193,14 +196,12 @@ impl Server {
         from: SocketAddr,
         payload: &[u8],
     ) -> Result<(), String> {
-        let owner = self.peers.get(&from).ok_or("peer vanished")?.id;
-        let pose = match payload {
-            [] => return Ok(()),
-            [0, ..] => None,
-            [_, rest @ ..] => match rest.get(..POSE_BYTES) {
-                Some(pose) => Some(pose),
-                None => return Ok(()),
-            },
+        let owner = self.peers[&from].id;
+        let mut r = Reader::new(payload);
+        let pose = if r.get_bool()? {
+            Some(r.get_bytes(POSE_BYTES)?)
+        } else {
+            None
         };
         if let Some(pose) = pose {
             let camera = self.cameras.entry(owner).or_default();
@@ -218,13 +219,11 @@ impl Server {
         from: SocketAddr,
         payload: &[u8],
     ) -> Result<(), String> {
-        let owner = self.peers.get(&from).ok_or("peer vanished")?.id;
-        let camera = self.cameras.get_mut(&owner);
-        if let (Some(camera), Some(pose)) = (camera, payload.get(..POSE_BYTES)) {
-            if camera.changed.is_some() {
-                camera.pose = pose.to_vec();
-                camera.changed = Some(Instant::now());
-            }
+        let pose = Reader::new(payload).get_bytes(POSE_BYTES)?;
+        let camera = self.cameras.get_mut(&self.peers[&from].id);
+        if let Some(camera) = camera.filter(|camera| camera.changed.is_some()) {
+            camera.pose = pose.to_vec();
+            camera.changed = Some(Instant::now());
         }
         Ok(())
     }
@@ -243,7 +242,9 @@ impl Server {
                 Some((peer.id, peer.endpoint, peer.position?, direct))
             })
             .collect();
-        let base = self.reduction_interval;
+        let base = self.config.reduction_interval;
+        let multiplier = self.config.reduction_base as f32;
+        let rate = self.config.reduction_rate;
         let mut outgoing = Vec::new();
         for (&owner, camera) in &mut self.cameras {
             let Some(changed) = camera.changed else {
@@ -259,8 +260,7 @@ impl Server {
                 }
                 if let Some(last) = camera.sent.get(id) {
                     let meters = distance(*origin, *position);
-                    let raw = base as f32
-                        * (self.reduction_base as f32 + meters * meters * self.reduction_rate);
+                    let raw = base as f32 * (multiplier + meters * meters * rate);
                     let interval = base + (raw as i32 - base).clamp(0, 255);
                     if *last >= changed
                         || now.duration_since(*last) < Duration::from_millis(interval.max(0) as u64)
@@ -285,13 +285,12 @@ impl Server {
         let [_, op, body @ ..] = payload else {
             return Ok(());
         };
-        let peer = self.peers.get_mut(&from).ok_or("peer vanished")?;
-        let sender = peer.id;
+        let sender = self.peers[&from].id;
         if *op == PUCK_SHARED {
             let Some(shared) = body.first().map(|value| *value != 0) else {
                 return Ok(());
             };
-            if !peer.puck_state_rate.try_consume() {
+            if !self.allowed(from, Limit::PuckState) {
                 return Ok(());
             }
             let camera = self.cameras.entry(sender).or_default();
@@ -302,16 +301,16 @@ impl Server {
             }
             return Ok(());
         }
-        let (rate, body_length) = match *op {
-            PUCK_MOVE => (&mut peer.puck_move_rate, 2 + POSE_BYTES),
-            PUCK_RELEASE => (&mut peer.puck_state_rate, 2),
+        let (limit, body_length) = match *op {
+            PUCK_MOVE => (Limit::PuckMove, 2 + POSE_BYTES),
+            PUCK_RELEASE => (Limit::PuckState, 2),
             _ => return Ok(()),
         };
         let Some(body) = body.get(..body_length) else {
             return Ok(());
         };
         let owner = u16::from_le_bytes([body[0], body[1]]);
-        if !rate.try_consume() || owner == sender {
+        if !self.allowed(from, limit) || owner == sender {
             return Ok(());
         }
         // A grab may still be let go after the owner stopped sharing.
@@ -357,53 +356,53 @@ impl Server {
     ) -> Result<(), String> {
         let mut r = Reader::new(payload);
         match r.get_u8() {
-            Ok(SHARE_SUB_CLEANUP) => match r.get_string() {
-                Ok(id) => self.handle_share_cleanup(from, &id),
-                Err(_) => Ok(()),
-            },
-            Ok(_) => match ContentShare::parse(&mut r) {
-                Ok(share) => self.handle_share_drop(from, &share),
-                Err(_) => Ok(()),
-            },
-            Err(_) => Ok(()),
+            Ok(SHARE_SUB_CLEANUP) => {
+                let id = r.get_string()?;
+                self.handle_share_cleanup(from, &id);
+            }
+            Ok(_) => {
+                let share = ContentShare::parse(&mut r)?;
+                self.handle_share_drop(from, &share);
+            }
+            Err(_) => {}
         }
+        Ok(())
     }
 
     /// Name of the item type if an admin has locked it for this player.
     fn locked_item(&self, from: SocketAddr, kind: u8) -> Option<&'static str> {
         let (locked, node, name) = match kind {
             SHARE_AVATAR => (
-                self.locks.avatars,
+                self.config.avatars_locked,
                 basis_permissions::NODE_RESOURCE_LOCK_BYPASS_AVATAR,
                 "Avatar",
             ),
             SHARE_PROP => (
-                self.locks.props,
+                self.config.props_locked,
                 basis_permissions::NODE_RESOURCE_LOCK_BYPASS_PROP,
                 "Prop",
             ),
             SHARE_WORLD => (
-                self.locks.worlds,
+                self.config.worlds_locked,
                 basis_permissions::NODE_RESOURCE_LOCK_BYPASS_WORLD,
                 "World",
             ),
             SHARE_SERVER => (
-                self.locks.servers,
+                self.config.servers_locked,
                 basis_permissions::NODE_RESOURCE_LOCK_BYPASS_SERVER,
                 "Server share",
             ),
             _ => return None,
         };
-        (locked && !self.peer_has_permission(from, node)).then_some(name)
+        (locked && !self.may(from, node)).then_some(name)
     }
 
-    fn handle_share_drop(&mut self, from: SocketAddr, share: &ContentShare) -> Result<(), String> {
-        if !self.peer_has_permission(from, "basis.contentshare.create") {
-            return Ok(());
+    fn handle_share_drop(&mut self, from: SocketAddr, share: &ContentShare) {
+        if !self.may(from, "basis.contentshare.create") {
+            return;
         }
         let refused = |why: &str| {
             error!("Content share from {from} refused: {why}.");
-            Ok(())
         };
         let id_length = text_length(&share.sphere_id);
         if id_length == 0
@@ -417,8 +416,11 @@ impl Server {
         }
         let mut portal = None;
         if share.kind == SHARE_PORTAL {
-            if !self.peer_has_permission(from, "basis.contentshare.portal") {
-                return self.send_back(from, "You do not have permission to drop portals.");
+            if !self.may(from, "basis.contentshare.portal") {
+                {
+                    self.send_back(from, "You do not have permission to drop portals.");
+                    return;
+                }
             }
             portal = portal_lifetime(&share.password);
             if portal.is_none()
@@ -450,19 +452,22 @@ impl Server {
         }
         if let Some(name) = kinds.iter().find_map(|kind| self.locked_item(from, *kind)) {
             let message = format!("{name} loading is currently disabled by an admin.");
-            return self.send_back(from, &message);
+            {
+                self.send_back(from, &message);
+                return;
+            }
         }
-        let protected = self.peer_has_permission(from, "basis.protection");
-        let peer = self.peers.get(&from).ok_or("peer vanished")?;
+        let protected = self.may(from, "basis.protection");
+        let peer = &self.peers[&from];
         let active = |s: &&Sphere| s.left.is_none() && s.sharer == peer.id;
-        if self.spheres.values().filter(active).count() >= self.max_spheres.max(0) as usize {
+        if self.spheres.values().filter(active).count() >= self.config.max_spheres.max(0) as usize {
             return refused("sphere limit reached");
         }
         if self.spheres.contains_key(&share.sphere_id) {
             return refused("sphere already exists");
         }
         let sphere = Sphere {
-            message: share.build(peer.id, &peer.did, &peer.display_name, protected),
+            message: share.build(peer.id, &peer.did, &peer.metadata.display_name, protected),
             sharer: peer.id,
             protected,
             dropped: Instant::now(),
@@ -475,36 +480,46 @@ impl Server {
         );
         self.broadcast_reliable_all(CONTENT_SHARE_CHANNEL, &sphere.message);
         self.spheres.insert(share.sphere_id.clone(), sphere);
-        Ok(())
     }
 
-    fn handle_share_cleanup(&mut self, from: SocketAddr, id: &str) -> Result<(), String> {
-        let requester = self.peers.get(&from).ok_or("peer vanished")?.id;
+    fn handle_share_cleanup(&mut self, from: SocketAddr, id: &str) {
+        let requester = self.peers[&from].id;
         let Some(sphere) = self.spheres.get(id) else {
             // Only the requester still shows it.
             let cleanup = build_share_cleanup(requester, id);
-            return self.send_reliable(from, CONTENT_SHARE_CHANNEL, &cleanup);
+            {
+                self.send_reliable(from, CONTENT_SHARE_CHANNEL, &cleanup);
+                return;
+            }
         };
-        if !self.peer_has_permission(from, "basis.contentshare.delete") {
-            return self.send_back(from, "You do not have permission to remove shared content.");
+        if !self.may(from, "basis.contentshare.delete") {
+            {
+                self.send_back(from, "You do not have permission to remove shared content.");
+                return;
+            }
         }
         let is_sharer = sphere.left.is_none() && sphere.sharer == requester;
-        if !is_sharer && !self.peer_has_permission(from, "basis.protection") {
+        if !is_sharer && !self.may(from, "basis.protection") {
             if sphere.protected {
-                return self.send_back(
+                {
+                    self.send_back(
                     from,
                     "This was shared by a protected player, so only they or a moderator can remove it.",
                 );
+                    return;
+                }
             }
-            if self.locks.content_removal {
-                return self.send_back(
+            if self.config.content_removal_locked {
+                {
+                    self.send_back(
                     from,
                     "An admin has locked removing other players' content, so only the player who shared this can remove it.",
                 );
+                    return;
+                }
             }
         }
         self.remove_sphere(id, requester);
-        Ok(())
     }
 
     fn remove_sphere(&mut self, id: &str, player: u16) {
@@ -515,8 +530,8 @@ impl Server {
 
     pub(super) fn expire_spheres(&mut self, now: Instant) {
         let seconds = |value: i32| Duration::from_secs(value.max(0) as u64);
-        let leave = seconds(self.sphere_leave_timeout);
-        let deletion = seconds(self.sphere_deletion_timer);
+        let leave = seconds(self.config.sphere_leave_timeout);
+        let deletion = seconds(self.config.sphere_deletion_timer);
         let due: Vec<(String, u16)> = self
             .spheres
             .iter()
@@ -550,7 +565,7 @@ impl Server {
         for camera in self.cameras.values_mut() {
             camera.sent.remove(&player);
         }
-        let keep = self.sphere_leave_timeout > 0;
+        let keep = self.config.sphere_leave_timeout > 0;
         let mut gone = Vec::new();
         for (id, sphere) in &mut self.spheres {
             if sphere.left.is_none() && sphere.sharer == player {
@@ -569,52 +584,6 @@ impl Server {
     /// Nobody is connected any more: only persistent portals stay.
     pub(super) fn reset_spheres(&mut self) {
         self.spheres.retain(|_, sphere| sphere.portal == Some(0));
-    }
-
-    pub(super) fn handle_modify_resource(
-        &mut self,
-        from: SocketAddr,
-        payload: &[u8],
-    ) -> Result<(), String> {
-        let Ok(request) = parse_modify_resource(payload) else {
-            return Ok(());
-        };
-        if matches!(request.op, MODIFY_SAVE_TO_DISK | MODIFY_REMOVE_FROM_DISK) {
-            let node = "basis.resource.savetodisk";
-            if !self.peer_has_permission(from, node) {
-                return self.send_back(from, &format!("No permission: {node}"));
-            }
-            return self.send_back(
-                from,
-                "This server does not write files, so content cannot be saved to it.",
-            );
-        }
-        if request.op != MODIFY_STATIC {
-            return Ok(());
-        }
-        let Some(stored) = self.resources.get_mut(&request.id) else {
-            return Ok(());
-        };
-        let Ok(current) = parse_resource_summary(stored) else {
-            return Ok(());
-        };
-        // Admin-locked implies frozen, and only a moderator may enter or leave that state.
-        let admin = request.static_admin;
-        let frozen = request.is_static || admin;
-        let peer = self.peers.get(&from).ok_or("peer vanished")?;
-        let moderator = self
-            .permissions
-            .effective(&peer.did)
-            .has("basis.protection");
-        let creator = !peer.did.is_empty() && peer.did == current.creator;
-        let allowed = moderator || (creator && !admin && !current.static_admin);
-        if !allowed || (current.is_static, current.static_admin) == (frozen, admin) {
-            return Ok(());
-        }
-        set_resource_static(stored, frozen, admin).map_err(|e| e.to_string())?;
-        let message = build_modify_static(&request.id, current.mode, frozen, admin);
-        self.broadcast_reliable_all(MODIFY_RESOURCE_CHANNEL, &message);
-        Ok(())
     }
 }
 
@@ -641,9 +610,7 @@ mod tests {
     }
 
     fn send(server: &mut Server, from: SocketAddr, channel: u8, payload: &[u8]) {
-        server
-            .dispatch_app(from, channel, payload, RELIABLE_ORDERED)
-            .unwrap();
+        server.dispatch_app(from, channel, payload, RELIABLE_ORDERED);
     }
 
     fn share(id: &str, kind: u8, url: &str, password: &str) -> Vec<u8> {
@@ -684,9 +651,7 @@ mod tests {
                 UNRELIABLE,
             ] {
                 for message in [&to_bob[..], &to_all] {
-                    server
-                        .dispatch_app(alice, channel, message, delivery)
-                        .unwrap();
+                    server.dispatch_app(alice, channel, message, delivery);
                     let expected = [(delivery, vec![2, 0, 9, 0, 42])];
                     assert_eq!(received(&server, bob, channel), expected);
                 }
@@ -694,9 +659,7 @@ mod tests {
         }
         // [player][link][index][recipients: 1 and 2][payload]
         let avatar = [5, 0, 1, 2, 2, 0, 1, 0, 1, 0, 42];
-        server
-            .dispatch_app(alice, DIRECT_AVATAR_CHANNEL, &avatar, UNRELIABLE)
-            .unwrap();
+        server.dispatch_app(alice, DIRECT_AVATAR_CHANNEL, &avatar, UNRELIABLE);
         let sent = drain_outbox(&server);
         assert_eq!(sent.len(), 1, "a recipient listed twice gets it once");
         assert_eq!(
@@ -709,12 +672,7 @@ mod tests {
     fn relays_are_limited_in_size_and_rate_but_images_are_not() {
         let (mut server, _, alice, bob) = server_with_players();
         let message = |size: usize| [&[9, 0, 0, 0][..], &vec![0; size]].concat();
-        send(
-            &mut server,
-            alice,
-            SCENE_CHANNEL,
-            &message(MAX_RELAY_PAYLOAD + 1),
-        );
+        send(&mut server, alice, SCENE_CHANNEL, &message(1024 * 1024 + 1));
         assert!(drain_outbox(&server).is_empty());
         let mut relayed = 0;
         for _ in 0..40 {
@@ -723,7 +681,10 @@ mod tests {
             relayed += usize::from(!drain_outbox(&server).is_empty());
         }
         assert!((8..12).contains(&relayed), "{relayed} of 40 relayed");
-        server.net_ids.insert(IMAGE_SHARE_ID.into(), 9);
+        server.net_ids.insert(images::SHARE_ID.into(), 9);
+        server.config.gifs_locked = true;
+        send(&mut server, alice, SCENE_CHANNEL, &[9, 0, 0, 0, 6]);
+        assert!(drain_outbox(&server).is_empty(), "an animation");
         send(&mut server, alice, SCENE_CHANNEL, &message(10));
         assert!(!received(&server, bob, SCENE_CHANNEL).is_empty());
     }
@@ -731,8 +692,8 @@ mod tests {
     #[test]
     fn locked_clips_are_not_relayed_for_players() {
         let (mut server, admin, alice, bob) = server_with_players();
-        server.net_ids.insert(CLIP_SHARE_ID.into(), 9);
-        server.locks.video_clips = true;
+        server.net_ids.insert(clips::SHARE_ID.into(), 9);
+        server.config.video_clips_locked = true;
         let offer = [9, 0, 0, 0, 1];
         send(&mut server, alice, SCENE_CHANNEL, &offer);
         assert!(received(&server, bob, SCENE_CHANNEL).is_empty());
@@ -821,7 +782,7 @@ mod tests {
         drop_sphere(&mut server, alice, "s");
         let sent = drain_outbox(&server);
         assert_eq!(sent.len(), 3, "the sharer gets it back too");
-        let message = share("s", SHARE_WORLD, "https://other.example/", "");
+        let message = share("s", SHARE_TEXT, "hello", "");
         send(&mut server, bob, CONTENT_SHARE_CHANNEL, &message);
         assert!(drain_outbox(&server).is_empty(), "the id is taken");
         server.send_relay_state(bob);
@@ -856,15 +817,15 @@ mod tests {
             send(&mut server, admin, CONTENT_SHARE_CHANNEL, &message);
         }
         assert!(server.spheres.is_empty());
-        server.locks.props = true;
+        server.config.props_locked = true;
         let folder = "basis-folder:1\nid\tKit\n0\thttps://e.io/a\tp\n1\thttps://e.io/b\tp";
         let message = share("s", SHARE_FOLDER, folder, "");
         send(&mut server, alice, CONTENT_SHARE_CHANNEL, &message);
         assert!(server.spheres.is_empty(), "a folder may not smuggle a prop");
         send(&mut server, admin, CONTENT_SHARE_CHANNEL, &message);
         assert_eq!(server.spheres.len(), 1);
-        server.locks.props = false;
-        server.max_spheres = 1;
+        server.config.props_locked = false;
+        server.config.max_spheres = 1;
         drop_sphere(&mut server, alice, "a");
         let message = share("b", SHARE_TEXT, "hi", "");
         send(&mut server, alice, CONTENT_SHARE_CHANNEL, &message);
@@ -887,10 +848,10 @@ mod tests {
             &cleanup("protected"),
         );
         assert!(server.spheres.contains_key("protected"));
-        server.locks.content_removal = true;
+        server.config.content_removal_locked = true;
         send(&mut server, bob, CONTENT_SHARE_CHANNEL, &cleanup("a"));
         assert!(server.spheres.contains_key("a"));
-        server.locks.content_removal = false;
+        server.config.content_removal_locked = false;
         send(&mut server, bob, CONTENT_SHARE_CHANNEL, &cleanup("a"));
         assert!(!server.spheres.contains_key("a"));
         send(
@@ -905,7 +866,10 @@ mod tests {
     #[test]
     fn shares_expire_after_their_sharer_left_and_portals_on_their_own() {
         let (mut server, admin, alice, bob) = server_with_players();
-        (server.sphere_leave_timeout, server.sphere_deletion_timer) = (60, 0);
+        (
+            server.config.sphere_leave_timeout,
+            server.config.sphere_deletion_timer,
+        ) = (60, 0);
         for (id, lifetime) in [("timed", "60"), ("persistent", "0")] {
             let message = share(id, SHARE_PORTAL, "e.io:4296", lifetime);
             send(&mut server, admin, CONTENT_SHARE_CHANNEL, &message);
@@ -920,32 +884,9 @@ mod tests {
         let mut left: Vec<_> = server.spheres.keys().cloned().collect();
         left.sort();
         assert_eq!(left, ["b", "persistent"]);
-        server.sphere_leave_timeout = 0;
+        server.config.sphere_leave_timeout = 0;
         leave(&mut server, bob);
         leave(&mut server, admin);
         assert_eq!(server.spheres.keys().collect::<Vec<_>>(), ["persistent"]);
-    }
-
-    #[test]
-    fn creators_freeze_objects_and_moderators_lock_them() {
-        let (mut server, admin, alice, bob) = server_with_players();
-        let load = client_load(0, "p", [false; 4], 0);
-        server.handle_load_resource(alice, &load).unwrap();
-        drain_outbox(&server);
-        let modify = |is_static, admin| build_modify_static("p", 1, is_static, admin);
-        let mut apply = |from, is_static, admin| {
-            let request = modify(is_static, admin);
-            send(&mut server, from, MODIFY_RESOURCE_CHANNEL, &request);
-            let stored = parse_resource_summary(&server.resources["p"]).unwrap();
-            let told = received(&server, bob, MODIFY_RESOURCE_CHANNEL);
-            (stored.is_static, stored.static_admin, told.len())
-        };
-        assert_eq!(apply(bob, true, false), (false, false, 0));
-        assert_eq!(apply(alice, true, false), (true, false, 1));
-        assert_eq!(apply(alice, true, false), (true, false, 0), "unchanged");
-        assert_eq!(apply(alice, false, true), (true, false, 0));
-        assert_eq!(apply(admin, false, true), (true, true, 1), "implies static");
-        assert_eq!(apply(alice, false, false), (true, true, 0));
-        assert_eq!(apply(admin, false, false), (false, false, 1));
     }
 }

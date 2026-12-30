@@ -1,6 +1,7 @@
 //! Content share messages and the checks C# runs on them before relaying
 //! (`ContentShareMessage.cs`, `ContentShareFolder.cs`, `ContentShareSetting.cs`).
 
+use crate::dotnet::is_format;
 use basis_wire::wire::{Reader, WireResult, Writer};
 use std::net::Ipv6Addr;
 
@@ -91,33 +92,6 @@ pub fn portal_lifetime(value: &str) -> Option<u32> {
     digits.parse().ok().filter(|seconds| *seconds <= 86400)
 }
 
-/// Unicode category Cf: characters that change how text reads without being visible.
-fn is_format(c: char) -> bool {
-    matches!(
-        u32::from(c),
-        0xAD | 0x600..=0x605
-            | 0x61C
-            | 0x6DD
-            | 0x70F
-            | 0x890..=0x891
-            | 0x8E2
-            | 0x180E
-            | 0x200B..=0x200F
-            | 0x202A..=0x202E
-            | 0x2060..=0x2064
-            | 0x2066..=0x206F
-            | 0xFEFF
-            | 0xFFF9..=0xFFFB
-            | 0x110BD
-            | 0x110CD
-            | 0x13430..=0x1343F
-            | 0x1BCA0..=0x1BCA3
-            | 0x1D173..=0x1D17A
-            | 0xE0001
-            | 0xE0020..=0xE007F
-    )
-}
-
 /// Splits an absolute http or https address the way .NET's `Uri` does and returns its host.
 /// `None` if there is none, or if the port is not a number up to 65535.
 fn web_host(value: &str) -> Option<&str> {
@@ -196,12 +170,8 @@ fn ascii_host(host: &str) -> Option<String> {
     }
     // Stricter than .NET only where a label begins or ends with a hyphen.
     idna::domain_to_ascii(host).ok().filter(|ascii| {
-        !ascii
-            .split('.')
-            .any(|label| label.starts_with('-') || label.ends_with('-'))
-            && !host
-                .split('.')
-                .any(|label| label.starts_with('-') || label.ends_with('-'))
+        let odd = |label: &str| label.starts_with(['-', '_']) || label.ends_with('-');
+        !ascii.split('.').any(odd) && !host.split('.').any(odd)
     })
 }
 
@@ -297,10 +267,12 @@ pub fn folder_item_kinds(payload: &str) -> Option<Vec<u8>> {
             return None;
         }
         let fields: Vec<&str> = line.split('\t').collect();
-        if fields.len() < 3 || !fields[0].bytes().all(|b| b.is_ascii_digit()) {
+        // .NET ignores zero characters after a number.
+        let number = fields[0].trim_end_matches('\0');
+        if fields.len() < 3 || !number.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
-        let kind = fields[0].parse().ok().filter(|kind| *kind <= SHARE_WORLD)?;
+        let kind = number.parse().ok().filter(|kind| *kind <= SHARE_WORLD)?;
         if !is_shareable_url(&read_field(fields[1])) || fields[2].is_empty() {
             return None;
         }
@@ -399,6 +371,7 @@ mod tests {
             "http://[fe80::1%25eth0]/",
             "http://-example.com/",
             "http://ä-.com/",
+            "http://_ä.com/",
             &long,
         ] {
             assert!(!is_plain_link(link), "{link}");

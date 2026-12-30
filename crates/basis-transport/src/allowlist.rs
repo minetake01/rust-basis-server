@@ -1,49 +1,64 @@
-//! C#-compatible file-backed allowlist (BasisAllowList.txt).
+//! C#-compatible file-backed allowlist (BasisAllowList.txt), in the order players were added.
 
-use std::collections::HashSet;
 use std::path::Path;
 
 #[derive(Debug, Clone, Default)]
 pub struct AllowList {
-    entries: HashSet<String>,
+    entries: Vec<String>,
 }
 
 impl AllowList {
+    pub const MAX_ID_LENGTH: usize = 256;
+
+    /// `None` if nothing usable is left or it is too long.
+    pub fn sanitize(id: &str) -> Option<String> {
+        let id = id.replace(['\r', '\n'], "").trim().to_string();
+        let length = id.encode_utf16().count();
+        (1..=Self::MAX_ID_LENGTH).contains(&length).then_some(id)
+    }
+
     pub fn load(path: &Path) -> Self {
-        let Ok(text) = std::fs::read_to_string(path) else {
-            return Self::default();
+        let mut list = Self::default();
+        for line in std::fs::read_to_string(path).unwrap_or_default().lines() {
+            list.add(line);
+        }
+        list
+    }
+
+    pub fn is_allowed(&self, id: &str) -> bool {
+        self.entries.iter().any(|entry| entry == id)
+    }
+
+    pub fn entries(&self) -> &[String] {
+        &self.entries
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// False if it cannot be added or is there already.
+    pub fn add(&mut self, id: &str) -> bool {
+        let Some(id) = Self::sanitize(id).filter(|id| !self.is_allowed(id)) else {
+            return false;
         };
-        let entries = text
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty() && !line.starts_with('#'))
-            .map(str::to_string)
-            .collect();
-        Self { entries }
+        self.entries.push(id);
+        true
     }
 
-    pub fn is_allowed(&self, uuid: &str) -> bool {
-        self.entries.contains(uuid)
-    }
-
-    pub fn add(&mut self, uuid: &str) -> bool {
-        self.entries.insert(uuid.to_string())
-    }
-
-    pub fn remove(&mut self, uuid: &str) -> bool {
-        self.entries.remove(uuid)
+    pub fn remove(&mut self, id: &str) -> bool {
+        let before = self.entries.len();
+        self.entries.retain(|entry| entry != id);
+        self.entries.len() != before
     }
 
     pub fn save(&self, path: &Path) {
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let mut text = String::new();
-        for entry in &self.entries {
-            text.push_str(entry);
-            text.push('\n');
-        }
-        let _ = std::fs::write(path, text);
+        let lines: String = self.entries.iter().map(|id| format!("{id}\n")).collect();
+        crate::xml::write(path, &lines);
     }
 }
 
@@ -52,19 +67,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn allowlist_adds_removes_and_persists() {
-        let path = std::env::current_dir()
-            .unwrap()
-            .join(format!("basis-allowlist-test-{}.txt", std::process::id()));
+    fn allowlist_keeps_its_order_and_persists() {
+        let path = std::env::temp_dir().join(format!("basis-allowlist-{}.txt", std::process::id()));
         let mut list = AllowList::default();
-        assert!(list.add("did:key:a"));
-        assert!(!list.add("did:key:a"));
-        assert!(list.is_allowed("did:key:a"));
+        assert!(list.add(" did:key:b\r\n") && list.add("did:key:a"));
+        assert!(!list.add("did:key:b") && !list.add(" ") && !list.add(&"x".repeat(257)));
         list.save(&path);
         let mut loaded = AllowList::load(&path);
-        assert!(loaded.is_allowed("did:key:a"));
-        assert!(loaded.remove("did:key:a"));
-        assert!(!loaded.is_allowed("did:key:a"));
+        assert_eq!(loaded.entries(), ["did:key:b", "did:key:a"]);
+        assert!(loaded.remove("did:key:b") && !loaded.remove("did:key:b"));
+        assert!(!loaded.is_allowed("did:key:b"));
         let _ = std::fs::remove_file(path);
     }
 }

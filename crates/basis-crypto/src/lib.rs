@@ -18,8 +18,8 @@ pub const NONCE_SIZE: usize = 12;
 pub const TAG_SIZE: usize = 16;
 pub const COUNTER_SIZE: usize = 8;
 pub const PACKET_OVERHEAD: usize = TAG_SIZE + COUNTER_SIZE;
-pub const MIN_NONCE_SIZE: usize = 32;
-pub const LEGACY_NONCE_SIZE: usize = 256;
+/// Size of a login challenge (C# `DidAuthentication.NONCE_LEN`).
+pub const CHALLENGE_SIZE: usize = 256;
 
 const INFO_CLIENT_TO_SERVER: &[u8] = b"basis-server-link-v1-c2s";
 const LOGIN_TAG: &[u8] = b"basis-did-login-v2";
@@ -48,20 +48,43 @@ pub fn agree(private_key: &[u8; 32], peer_public: &[u8; 32]) -> Option<[u8; 32]>
     }
 }
 
-fn derive_client_to_server(
+/// The key two parties share for one purpose. The salt names both, so neither can be swapped.
+pub fn derive_key(
     my_private: &[u8; 32],
     peer_public: &[u8; 32],
-    client_public: &[u8; 32],
-    server_public: &[u8; 32],
+    first_public: &[u8; 32],
+    second_public: &[u8; 32],
+    info: &[u8],
 ) -> Option<[u8; 32]> {
     let shared = agree(my_private, peer_public)?;
     let mut salt = [0u8; 64];
-    salt[..32].copy_from_slice(client_public);
-    salt[32..].copy_from_slice(server_public);
+    salt[..32].copy_from_slice(first_public);
+    salt[32..].copy_from_slice(second_public);
     let hkdf = Hkdf::<Sha256>::new(Some(&salt), &shared);
     let mut key = [0u8; 32];
-    hkdf.expand(INFO_CLIENT_TO_SERVER, &mut key).ok()?;
+    hkdf.expand(info, &mut key).ok()?;
     Some(key)
+}
+
+/// Encrypts one message; the tag follows the ciphertext.
+pub fn seal(key: &[u8; 32], nonce: &[u8; 12], bound: &[u8], data: &[u8]) -> Vec<u8> {
+    let cipher = ChaCha20Poly1305::new(Key::from_slice(key));
+    let mut sealed = data.to_vec();
+    match cipher.encrypt_in_place_detached(Nonce::from_slice(nonce), bound, &mut sealed) {
+        Ok(tag) => sealed.extend_from_slice(&tag),
+        Err(_) => unreachable!("messages are far below the size limit of the cipher"),
+    }
+    sealed
+}
+
+/// `None` if the message was not sealed with this key and for this purpose.
+pub fn open(key: &[u8; 32], nonce: &[u8; 12], bound: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
+    let (data, tag) = sealed.split_at_checked(sealed.len().checked_sub(TAG_SIZE)?)?;
+    let cipher = ChaCha20Poly1305::new(Key::from_slice(key));
+    let mut data = data.to_vec();
+    let nonce = Nonce::from_slice(nonce);
+    let opened = cipher.decrypt_in_place_detached(nonce, bound, &mut data, Tag::from_slice(tag));
+    opened.ok().map(|()| data)
 }
 
 pub fn derive_client_key(
@@ -69,7 +92,13 @@ pub fn derive_client_key(
     client_public: &[u8; 32],
     server_public: &[u8; 32],
 ) -> Option<[u8; 32]> {
-    derive_client_to_server(client_private, server_public, client_public, server_public)
+    derive_key(
+        client_private,
+        server_public,
+        client_public,
+        server_public,
+        INFO_CLIENT_TO_SERVER,
+    )
 }
 
 pub fn derive_server_key(
@@ -77,16 +106,22 @@ pub fn derive_server_key(
     client_public: &[u8; 32],
     server_public: &[u8; 32],
 ) -> Option<[u8; 32]> {
-    derive_client_to_server(server_private, client_public, client_public, server_public)
+    derive_key(
+        server_private,
+        client_public,
+        client_public,
+        server_public,
+        INFO_CLIENT_TO_SERVER,
+    )
 }
 
 pub fn hash_connection_payload(payload: &[u8]) -> [u8; 32] {
     Sha256::digest(payload).into()
 }
 
-pub fn random_nonce() -> [u8; MIN_NONCE_SIZE] {
+pub fn random_challenge() -> [u8; CHALLENGE_SIZE] {
     use rand::RngCore;
-    let mut nonce = [0u8; MIN_NONCE_SIZE];
+    let mut nonce = [0u8; CHALLENGE_SIZE];
     OsRng.fill_bytes(&mut nonce);
     nonce
 }

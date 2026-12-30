@@ -5,9 +5,10 @@
 //! into Medium/Low/VeryLow, matching the C# `AvatarQualityRepacker`. The high-only end-effector
 //! block is intentionally dropped for lower tiers, exactly as the C# repacker does.
 
+use crate::delta::{channels, Channel};
 use basis_protocol::AvatarQuality;
 
-const POSITION_BYTES: usize = 9;
+pub(crate) const POSITION_BYTES: usize = 9;
 const ROTATION_BYTES_HIGH: usize = 94;
 const TAIL_BYTES: usize = 21;
 const HIGH_PAYLOAD_BYTES: usize = 159;
@@ -69,6 +70,30 @@ fn field_offsets(q: AvatarQuality) -> ([usize; FIELD_COUNT], usize) {
         pos += finger_width;
     }
     (offsets, pos)
+}
+
+/// The channels of each rotation field; the padding belongs to the last field.
+pub(crate) fn rotation_channels(q: AvatarQuality) -> Vec<Vec<Channel>> {
+    let qi = q_index(q);
+    let (offsets, used) = field_offsets(q);
+    let base = POSITION_BYTES * 8;
+    let widths = |field: usize| match BONE_DOF.get(field) {
+        Some(3) => {
+            let width = usize::from(BPC[qi][field]);
+            vec![(2, true), (width, false), (width, false), (width, false)]
+        }
+        Some(2) => vec![(HINGE_BITS[qi], false), (TWIST_BITS[qi], false)],
+        Some(_) => vec![(SINGLE_BITS[qi], false)],
+        None => vec![(CURL_BITS[qi], false), (SPLAY_BITS[qi], false)],
+    };
+    let mut fields: Vec<_> = (0..FIELD_COUNT)
+        .map(|field| channels(base + offsets[field], &widths(field)))
+        .collect();
+    let padding = rotation_bytes(q) * 8 - used;
+    if padding > 0 {
+        fields[FIELD_COUNT - 1].extend(channels(base + used, &[(padding, true)]));
+    }
+    fields
 }
 
 pub fn rotation_bits(q: AvatarQuality) -> usize {

@@ -85,6 +85,17 @@ pub fn decode_block(block: &[u8], max_output: usize) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
 
+    /// All 16 million of them. `verification/lz4.dfy` covers blocks of any length.
+    #[test]
+    fn no_short_block_panics_or_grows_past_the_limit() {
+        for length in 0..=3 {
+            for block in 0..1u32 << (8 * length) {
+                let decoded = decode_block(&block.to_le_bytes()[..length], 4);
+                assert!(decoded.is_none_or(|data| data.len() <= 4));
+            }
+        }
+    }
+
     #[test]
     fn literal_blocks_round_trip() {
         for input in [

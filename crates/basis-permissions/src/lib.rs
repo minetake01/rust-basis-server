@@ -3,7 +3,7 @@
 pub mod store;
 
 pub use store::{
-    EffectivePermissions, PermissionGroup, PermissionStore, PermissionUser, NODE_ALL,
+    EffectivePermissions, Names, PermissionGroup, PermissionStore, PermissionUser, NODE_ALL,
     NODE_CHAT_LOCK_BYPASS, NODE_HELP, NODE_RESOURCE_LOCK_BYPASS_AVATAR,
     NODE_RESOURCE_LOCK_BYPASS_PROP, NODE_RESOURCE_LOCK_BYPASS_SERVER,
     NODE_RESOURCE_LOCK_BYPASS_WORLD, NODE_VOICE_LOCK_BYPASS,
@@ -32,7 +32,7 @@ pub fn seed_first_admins(path: &Path, raw: &str) -> std::io::Result<usize> {
     }
     let mut store = PermissionStore::with_defaults();
     for uuid in &uuids {
-        store.add_user_to_group(uuid, "admin");
+        store.set_user_group(uuid, "admin", true);
     }
     store.save(path)?;
     Ok(uuids.len())

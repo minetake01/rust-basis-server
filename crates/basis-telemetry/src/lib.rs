@@ -19,8 +19,6 @@ pub struct Counters {
     pub peer_limit: usize,
     pub pending_auth: usize,
     pub reliable_queue: usize,
-    pub bundle_messages: usize,
-    pub bundle_bytes: usize,
     pub rx_packets: u64,
     pub tx_packets: u64,
     pub rx_bytes: u64,
@@ -126,9 +124,9 @@ impl Telemetry {
             config.high_quality_distance,
             config.medium_quality_distance,
             config.low_quality_distance,
-            on_off(config.enable_avatar_bundle_compression),
-            config.avatar_bundle_min_messages,
-            config.avatar_bundle_min_bytes,
+            on_off(config.bundle_compression),
+            config.bundle_min_messages,
+            config.bundle_min_bytes,
         );
     }
 
@@ -163,8 +161,8 @@ impl Telemetry {
         self.direct_fallbacks = self.direct_fallbacks.saturating_add(direct_fallbacks);
     }
 
-    pub fn record_send_failure(&mut self) {
-        self.send_failures = self.send_failures.saturating_add(1);
+    pub fn record_send_failures(&mut self, count: u64) {
+        self.send_failures = self.send_failures.saturating_add(count);
     }
 
     pub fn due(&self) -> bool {
@@ -216,13 +214,11 @@ impl Telemetry {
             format_uptime(self.started.elapsed()),
         );
         info!(
-            "[NET] {:.0} pkt/s in, {:.0} pkt/s out | {} in, {} out | bundle q {} msg / {} | reliable q {} | auth q {} | reliable resend {}, drop {}",
+            "[NET] {:.0} pkt/s in, {:.0} pkt/s out | {} in, {} out | reliable q {} | auth q {} | reliable resend {}, drop {}",
             rx_packets,
             tx_packets,
             human_rate(rx_bytes),
             human_rate(tx_bytes),
-            counters.bundle_messages,
-            human_bytes(counters.bundle_bytes as f64),
             counters.reliable_queue,
             counters.pending_auth,
             self.resends,

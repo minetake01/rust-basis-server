@@ -1,0 +1,35 @@
+<BasisLoadableConfiguration>
+    <!-- Mode: 0 = Prop (spawned at the transform below), 1 = Scene (transform ignored), 2 = Avatar (transform ignored) -->
+    <Mode>0</Mode>
+    <!-- Network ID -->
+    <LoadedNetID></LoadedNetID>
+    <!-- Unlock password -->
+    <UnlockPassword></UnlockPassword>
+    <!-- Combined URl -->
+    <CombinedURL></CombinedURL>
+    <!-- Local load flag -->
+    <IsLocalLoad>false</IsLocalLoad>
+
+    <!-- Position values -->
+    <PositionX>0</PositionX>
+    <PositionY>0</PositionY>
+    <PositionZ>0</PositionZ>
+
+    <!-- Quaternion values -->
+    <QuaternionX>0</QuaternionX>
+    <QuaternionY>0</QuaternionY>
+    <QuaternionZ>0</QuaternionZ>
+    <QuaternionW>1</QuaternionW>
+
+    <!-- Scale values -->
+    <ScaleX>1</ScaleX>
+    <ScaleY>1</ScaleY>
+    <ScaleZ>1</ScaleZ>
+
+    <!-- Persist flag -->
+    <Persist>false</Persist>
+
+    <!-- Frozen in place for everyone, and whether only a moderator may change that -->
+    <Static>false</Static>
+    <StaticAdminLocked>false</StaticAdminLocked>
+</BasisLoadableConfiguration>

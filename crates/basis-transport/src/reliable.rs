@@ -19,7 +19,6 @@ const SEQUENCED: u8 = 1;
 const ORDERED: u8 = 2;
 
 const MAX_FRAGMENT_SETS: usize = 64 * 64 * 2;
-const MAX_HELD_FRAGMENT_BYTES: usize = 32 * 1024 * 1024;
 const FRAGMENT_STALE: Duration = Duration::from_secs(30);
 
 /// Signed distance from `expected` to `number` on the sequence ring.
@@ -164,6 +163,11 @@ impl Sender {
         self.in_flight.iter().flatten().count() + self.queue.len()
     }
 
+    /// Packets that have not been sent even once (LiteNetLib's `PacketsInQueue`).
+    pub fn waiting(&self) -> usize {
+        self.queue.len()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -269,11 +273,23 @@ struct FragmentSet {
 }
 
 /// Reassembles messages split over several packets.
-#[derive(Default)]
 pub struct Fragments {
     sets: HashMap<u16, FragmentSet>,
     bytes: usize,
+    /// Most bytes to hold at once.
+    pub limit: usize,
     exceeded: bool,
+}
+
+impl Default for Fragments {
+    fn default() -> Self {
+        Self {
+            sets: HashMap::new(),
+            bytes: 0,
+            limit: 32 * 1024 * 1024,
+            exceeded: false,
+        }
+    }
 }
 
 impl Fragments {
@@ -309,7 +325,7 @@ impl Fragments {
         if set.total != total || set.channel_id != packet[3] || set.parts.contains_key(&part) {
             return None;
         }
-        if self.bytes + packet.len() > MAX_HELD_FRAGMENT_BYTES {
+        if self.bytes + packet.len() > self.limit {
             self.sets.clear();
             self.bytes = 0;
             self.exceeded = true;
@@ -358,8 +374,6 @@ pub struct RoundTrip {
 }
 
 impl RoundTrip {
-    pub const PING_INTERVAL: Duration = Duration::from_millis(1500);
-
     pub fn new(now: Instant) -> Self {
         Self {
             sum: 0,
@@ -385,13 +399,13 @@ impl RoundTrip {
     }
 
     /// Returns the sequence of the ping to send, once per interval.
-    pub fn tick(&mut self, now: Instant) -> Option<u16> {
-        if now.duration_since(self.last_reset) >= Self::PING_INTERVAL * 3 {
+    pub fn tick(&mut self, now: Instant, interval: Duration) -> Option<u16> {
+        if now.duration_since(self.last_reset) >= interval * 3 {
             self.last_reset = now;
             self.sum = self.average;
             self.count = 1;
         }
-        if now.duration_since(self.last_ping) < Self::PING_INTERVAL {
+        if now.duration_since(self.last_ping) < interval {
             return None;
         }
         self.last_ping = now;
@@ -603,21 +617,63 @@ mod tests {
             fragments.accept(&fragment(2, part, u16::MAX, &body), now);
             part += 1;
         }
-        assert!(usize::from(part) * body.len() > MAX_HELD_FRAGMENT_BYTES);
+        assert!(usize::from(part) * body.len() > fragments.limit);
         assert_eq!((fragments.sets.len(), fragments.bytes), (0, 0));
     }
 
     #[test]
     fn the_resend_delay_follows_the_round_trip_time() {
+        const INTERVAL: Duration = Duration::from_millis(1500);
         let start = Instant::now();
         let mut trip = RoundTrip::new(start);
         assert_eq!(trip.resend_delay(), DELAY);
-        assert_eq!(trip.tick(start), None);
-        let sent = start + RoundTrip::PING_INTERVAL;
-        assert_eq!(trip.tick(sent), Some(2));
+        assert_eq!(trip.tick(start, INTERVAL), None);
+        let sent = start + INTERVAL;
+        assert_eq!(trip.tick(sent, INTERVAL), Some(2));
         trip.pong(1, sent + Duration::from_millis(5));
         assert_eq!(trip.resend_delay(), DELAY);
         trip.pong(2, sent + Duration::from_millis(100));
         assert_eq!(trip.resend_delay(), Duration::from_millis(235));
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// `NetUtils.RelativeSequenceNumber`, written down from the C# source.
+    fn official_relative(number: i32, expected: i32) -> i32 {
+        (number - expected + 32768 + 16384) % 32768 - 16384
+    }
+
+    #[kani::proof]
+    fn the_sequence_ring_is_that_of_the_official_transport() {
+        let (a, b): (u16, u16) = (kani::any(), kani::any());
+        kani::assume(a < MAX_SEQUENCE && b < MAX_SEQUENCE);
+        let distance = relative(a, b);
+        assert_eq!(distance, official_relative(i32::from(a), i32::from(b)));
+        assert!((-16384..16384).contains(&distance));
+        if distance >= 0 {
+            assert_eq!(advance(b, distance as usize), a);
+        }
+    }
+
+    #[kani::proof]
+    fn every_packet_in_a_window_has_its_own_bit() {
+        let (start, i, j): (u16, usize, usize) = (kani::any(), kani::any(), kani::any());
+        kani::assume(start < MAX_SEQUENCE && i < j && j < WINDOW);
+        let (a, b) = (bit(advance(start, i)), bit(advance(start, j)));
+        assert!(a.0 < ACK_BYTES && b.0 < ACK_BYTES);
+        assert!(a != b);
+    }
+
+    /// The official receiver takes one packet more than this one at the far end of the window. No
+    /// sender that keeps to the window sends it.
+    #[kani::proof]
+    fn the_one_packet_only_the_official_receiver_takes_is_never_sent() {
+        let (first, received, ahead): (u16, usize, usize) = (kani::any(), kani::any(), kani::any());
+        kani::assume(first < MAX_SEQUENCE && received <= WINDOW && ahead < WINDOW);
+        let next = advance(first, received);
+        assert!(relative(advance(first, ahead), next) < WINDOW as i32);
     }
 }

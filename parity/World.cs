@@ -1,0 +1,327 @@
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace Parity;
+
+public enum Kind { CSharp, Rust }
+
+/// A running server and the clients of one scenario. Each step's effects, as every client sees
+/// them, become the transcript that is compared between the two servers.
+public sealed partial class World : IDisposable
+{
+    public const string Password = "parity-password", ApiKey = "parity-key", ServerId = "0123456789abcdef0123456789abcdef";
+    public static readonly Identity Admin = new(1), Alice = new(2), Bob = new(3), Carol = new(4);
+
+    public readonly Kind Kind;
+    public readonly int Port = FreePort(), ApiPort = FreePort(), HealthPort = FreePort();
+    public readonly string Directory;
+    public readonly List<(string Step, List<string> Seen)> Transcript = new();
+    public readonly HashSet<string> Coverage;
+    private readonly List<Client> _clients = new();
+    private readonly Servers _servers;
+    private readonly Dictionary<string, string> _settings;
+    private Process _process;
+    private readonly StringBuilder _log = new();
+    private readonly int _quiet;
+
+    public World(Kind kind, Servers servers, string directory, HashSet<string> coverage, int quiet, Dictionary<string, string> settings)
+    {
+        Kind = kind;
+        Directory = directory;
+        Coverage = coverage;
+        _quiet = quiet;
+        _servers = servers;
+        _settings = settings;
+        _process = Start(kind);
+    }
+
+    /// Stops the server and lets another one, of either kind, go on with its files.
+    public void Restart(Kind? kind = null)
+    {
+        Stop();
+        _clients.Clear();
+        _process = Start(kind ?? Kind);
+    }
+
+    /// Like <see cref="Restart"/>, but the players do not know that the server was gone.
+    public void Replace()
+    {
+        _process.Kill(true);
+        _process.WaitForExit();
+        _process = Start(Kind);
+    }
+
+    /// Changes a setting of the transport. Takes effect on restart.
+    public void SetTransport(string name, string value)
+    {
+        var path = Path.Combine(Directory, "config", "transports", "litenetlib.xml");
+        var document = System.Xml.Linq.XDocument.Load(path);
+        document.Root!.Element(name)!.Value = value;
+        document.Save(path);
+    }
+
+    private Process Start(Kind kind)
+    {
+        lock (_log) _log.AppendLine($"---- {kind}");
+        int before = ServerLog.Length;
+        var start = new ProcessStartInfo { RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true, UseShellExecute = false, WorkingDirectory = Directory };
+        if (kind == Kind.CSharp)
+        {
+            start.FileName = "dotnet";
+            start.ArgumentList.Add(Path.Combine(Directory, "BasisNetworkConsole.dll"));
+            if (!System.IO.File.Exists(start.ArgumentList[0])) Servers.Copy(_servers.CSharp, Directory);
+        }
+        else
+        {
+            start.FileName = Path.Combine(Directory, Path.GetFileName(_servers.Rust));
+            if (!System.IO.File.Exists(start.FileName)) System.IO.File.Copy(_servers.Rust, start.FileName);
+            start.ArgumentList.Add("--no-control");
+        }
+        var environment = new Dictionary<string, string>
+        {
+            ["SetPort"] = $"{Port}", ["Password"] = Password, ["ServerUUID"] = ServerId, ["BasisFirstAdmin"] = Admin.Did,
+            ["HealthCheckHost"] = "127.0.0.1", ["HealthCheckPort"] = $"{HealthPort}", ["PortMapping"] = "false", ["EnableConsole"] = "false",
+            ["ApiEnabled"] = "true", ["ApiHost"] = "127.0.0.1", ["ApiPort"] = $"{ApiPort}", ["ApiKey"] = ApiKey, ["BASIS_CONTROL_SOCKET"] = "off",
+            ["VideoClipCacheDirectory"] = Path.Combine(Directory, "clips"),
+        };
+        foreach (var (name, value) in environment.Concat(_settings)) start.Environment[name] = value;
+        var process = Process.Start(start)!;
+        process.OutputDataReceived += (_, e) => Log(e.Data);
+        process.ErrorDataReceived += (_, e) => Log(e.Data);
+        process.BeginOutputReadLine();
+        process.BeginErrorReadLine();
+        var clock = Stopwatch.StartNew();
+        while (ServerLog.IndexOf("Server Worker Threads Booted", before, StringComparison.Ordinal) < 0)
+        {
+            if (!process.HasExited && clock.Elapsed < TimeSpan.FromSeconds(60))
+            {
+                Thread.Sleep(20);
+                continue;
+            }
+            if (!process.HasExited) process.Kill(true);
+            throw new InvalidOperationException($"{kind} server did not start:\n{ServerLog}");
+        }
+        Thread.Sleep(300);
+        return process;
+    }
+
+    public string ServerLog { get { lock (_log) return _log.ToString(); } }
+
+    private void Log(string? line)
+    {
+        lock (_log) _log.AppendLine(line);
+    }
+
+    /// Connects and, unless told otherwise, waits for the login. Ids are handed out in order.
+    public Client Join(string name, Identity identity, bool wait = true, string password = Password, string platform = "WindowsPlayer", string host = "127.0.0.1", int? port = null)
+    {
+        var client = new Client(name, identity, port ?? Port, password, Coverage, platform, host);
+        _clients.Add(client);
+        if (wait && !PumpUntil(() => client.LoggedIn || client.Unanswered, 15_000) || wait && client.Unanswered && !MayRetry(client)) throw new InvalidOperationException($"{name} could not log in to the {Kind} server:\n{ServerLog}");
+        return wait && client.Unanswered ? Join(name, identity, wait, password, platform, host, port) : client;
+    }
+
+    /// On Linux the official server now and then never reacts to a new client, which then has to try
+    /// again. This server has no such excuse.
+    public bool MayRetry(Client client)
+    {
+        bool may = client.Unanswered && Kind == Kind.CSharp;
+        if (may) _clients.Remove(client);
+        return may;
+    }
+
+    /// Somebody who may or may not be let in, given the time to find out.
+    public void Arrive(string name, Identity identity)
+    {
+        var client = Join(name, identity, wait: false);
+        PumpUntil(() => client.LoggedIn || client.Disconnected, 5000);
+    }
+
+    /// Admin (id 0), Alice (1) and Bob (2), with everything from their arrival out of the way.
+    public (Client Admin, Client Alice, Client Bob) Crowd()
+    {
+        var crowd = (Join("admin", Admin), Join("alice", Alice), Join("bob", Bob));
+        Settle();
+        foreach (var client in _clients) client.Take();
+        return crowd;
+    }
+
+    /// Runs `act` and records what everybody sees until nothing has arrived for a while.
+    public void Step(string name, Action act)
+    {
+        act();
+        Settle();
+        Record(name, _clients.SelectMany(c => c.Take()));
+    }
+
+    /// Records the settings in a file the server keeps, comments included, however it is laid out
+    /// and whichever way round its lists are.
+    public void File(string name)
+    {
+        var lines = new List<string>();
+        void Read(System.Xml.Linq.XContainer parent, string path)
+        {
+            foreach (var node in parent.Nodes())
+            {
+                if (node is System.Xml.Linq.XComment comment) lines.Add($"{path} <!--{comment.Value.Trim()}-->");
+                if (node is not System.Xml.Linq.XElement element) continue;
+                if (!element.HasElements) lines.Add($"{path}/{element.Name}{string.Concat(element.Attributes().Where(a => !a.IsNamespaceDeclaration).Select(a => $"[{a.Name}={a.Value}]"))} = {element.Value.Trim()}");
+                else Read(element, $"{path}/{element.Name}{string.Concat(element.Attributes().Where(a => !a.IsNamespaceDeclaration).Select(a => $"[{a.Name}={a.Value}]"))}");
+            }
+        }
+        Read(System.Xml.Linq.XDocument.Load(Path.Combine(Directory, name)), "");
+        Record(name, lines.Select(Mask).Order(StringComparer.Ordinal));
+    }
+
+    public void Record(string name, IEnumerable<string> seen) => Transcript.Add((name, seen.ToList()));
+
+    /// Like <see cref="Step"/>, for movement: records the pose each client ends up with. The official
+    /// server measures distances every 125 ticks, 1.5 seconds if it keeps up, so moving takes longer.
+    public void Move(string name, Action act)
+    {
+        for (int i = 0; i < _quiet / 5; i++)
+        {
+            act();
+            PumpFor(60);
+        }
+        Settle();
+        Record(name, _clients.Where(c => !c.Disconnected).SelectMany(c => c.Poses.Select(p => $"{c.Name} sees player {p.Key}: {p.Value}")));
+    }
+
+    public HttpResult Http(int port, string method, string path, string? body = null, string? authorization = $"Bearer {ApiKey}")
+    {
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+        using var request = new HttpRequestMessage(new HttpMethod(method), $"http://127.0.0.1:{port}{path}");
+        if (authorization != null) request.Headers.TryAddWithoutValidation("Authorization", authorization);
+        if (body != null) request.Content = new StringContent(body, Encoding.UTF8, "application/json");
+        using var response = http.Send(request);
+        using var reader = new StreamReader(response.Content.ReadAsStream());
+        string text = reader.ReadToEnd();
+        string allow = string.Join(", ", response.Content.Headers.Allow);
+        return new HttpResult((int)response.StatusCode, allow, text);
+    }
+
+    /// Ids the server draws at random and file names with the time in them may differ.
+    public static string Mask(string text) => FileName().Replace(RandomId().Replace(text, m => m.Value == ServerId ? m.Value : "<id>"), "$1_<time>.xml");
+
+    [GeneratedRegex("[0-9a-f]{32}")]
+    private static partial Regex RandomId();
+
+    [GeneratedRegex("(avatar|world|prop)_[0-9]{17}(_[0-9]+)?\\.xml")]
+    private static partial Regex FileName();
+
+    public bool PumpUntil(Func<bool> done, int milliseconds)
+    {
+        var clock = Stopwatch.StartNew();
+        while (!done())
+        {
+            if (clock.ElapsedMilliseconds > milliseconds) return false;
+            Pump();
+        }
+        return true;
+    }
+
+    /// Also turns a few times on a machine too busy to do so in time: what is sent before must have
+    /// left before anything else is.
+    public void PumpFor(int milliseconds)
+    {
+        int turns = 0;
+        var clock = Stopwatch.StartNew();
+        while (turns++ < 8 || clock.ElapsedMilliseconds < milliseconds) Pump();
+    }
+
+    private void Settle()
+    {
+        var quiet = Stopwatch.StartNew();
+        var total = Stopwatch.StartNew();
+        int seen = -1;
+        while (quiet.ElapsedMilliseconds < _quiet && total.ElapsedMilliseconds < 20 * _quiet)
+        {
+            Pump();
+            int now = _clients.Sum(c => c.Pending);
+            if (now != seen) quiet.Restart();
+            seen = now;
+        }
+    }
+
+    private void Pump()
+    {
+        foreach (var client in _clients) if (!client.Disconnected) client.Pump();
+        Thread.Sleep(2);
+    }
+
+    /// A port free for both UDP and TCP that no other world of this process was given. Below those
+    /// the system hands out by itself, so that nobody takes it before the server does.
+    private static int FreePort()
+    {
+        while (true)
+        {
+            int port = Interlocked.Increment(ref _lastPort);
+            try
+            {
+                using var udp = new UdpClient(new IPEndPoint(IPAddress.Any, port));
+                using var tcp = new TcpListener(IPAddress.Any, port);
+                tcp.Start();
+                return port;
+            }
+            catch (SocketException) when (port < 32_000)
+            {
+            }
+        }
+    }
+
+    private static int _lastPort = 20_000;
+
+    private void Stop()
+    {
+        if (!_process.HasExited) _process.Kill(true);
+        _process.WaitForExit();
+        foreach (var client in _clients) if (!client.Disconnected) client.Leave();
+    }
+
+    public void Dispose() => Stop();
+}
+
+public sealed record HttpResult(int Status, string Allow, string Body)
+{
+    // Ids are masked first: lists are sorted by what remains.
+    public override string ToString() => $"{Status} allow=[{Allow}] {Normal(World.Mask(Body))}";
+
+    /// JSON may escape characters and write numbers differently, and lists have no fixed order.
+    private static string Normal(string body)
+    {
+        try
+        {
+            using var json = System.Text.Json.JsonDocument.Parse(body);
+            return Normal(json.RootElement);
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return body;
+        }
+    }
+
+    private static string Normal(System.Text.Json.JsonElement value) => value.ValueKind switch
+    {
+        System.Text.Json.JsonValueKind.Object => $"{{{string.Join(",", value.EnumerateObject().Select(p => $"\"{p.Name}\":{Normal(p.Value)}"))}}}",
+        System.Text.Json.JsonValueKind.Array => $"[{string.Join(",", value.EnumerateArray().Select(Normal).Order(StringComparer.Ordinal))}]",
+        System.Text.Json.JsonValueKind.String => $"\"{value.GetString()}\"",
+        System.Text.Json.JsonValueKind.Number => value.GetDouble().ToString(System.Globalization.CultureInfo.InvariantCulture),
+        _ => value.GetRawText(),
+    };
+}
+
+/// The two builds under comparison.
+public sealed record Servers(string CSharp, string Rust)
+{
+    public static void Copy(string from, string to)
+    {
+        System.IO.Directory.CreateDirectory(to);
+        foreach (var file in System.IO.Directory.GetFiles(from)) System.IO.File.Copy(file, Path.Combine(to, Path.GetFileName(file)));
+        foreach (var folder in System.IO.Directory.GetDirectories(from))
+            if (Path.GetFileName(folder) is "runtimes") Copy(folder, Path.Combine(to, Path.GetFileName(folder)));
+    }
+}
