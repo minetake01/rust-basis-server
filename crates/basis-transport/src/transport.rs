@@ -5665,7 +5665,7 @@ mod tests {
         let (mut server, _) = server_with_admin_peer();
         server.config.max_pending_logins_per_address = 2;
         server.config.max_pending_logins = 3;
-        let mut pend = |server: &mut Server, id: u16, endpoint: &str| {
+        let pend = |server: &mut Server, id: u16, endpoint: &str| {
             let addr: SocketAddr = endpoint.parse().unwrap();
             server.peers.insert(addr, Peer::new(addr, id, 0, 0, -1));
         };
