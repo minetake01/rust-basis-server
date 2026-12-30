@@ -306,6 +306,47 @@ const TRANSPORT: &[&str] = &[
     "ConnectCookieMode",
     "ConnectCookieAutoRequestsPerSecond",
 ];
+/// Settings of the official server this one does not act on, and why. Together with [`SETTINGS`]
+/// they are all there are, which a test checks.
+const NOT_USED: &[(&str, &str)] = &[
+    ("ConfigVersion", "the version of the file itself"),
+    (
+        "PortMapping",
+        "opening the port on a router (UPnP) is not implemented",
+    ),
+    ("IPv6Address", "this server listens on IPv4 only"),
+    ("NetworkStackId", "LiteNetLib is the only transport"),
+    ("EnableConsole", "there is no console; use basisctl"),
+    ("StorageConnectionString", "there is no database storage"),
+    ("StorageSqlTable", "there is no database storage"),
+    ("HealthIncludeBSRProfiling", "tuning of the C# scheduler"),
+    (
+        "IdleMemoryReclaimEnabled",
+        "tuning of the .NET garbage collector",
+    ),
+    (
+        "IdleMemoryReclaimSettleSeconds",
+        "tuning of the .NET garbage collector",
+    ),
+    (
+        "IdleMemoryReclaimMinimumPeak",
+        "tuning of the .NET garbage collector",
+    ),
+    ("DistanceUpdateIntervalTicks", "tuning of the C# scheduler"),
+    (
+        "EnableComputeOffload",
+        "distances are not computed on a GPU",
+    ),
+    ("ComputeDevice", "distances are not computed on a GPU"),
+    (
+        "ComputeDistanceUpdateIntervalTicks",
+        "distances are not computed on a GPU",
+    ),
+    ("BSRMaxDegreeOfParallelism", "tuning of the C# scheduler"),
+    ("BSRSendPhaseBudgetPercent", "tuning of the C# scheduler"),
+    ("BSRMaxSliceCount", "tuning of the C# scheduler"),
+];
+
 const TEMPLATE_UUID: &str = "f12d7031c1a34d129273472645ad3c55";
 
 fn new_server_uuid() -> String {
@@ -360,6 +401,7 @@ pub fn apply_file(config: &mut ServerConfig, path: &Path) -> anyhow::Result<()> 
     }
     let xml = std::fs::read_to_string(path)?;
     let document = roxmltree::Document::parse(&xml)?;
+    let template = roxmltree::Document::parse(TEMPLATE)?;
     for node in document
         .root_element()
         .children()
@@ -367,6 +409,13 @@ pub fn apply_file(config: &mut ServerConfig, path: &Path) -> anyhow::Result<()> 
     {
         let name = node.tag_name().name();
         let text = node.text().unwrap_or("").trim();
+        if let Some((_, reason)) = NOT_USED.iter().skip(1).find(|(other, _)| *other == name) {
+            let mut settings = template.root_element().children();
+            let default = settings.find(|other| other.has_tag_name(name));
+            if default.is_some_and(|default| default.text().unwrap_or("") != text) {
+                println!("<{name}> in config.xml has no effect: {reason}.");
+            }
+        }
         if config.set(name, text) == Some(false) {
             anyhow::bail!("invalid <{name}> value: {text:?}");
         }
@@ -739,6 +788,19 @@ mod tests {
                 .unwrap_or_else(|| panic!("{name} is not a C# setting"));
             let written = node.text().unwrap_or("");
             assert_eq!(defaults.text(name).as_deref(), Some(written), "{name}");
+        }
+    }
+
+    #[test]
+    fn every_csharp_setting_is_used_or_listed_with_a_reason() {
+        let template = roxmltree::Document::parse(TEMPLATE).unwrap();
+        for node in template.root_element().children() {
+            if node.is_element() {
+                let name = node.tag_name().name();
+                let used = SETTINGS.contains(&name);
+                let listed = NOT_USED.iter().any(|(other, _)| *other == name);
+                assert!(used != listed, "{name}: used {used}, listed {listed}");
+            }
         }
     }
 

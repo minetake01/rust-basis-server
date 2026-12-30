@@ -55,12 +55,12 @@ public sealed partial class World : IDisposable
         {
             start.FileName = "dotnet";
             start.ArgumentList.Add(Path.Combine(Directory, "BasisNetworkConsole.dll"));
-            if (!File.Exists(start.ArgumentList[0])) Servers.Copy(_servers.CSharp, Directory);
+            if (!System.IO.File.Exists(start.ArgumentList[0])) Servers.Copy(_servers.CSharp, Directory);
         }
         else
         {
             start.FileName = Path.Combine(Directory, Path.GetFileName(_servers.Rust));
-            if (!File.Exists(start.FileName)) File.Copy(_servers.Rust, start.FileName);
+            if (!System.IO.File.Exists(start.FileName)) System.IO.File.Copy(_servers.Rust, start.FileName);
             start.ArgumentList.Add("--no-control");
         }
         var environment = new Dictionary<string, string>
@@ -129,6 +129,24 @@ public sealed partial class World : IDisposable
         act();
         Settle();
         Record(name, _clients.SelectMany(c => c.Take()));
+    }
+
+    /// Records the settings in a file the server keeps, comments included, however it is laid out.
+    public void File(string name)
+    {
+        var lines = new List<string>();
+        void Read(System.Xml.Linq.XContainer parent, string path)
+        {
+            foreach (var node in parent.Nodes())
+            {
+                if (node is System.Xml.Linq.XComment comment) lines.Add($"{path} <!--{comment.Value.Trim()}-->");
+                if (node is not System.Xml.Linq.XElement element) continue;
+                if (!element.HasElements) lines.Add($"{path}/{element.Name} = {element.Value.Trim()}");
+                else Read(element, $"{path}/{element.Name}");
+            }
+        }
+        Read(System.Xml.Linq.XDocument.Load(Path.Combine(Directory, name)), "");
+        Record(name, lines.Select(Mask));
     }
 
     public void Record(string name, IEnumerable<string> seen) => Transcript.Add((name, seen.ToList()));
@@ -274,7 +292,7 @@ public sealed record Servers(string CSharp, string Rust)
     public static void Copy(string from, string to)
     {
         System.IO.Directory.CreateDirectory(to);
-        foreach (var file in System.IO.Directory.GetFiles(from)) File.Copy(file, Path.Combine(to, Path.GetFileName(file)));
+        foreach (var file in System.IO.Directory.GetFiles(from)) System.IO.File.Copy(file, Path.Combine(to, Path.GetFileName(file)));
         foreach (var folder in System.IO.Directory.GetDirectories(from))
             if (Path.GetFileName(folder) is "runtimes") Copy(folder, Path.Combine(to, Path.GetFileName(folder)));
     }

@@ -48,6 +48,12 @@ public static partial class Scenarios
             w.Step("alice arrives", () => w.Join("alice", World.Alice));
             w.Step("bob arrives", () => w.Join("bob", World.Bob, platform: "Headless"));
         });
+        // A setting added upstream, or a default changed there, shows up here.
+        Add("files of a new server", w =>
+        {
+            w.Step("start", () => w.PumpFor(500));
+            foreach (var file in new[] { "config/config.xml", "config/transports/litenetlib.xml", "config/permissions.xml", "config/admins.xml" }) w.File(file);
+        });
         Add("departure", w =>
         {
             var (_, alice, _) = w.Crowd();
