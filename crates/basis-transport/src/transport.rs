@@ -245,6 +245,7 @@ struct Peer {
     connection_num: u8,
     _remote_id: i32,
     authenticated: bool,
+    preauth_drops: u32,
     metadata_raw: Vec<u8>,
     ready_raw: Vec<u8>,
     avatar_change_raw: Vec<u8>,
@@ -288,6 +289,7 @@ impl Peer {
             connection_num,
             _remote_id: remote_id,
             authenticated: false,
+            preauth_drops: 0,
             metadata_raw: Vec::new(),
             ready_raw: Vec::new(),
             avatar_change_raw: Vec::new(),
@@ -1654,6 +1656,22 @@ impl Server {
         payload: &[u8],
         _reliable: bool,
     ) -> Result<(), String> {
+        // C# `BasisNetworkMessageProcessor`: until the login is verified the peer's DID is only
+        // a claim, so nothing but the login itself may reach a handler.
+        let Some(peer) = self.peers.get_mut(&addr) else {
+            return Ok(());
+        };
+        if !peer.authenticated && channel != AUTH_IDENTITY_CHANNEL {
+            peer.preauth_drops = peer.preauth_drops.saturating_add(1);
+            let count = peer.preauth_drops;
+            if count <= 5 || count % 100 == 0 {
+                error!(
+                    "Pre-auth message on channel {channel} from peer {} before authentication (error #{count}).",
+                    peer.id
+                );
+            }
+            return Ok(());
+        }
         if self.locks.voice_chat
             && matches!(
                 channel,
@@ -2461,16 +2479,24 @@ impl Server {
             }
             return Ok(());
         }
-        info!("Adding Object {object}");
-        let stamped = match self.peers.get(&from) {
-            Some(peer) => content_keys::stamp_load_resource(payload, peer.id),
-            None => payload.to_vec(),
+        let peer = self.peers.get(&from).ok_or("peer vanished")?;
+        // The unload checks rely on the stored creator, so it cannot be the client's claim.
+        let stamped = content_keys::stamp_load_resource(payload, peer.id);
+        let Ok(mut payload) = with_resource_creator(&stamped, &peer.did) else {
+            warn!("[LoadResource] creator parse failed from {from}: mode={mode} id={object}");
+            return Ok(());
         };
-        let mut payload = stamped;
         let moderator = self.peer_has_permission(from, "basis.protection");
         let mut synchronized = None;
         let mut active = true;
         if let Ok(mut summary) = parse_resource_summary(&payload) {
+            // Replacing a loaded object would bypass the unload checks. Predownloads (3) are
+            // never registered, so they cannot replace anything.
+            if summary.strategy != 3 && self.resources.contains_key(&object) {
+                error!("Already have Object Loaded With {object}");
+                return Ok(());
+            }
+            info!("Adding Object {object}");
             // 2 = synchronized, 4 = and clear all, 5 = and keep all. Clients only treat 2
             // as synchronized, so the swap stays in the session (C# StartSynchronizedLoad).
             let swap = match summary.strategy {
@@ -2504,6 +2530,7 @@ impl Server {
             }
         } else {
             warn!("[LoadResource] summary parse failed from {from}: mode={mode} id={object}");
+            return Ok(());
         }
         if active {
             self.resources.insert(object, payload.clone());
@@ -2518,10 +2545,56 @@ impl Server {
         Ok(())
     }
 
-    fn handle_unload_resource(&mut self, _from: SocketAddr, payload: &[u8]) -> Result<(), String> {
+    /// C# `BasisServerHandleEvents.UnloadResource` and `BasisNetworkResourceManagement.UnloadResource`.
+    /// The kind of object comes from the stored record: the mode in the request is client-supplied.
+    fn may_unload(&self, from: SocketAddr, object: &str) -> bool {
+        let Some(Ok(target)) = self
+            .resources
+            .get(object)
+            .map(|stored| parse_resource_summary(stored))
+        else {
+            debug!("Nothing to unload, already gone: [{object}]");
+            return false;
+        };
+        let node = match target.mode {
+            0 => "basis.resource.unload.prop",
+            1 => "basis.resource.unload.world",
+            _ => return false,
+        };
+        if !self.peer_has_permission(from, node) {
+            return false;
+        }
+        if self.peer_has_permission(from, "basis.protection") {
+            return true;
+        }
+        if target.admin_locked {
+            return false;
+        }
+        let is_creator = self
+            .peers
+            .get(&from)
+            .is_some_and(|peer| !peer.did.is_empty() && peer.did == target.creator);
+        if is_creator {
+            return true;
+        }
+        if self.locks.content_removal {
+            warn!("{from} tried to unload [{object}] they did not create while content removal is locked.");
+            return false;
+        }
+        if self.preload_sessions.contains_key(object) {
+            warn!("{from} tried to cancel synchronized load [{object}], only an admin or the player who started it can.");
+            return false;
+        }
+        true
+    }
+
+    fn handle_unload_resource(&mut self, from: SocketAddr, payload: &[u8]) -> Result<(), String> {
         let Ok(object) = parse_unload_resource_id(payload) else {
             return Ok(());
         };
+        if !self.may_unload(from, &object) {
+            return Ok(());
+        }
         self.resources.remove(&object);
         self.preload_sessions.remove(&object);
         if let Ok(mut worlds) = self.health_worlds.lock() {
@@ -2584,17 +2657,24 @@ impl Server {
             return;
         };
         if session.swap == 1 {
-            // C# `UnloadAllContent`: non-moderators cannot clear protected content. Creator
-            // identity is not tracked here, so the removal lock keeps everything.
-            let removal_locked = self.locks.content_removal && !session.moderator;
+            // C# `UnloadAllContent`: non-moderators cannot clear protected content, and under
+            // the removal lock only their own.
+            let removal_locked = self.locks.content_removal;
+            let requester = self
+                .resources
+                .get(net_id)
+                .and_then(|payload| parse_resource_summary(payload).ok())
+                .map(|summary| summary.creator);
             let old_ids: Vec<String> = self
                 .resources
                 .iter()
                 .filter(|(id, payload)| {
                     *id != net_id
-                        && !removal_locked
                         && parse_resource_summary(payload).is_ok_and(|summary| {
-                            summary.mode <= 1 && (session.moderator || !summary.admin_locked)
+                            let own = requester.as_ref() == Some(&summary.creator);
+                            summary.mode <= 1
+                                && (session.moderator
+                                    || !summary.admin_locked && (!removal_locked || own))
                         })
                 })
                 .map(|(id, _)| id.clone())
@@ -5557,5 +5637,183 @@ mod tests {
         assert!(server.preload_sessions["a"].expected.contains(&2));
         server.finish_preload("a");
         assert_eq!(strategy(&server.resources_for_joiner(3)[0]), 0);
+    }
+
+    fn add_peer(server: &mut Server, id: u16, did: &str) -> SocketAddr {
+        let addr = SocketAddr::from(([127, 0, 0, 1], 5000 + id));
+        let mut peer = Peer::new(addr, id, 0, 0, -1);
+        peer.authenticated = true;
+        peer.did = did.into();
+        server.peers.insert(addr, peer);
+        addr
+    }
+
+    /// An admin (`did:key:test`) and two ordinary players.
+    fn server_with_players() -> (Server, SocketAddr, SocketAddr, SocketAddr) {
+        let (mut server, admin) = server_with_admin_peer();
+        let alice = add_peer(&mut server, 2, "did:key:alice");
+        let bob = add_peer(&mut server, 3, "did:key:bob");
+        (server, admin, alice, bob)
+    }
+
+    fn unload(server: &mut Server, from: SocketAddr, id: &str) {
+        server
+            .handle_unload_resource(from, &build_unload_resource(id))
+            .unwrap();
+    }
+
+    #[test]
+    fn unauthenticated_peers_reach_no_handler_on_any_path() {
+        let (mut server, admin) = server_with_admin_peer();
+        server
+            .handle_load_resource(admin, &sync_world("w", 0))
+            .unwrap();
+        // Claims the admin's DID without having signed the login.
+        let addr = add_peer(&mut server, 9, "did:key:test");
+        server.peers.get_mut(&addr).unwrap().authenticated = false;
+        drain_outbox(&server);
+
+        const TOGGLE_WORLDS: u8 = 20;
+        let unreliable = [PROP_UNRELIABLE, ADMIN_CHANNEL, TOGGLE_WORLDS];
+        let channeled = [PROP_CHANNELED, 0, 0, ADMIN_CHANNEL * 4 + 2, TOGGLE_WORLDS];
+        let merged = [&[PROP_MERGED, 3, 0][..], &unreliable].concat();
+        let compact = [PROP_COMPACT_MERGED, ADMIN_CHANNEL, 1, TOGGLE_WORLDS];
+        let compact_raw = [&[PROP_COMPACT_MERGED, 0x40, 3][..], &unreliable].concat();
+        let packets: [&[u8]; 5] = [&unreliable, &channeled, &merged, &compact, &compact_raw];
+        for (index, packet) in packets.iter().enumerate() {
+            server.handle_datagram(packet, addr).unwrap();
+            assert!(!server.locks.worlds, "packet {index} reached the handler");
+            assert_eq!(server.peers[&addr].preauth_drops, index as u32 + 1);
+        }
+        let unload = [
+            &[PROP_UNRELIABLE, UNLOAD_RESOURCE_CHANNEL][..],
+            &build_unload_resource("w"),
+        ]
+        .concat();
+        server.handle_datagram(&unload, addr).unwrap();
+        assert!(server.resources.contains_key("w"));
+
+        // The same packet works once the login is verified.
+        server.peers.get_mut(&addr).unwrap().authenticated = true;
+        server.handle_datagram(&unreliable, addr).unwrap();
+        assert!(server.locks.worlds);
+    }
+
+    #[test]
+    fn unload_requires_the_permission_for_the_stored_kind() {
+        let (mut server, _, alice, bob) = server_with_players();
+        server
+            .handle_load_resource(alice, &sync_world("w", 0))
+            .unwrap();
+        server
+            .permissions
+            .remove_group_node("default", "basis.resource.unload.world");
+        // Claiming mode 0 must not select the prop permission.
+        let mut as_prop = build_unload_resource("w");
+        as_prop[0] = 0;
+        server.handle_unload_resource(bob, &as_prop).unwrap();
+        assert!(server.resources.contains_key("w"));
+    }
+
+    #[test]
+    fn admin_locked_objects_need_the_protection_permission() {
+        let (mut server, admin, alice, _) = server_with_players();
+        server
+            .handle_load_resource(admin, &sync_world("w", 0))
+            .unwrap();
+        unload(&mut server, alice, "w");
+        assert!(server.resources.contains_key("w"));
+        unload(&mut server, admin, "w");
+        assert!(!server.resources.contains_key("w"));
+    }
+
+    #[test]
+    fn removal_lock_and_running_loads_are_left_to_the_creator() {
+        let (mut server, admin, alice, bob) = server_with_players();
+        for (locked, strategy) in [(true, 0), (false, 2)] {
+            server.locks.content_removal = locked;
+            for owner in [alice, admin] {
+                server
+                    .handle_load_resource(alice, &sync_world("w", strategy))
+                    .unwrap();
+                unload(&mut server, bob, "w");
+                assert!(server.resources.contains_key("w"), "strategy {strategy}");
+                unload(&mut server, owner, "w");
+                assert!(!server.resources.contains_key("w"), "strategy {strategy}");
+                assert!(server.preload_sessions.is_empty());
+            }
+        }
+        // Otherwise anyone with the permission may unload, as in C#.
+        server
+            .handle_load_resource(alice, &sync_world("w", 0))
+            .unwrap();
+        unload(&mut server, bob, "w");
+        assert!(!server.resources.contains_key("w"));
+    }
+
+    #[test]
+    fn unloading_an_unknown_object_is_not_broadcast() {
+        let (mut server, admin) = server_with_admin_peer();
+        unload(&mut server, admin, "missing");
+        assert!(drain_outbox(&server).is_empty());
+    }
+
+    #[test]
+    fn the_server_decides_the_creator() {
+        let (mut server, _, alice, _) = server_with_players();
+        // `sync_world` claims "server" as the creator.
+        let sent = sync_world("w", 0);
+        server.handle_load_resource(alice, &sent).unwrap();
+        let stored = parse_resource_summary(&server.resources["w"]).unwrap();
+        assert_eq!(stored.creator, "did:key:alice");
+        let sent = parse_resource_summary(&sent).unwrap();
+        assert_eq!((stored.url, stored.id), (sent.url, sent.id));
+    }
+
+    #[test]
+    fn loads_cannot_replace_a_loaded_object() {
+        let (mut server, admin, alice, _) = server_with_players();
+        server
+            .handle_load_resource(admin, &sync_world("w", 0))
+            .unwrap();
+        let before = server.resources["w"].clone();
+        drain_outbox(&server);
+        for strategy in [0, 2, 4, 5] {
+            server
+                .handle_load_resource(alice, &sync_world("w", strategy))
+                .unwrap();
+        }
+        assert_eq!(server.resources["w"], before);
+        assert!(server.preload_sessions.is_empty());
+        assert!(drain_outbox(&server).is_empty());
+    }
+
+    #[test]
+    fn truncated_loads_are_dropped() {
+        let (mut server, admin) = server_with_admin_peer();
+        let load = sync_world("w", 0);
+        for len in 0..load.len() {
+            let _ = server.handle_load_resource(admin, &load[..len]);
+        }
+        assert!(server.resources.is_empty());
+        assert!(drain_outbox(&server).is_empty());
+    }
+
+    #[test]
+    fn clear_all_under_the_removal_lock_only_clears_own_objects() {
+        let (mut server, admin, alice, bob) = server_with_players();
+        for (from, id) in [(alice, "own"), (bob, "other"), (admin, "protected")] {
+            server
+                .handle_load_resource(from, &sync_world(id, 0))
+                .unwrap();
+        }
+        server.locks.content_removal = true;
+        server
+            .handle_load_resource(alice, &sync_world("new", 4))
+            .unwrap();
+        server.finish_preload("new");
+        let mut left: Vec<_> = server.resources.keys().cloned().collect();
+        left.sort();
+        assert_eq!(left, ["new", "other", "protected"]);
     }
 }
