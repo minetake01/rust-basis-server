@@ -18,12 +18,12 @@ WORKDIR /app
 
 COPY --from=builder /src/target/release/basis-server-rs /app/basis-server-rs
 COPY config /app/config
-RUN mkdir -p /app/Logs \
+RUN mkdir -p /app/Logs /app/CrashReports /app/defaultlibrary /app/initialresources /app/storage \
     && chown -R basis:basis /app
 
 ENV RUST_LOG=info
 USER basis
 
 # Basis game/network traffic is UDP; health endpoint defaults are configured by the server.
-VOLUME ["/app/config", "/app/Logs"]
+VOLUME ["/app/config", "/app/Logs", "/app/CrashReports", "/app/defaultlibrary", "/app/initialresources", "/app/storage"]
 ENTRYPOINT ["/app/basis-server-rs"]

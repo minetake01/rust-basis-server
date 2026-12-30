@@ -283,6 +283,10 @@ settings! {
     StorageExpiryDays storage_expiry_days: i32 = 365;
     // The settings in `TRANSPORT`.
     DisconnectTimeout disconnect_timeout_ms: i32 = 30000;
+    PingInterval ping_interval_ms: i32 = 1500;
+    AllowPeerAddressChange allow_address_change: bool = true;
+    MtuDiscovery mtu_discovery: bool = true;
+    MtuOverride mtu_override: i32 = 0;
     ConnectAttemptsPerAddressPerSecond connect_attempts_per_second: f32 = 4.0;
     ConnectAttemptBurstPerAddress connect_attempt_burst: i32 = 20;
     MaxHeldFragmentMegabytesPerPeer max_held_fragment_megabytes: i32 = 32;
@@ -302,6 +306,10 @@ const TEMPLATE: &str = include_str!("../default-config.xml");
 const TRANSPORT_TEMPLATE: &str = include_str!("../default-transport.xml");
 const TRANSPORT: &[&str] = &[
     "DisconnectTimeout",
+    "PingInterval",
+    "AllowPeerAddressChange",
+    "MtuDiscovery",
+    "MtuOverride",
     "ConnectAttemptsPerAddressPerSecond",
     "ConnectAttemptBurstPerAddress",
     "MaxHeldFragmentMegabytesPerPeer",
@@ -351,7 +359,50 @@ const NOT_USED: &[(&str, &str)] = &[
     ("BSRMaxDegreeOfParallelism", "tuning of the C# scheduler"),
     ("BSRSendPhaseBudgetPercent", "tuning of the C# scheduler"),
     ("BSRMaxSliceCount", "tuning of the C# scheduler"),
+    // In the file of the transport.
+    ("UseNativeSockets", "tuning of the .NET sockets"),
+    ("MultiSocketCount", "there is one socket per address family"),
+    ("MaxSendSockets", "there is one socket per address family"),
+    ("PacketPoolSizePerPeer", "tuning of the .NET memory use"),
+    ("PacketPoolSizeMax", "tuning of the .NET memory use"),
+    ("PeerUpdateParallelism", "tuning of the C# scheduler"),
+    ("PeerUpdatePeersPerWorker", "tuning of the C# scheduler"),
+    ("MaxUnreliableQueuePerPeer", UNQUEUED),
+    ("MaxPriorityUnreliableQueuePerPeer", UNQUEUED),
+    ("MergeHoldMs", "packets are not merged before they are sent"),
+    (
+        "CompactMerged",
+        "packets are not merged before they are sent",
+    ),
+    ("SimulatePacketLoss", UNSIMULATED),
+    ("SimulateLatency", UNSIMULATED),
+    ("SimulationPacketLossChance", UNSIMULATED),
+    ("SimulationMinLatency", UNSIMULATED),
+    ("SimulationMaxLatency", UNSIMULATED),
+    ("ReconnectDelay", "only clients use it"),
+    ("MaxConnectAttempts", "only clients use it"),
+    ("ReuseAddresss", "the official server does not use it"),
+    ("DontRoute", "the official server does not use it"),
+    (
+        "DisconnectOnUnreachable",
+        "the official server does not use it",
+    ),
 ];
+const UNQUEUED: &str = "unreliable packets are sent at once, never queued";
+const UNSIMULATED: &str = "a bad network is not simulated";
+
+/// Says so if a setting without effect has been changed from what `template` has.
+fn warn_if_not_used(template: &roxmltree::Document<'_>, file: &str, name: &str, text: &str) {
+    let mut listed = NOT_USED.iter().skip(1);
+    let Some((_, reason)) = listed.find(|(other, _)| *other == name) else {
+        return;
+    };
+    let mut settings = template.root_element().children();
+    let default = settings.find(|other| other.has_tag_name(name));
+    if default.is_some_and(|default| default.text().unwrap_or("") != text) {
+        println!("<{name}> in {file} has no effect: {reason}.");
+    }
+}
 
 const TEMPLATE_UUID: &str = "f12d7031c1a34d129273472645ad3c55";
 
@@ -415,13 +466,7 @@ pub fn apply_file(config: &mut ServerConfig, path: &Path) -> anyhow::Result<()> 
     {
         let name = node.tag_name().name();
         let text = node.text().unwrap_or("").trim();
-        if let Some((_, reason)) = NOT_USED.iter().skip(1).find(|(other, _)| *other == name) {
-            let mut settings = template.root_element().children();
-            let default = settings.find(|other| other.has_tag_name(name));
-            if default.is_some_and(|default| default.text().unwrap_or("") != text) {
-                println!("<{name}> in config.xml has no effect: {reason}.");
-            }
-        }
+        warn_if_not_used(&template, "config.xml", name, text);
         if config.set(name, text) == Some(false) {
             anyhow::bail!("invalid <{name}> value: {text:?}");
         }
@@ -481,11 +526,13 @@ pub fn load_transport(config: &mut ServerConfig) -> std::io::Result<()> {
     }
     let text = std::fs::read_to_string(&path)?;
     let document = roxmltree::Document::parse(&text).map_err(std::io::Error::other)?;
+    let template = roxmltree::Document::parse(TRANSPORT_TEMPLATE).map_err(std::io::Error::other)?;
     let nodes = document.root_element().children();
     for node in nodes.filter(roxmltree::Node::is_element) {
-        let name = node.tag_name().name();
+        let (name, value) = (node.tag_name().name(), node.text().unwrap_or("").trim());
+        warn_if_not_used(&template, "litenetlib.xml", name, value);
         if TRANSPORT.contains(&name) {
-            config.set(name, node.text().unwrap_or("").trim());
+            config.set(name, value);
         }
     }
     Ok(())
@@ -799,14 +846,21 @@ mod tests {
 
     #[test]
     fn every_csharp_setting_is_used_or_listed_with_a_reason() {
-        let template = roxmltree::Document::parse(TEMPLATE).unwrap();
-        for node in template.root_element().children() {
-            if node.is_element() {
-                let name = node.tag_name().name();
-                let used = SETTINGS.contains(&name);
-                let listed = NOT_USED.iter().any(|(other, _)| *other == name);
-                assert!(used != listed, "{name}: used {used}, listed {listed}");
-            }
+        let own = roxmltree::Document::parse(TEMPLATE).unwrap();
+        let transport = roxmltree::Document::parse(TRANSPORT_TEMPLATE).unwrap();
+        let names = |document: &roxmltree::Document<'_>| -> Vec<String> {
+            let nodes = document.root_element().children();
+            let elements = nodes.filter(roxmltree::Node::is_element);
+            elements.map(|node| node.tag_name().name().into()).collect()
+        };
+        let all = [names(&own), names(&transport)].concat();
+        for name in &all {
+            let used = SETTINGS.contains(&name.as_str());
+            let listed = NOT_USED.iter().any(|(other, _)| other == name);
+            assert!(used != listed, "{name}: used {used}, listed {listed}");
+        }
+        for (name, _) in NOT_USED {
+            assert!(all.iter().any(|other| other == name), "{name} is gone");
         }
     }
 

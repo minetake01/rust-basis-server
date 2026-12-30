@@ -36,6 +36,7 @@ public static partial class Scenarios
         SharedMedia();
         DirectLinks();
         Introductions();
+        Connections();
         Restarts();
         Http();
     }

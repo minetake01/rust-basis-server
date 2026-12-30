@@ -46,6 +46,23 @@ public sealed partial class World : IDisposable
         _process = Start(kind ?? Kind);
     }
 
+    /// Like <see cref="Restart"/>, but the players do not know that the server was gone.
+    public void Replace()
+    {
+        _process.Kill(true);
+        _process.WaitForExit();
+        _process = Start(Kind);
+    }
+
+    /// Changes a setting of the transport. Takes effect on restart.
+    public void SetTransport(string name, string value)
+    {
+        var path = Path.Combine(Directory, "config", "transports", "litenetlib.xml");
+        var document = System.Xml.Linq.XDocument.Load(path);
+        document.Root!.Element(name)!.Value = value;
+        document.Save(path);
+    }
+
     private Process Start(Kind kind)
     {
         lock (_log) _log.AppendLine($"---- {kind}");
@@ -99,9 +116,9 @@ public sealed partial class World : IDisposable
     }
 
     /// Connects and, unless told otherwise, waits for the login. Ids are handed out in order.
-    public Client Join(string name, Identity identity, bool wait = true, string password = Password, string platform = "WindowsPlayer", string host = "127.0.0.1")
+    public Client Join(string name, Identity identity, bool wait = true, string password = Password, string platform = "WindowsPlayer", string host = "127.0.0.1", int? port = null)
     {
-        var client = new Client(name, identity, Port, password, Coverage, platform, host);
+        var client = new Client(name, identity, port ?? Port, password, Coverage, platform, host);
         _clients.Add(client);
         if (wait && !PumpUntil(() => client.LoggedIn, 15_000)) throw new InvalidOperationException($"{name} could not log in to the {Kind} server:\n{ServerLog}");
         return client;

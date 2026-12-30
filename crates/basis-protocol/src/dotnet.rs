@@ -85,6 +85,8 @@ mod tests {
     use super::*;
 
     #[test]
+    // Halfway between two shorter numbers, which is the point.
+    #[allow(clippy::excessive_precision)]
     fn halfway_numbers_end_in_an_even_digit() {
         for (value, text) in [
             (3_009_898.25, "3009898.2"),

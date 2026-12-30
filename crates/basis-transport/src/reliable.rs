@@ -374,8 +374,6 @@ pub struct RoundTrip {
 }
 
 impl RoundTrip {
-    pub const PING_INTERVAL: Duration = Duration::from_millis(1500);
-
     pub fn new(now: Instant) -> Self {
         Self {
             sum: 0,
@@ -401,13 +399,13 @@ impl RoundTrip {
     }
 
     /// Returns the sequence of the ping to send, once per interval.
-    pub fn tick(&mut self, now: Instant) -> Option<u16> {
-        if now.duration_since(self.last_reset) >= Self::PING_INTERVAL * 3 {
+    pub fn tick(&mut self, now: Instant, interval: Duration) -> Option<u16> {
+        if now.duration_since(self.last_reset) >= interval * 3 {
             self.last_reset = now;
             self.sum = self.average;
             self.count = 1;
         }
-        if now.duration_since(self.last_ping) < Self::PING_INTERVAL {
+        if now.duration_since(self.last_ping) < interval {
             return None;
         }
         self.last_ping = now;
@@ -625,12 +623,13 @@ mod tests {
 
     #[test]
     fn the_resend_delay_follows_the_round_trip_time() {
+        const INTERVAL: Duration = Duration::from_millis(1500);
         let start = Instant::now();
         let mut trip = RoundTrip::new(start);
         assert_eq!(trip.resend_delay(), DELAY);
-        assert_eq!(trip.tick(start), None);
-        let sent = start + RoundTrip::PING_INTERVAL;
-        assert_eq!(trip.tick(sent), Some(2));
+        assert_eq!(trip.tick(start, INTERVAL), None);
+        let sent = start + INTERVAL;
+        assert_eq!(trip.tick(sent, INTERVAL), Some(2));
         trip.pong(1, sent + Duration::from_millis(5));
         assert_eq!(trip.resend_delay(), DELAY);
         trip.pong(2, sent + Duration::from_millis(100));

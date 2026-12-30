@@ -193,6 +193,7 @@ dependencies = [
  "ed25519-dalek",
  "hex",
  "hmac",
+ "libc",
  "pbkdf2",
  "rand",
  "serde_json",
@@ -200,6 +201,7 @@ dependencies = [
  "sha2",
  "socket2",
  "ureq",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

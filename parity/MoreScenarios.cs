@@ -385,6 +385,121 @@ public static partial class Scenarios
             });
     }
 
+    // ------------------------------------------------------------------ connections
+
+    private static void Connections()
+    {
+        Add("change of address", w =>
+        {
+            using var road = new Relay(w.Port);
+            var bob = w.Join("bob", World.Bob);
+            var alice = w.Join("alice", World.Alice, port: road.Port);
+            void Say(Client from, string text) => from.Send(N.ChatChannel, ReliableOrdered, u(2), Encoding.UTF8.GetBytes(text), true);
+            w.Step("before", () => { Say(alice, "one"); Say(bob, "two"); });
+            w.Step("alice moves", () => { road.Move(); w.PumpFor(3000); });
+            w.Step("after", () => { Say(alice, "three"); Say(bob, "four"); });
+        });
+        Add("change of address refused", w =>
+        {
+            w.SetTransport("AllowPeerAddressChange", "false");
+            w.Restart();
+            using var road = new Relay(w.Port);
+            w.Join("bob", World.Bob);
+            w.Join("alice", World.Alice, port: road.Port);
+            w.Step("alice moves", () => { road.Move(); w.PumpFor(3000); });
+        });
+        Add("server gone and back", w =>
+        {
+            w.Step("alice arrives", () => w.Join("alice", World.Alice));
+            w.Step("alice learns that she is unknown", () => { w.Replace(); w.PumpFor(4000); });
+        });
+        Add("packet size", w =>
+        {
+            var alice = w.Join("alice", World.Alice);
+            w.PumpFor(9000);
+            w.Record("found by the client", [$"{alice.Peer.Mtu}"]);
+        });
+        // Every kind of packet the transport has, from somebody the server does not know.
+        Add("packets of strangers", w =>
+        {
+            w.Join("alice", World.Alice);
+            var kinds = typeof(LiteNetLib.NetManager).Assembly.GetType("LiteNetLib.PacketProperty", true)!;
+            var sent = new List<(string Name, UdpClient From)>();
+            foreach (var kind in Enum.GetValues(kinds).Cast<object>().Append((byte)20).Append((byte)31))
+                foreach (int length in new[] { 1, 2, 3, 4, 9, 11, 15, 18, 25, 40, 1200 })
+                    foreach (bool fragmented in new[] { false, true })
+                    {
+                        // The one deliberate difference, see `handle_stranger`.
+                        if ($"{kind}" == "PeerNotFound" && length == 2) continue;
+                        var stranger = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+                        var packet = new byte[length];
+                        packet[0] = (byte)(Convert.ToByte(kind) | (fragmented ? 0x80 : 0));
+                        stranger.Send(packet, length, new IPEndPoint(IPAddress.Loopback, w.Port));
+                        sent.Add(($"{kind}, {length} bytes{(fragmented ? ", fragmented" : "")}", stranger));
+                    }
+            w.PumpFor(1000);
+            foreach (var (name, stranger) in sent)
+            {
+                var answers = new List<string>();
+                IPEndPoint? from = null;
+                while (stranger.Available > 0) answers.Add(Text.Bytes(stranger.Receive(ref from)));
+                w.Record(name, answers);
+                stranger.Dispose();
+            }
+        });
+    }
+
+    /// Passes packets on between one client and the server, which only sees the address of this.
+    private sealed class Relay : IDisposable
+    {
+        private readonly UdpClient _client = new(new IPEndPoint(IPAddress.Loopback, 0));
+        private readonly IPEndPoint _server;
+        private volatile UdpClient _outer = new(new IPEndPoint(IPAddress.Loopback, 0));
+        private volatile IPEndPoint? _player;
+        private volatile bool _done;
+        private readonly Thread _thread;
+
+        public Relay(int server)
+        {
+            _server = new IPEndPoint(IPAddress.Loopback, server);
+            _thread = new Thread(Run) { IsBackground = true };
+            _thread.Start();
+        }
+
+        public int Port => ((IPEndPoint)_client.Client.LocalEndPoint!).Port;
+
+        /// From now on the player has another address. The former one is dead.
+        public void Move() => _outer = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+
+        private void Run()
+        {
+            while (!_done)
+            {
+                bool idle = true;
+                try
+                {
+                    IPEndPoint? from = null;
+                    var outer = _outer;
+                    while (_client.Available > 0) { var data = _client.Receive(ref from); _player = from; outer.Send(data, data.Length, _server); idle = false; }
+                    while (outer.Available > 0 && _player != null) { var data = outer.Receive(ref from); _client.Send(data, data.Length, _player); idle = false; }
+                }
+                catch (SocketException)
+                {
+                    // Whoever it was for has closed.
+                }
+                if (idle) Thread.Sleep(1);
+            }
+        }
+
+        public void Dispose()
+        {
+            _done = true;
+            _thread.Join();
+            _client.Dispose();
+            _outer.Dispose();
+        }
+    }
+
     // ------------------------------------------------------------------ restarts
 
     /// What a server keeps on disk must mean the same to the next one, whoever wrote it.

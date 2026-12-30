@@ -167,6 +167,9 @@ impl Movement {
     }
 }
 
+/// C# `BundleMtuHeadroom`: what a bundle leaves free of a packet.
+const BUNDLE_HEADROOM: usize = 32;
+
 /// A pose in `quality`, and what comes with it from avatar scripts.
 fn reduce(pose: &Pose, quality: AvatarQuality, c: &ServerConfig) -> (Vec<u8>, Vec<u8>) {
     let payload = repack::repack_high(&pose.payload, quality).unwrap_or_default();
@@ -374,14 +377,17 @@ impl Server {
             deltas: c.bundle_zstd_deltas,
             level: c.bundle_zstd_level,
         };
-        let bundling = c.bundle_compression.then(|| Bundling {
+        let mut bundling = c.bundle_compression.then(|| Bundling {
             min_messages: c.bundle_min_messages.max(1) as usize,
             min_bytes: c.bundle_min_bytes.max(0) as usize,
-            // An unreliable packet cannot be split.
-            max_bytes: DEFAULT_MTU - UNRELIABLE_HEADER,
+            max_bytes: 0,
             zstd,
         });
         for target in self.bundle_queue.targets() {
+            if let (Some(b), Some(peer)) = (&mut bundling, self.peers.get(&target)) {
+                // An unreliable packet cannot be split.
+                b.max_bytes = peer.path.size() - BUNDLE_HEADROOM;
+            }
             for (channel, message) in self.bundle_queue.take(target, bundling.as_ref()) {
                 self.send_unreliable(target, channel, &message);
             }

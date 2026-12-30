@@ -25,10 +25,11 @@ impl Server {
         let protocol = r.get_i32()?;
         if protocol != PROTOCOL_ID {
             warn!("{addr} uses LiteNetLib protocol {protocol}, expected {PROTOCOL_ID}");
+            self.send_raw(&[PROP_INVALID_PROTOCOL], addr);
             return Ok(());
         }
         let connect_time = r.get_i64()?;
-        let _remote_id = r.get_i32()?;
+        let remote_id = r.get_i32()?;
         let address_size = r.get_u8()?;
         r.get_bytes(usize::from(address_size & !HAS_COOKIE))?;
         let cookie = if address_size & HAS_COOKIE != 0 {
@@ -102,8 +103,9 @@ impl Server {
         let Some(id) = self.peer_ids.allocate(Instant::now()) else {
             return Ok(());
         };
-        let mut peer = Peer::new(addr, id, connect_time, conn);
+        let mut peer = Peer::new(addr, id, connect_time, conn, &self.config);
         peer.version = version.unwrap_or_default();
+        peer.remote_id = remote_id;
         peer.fragments.limit = megabytes(self.config.max_held_fragment_megabytes);
         self.peers.insert(addr, peer);
         self.visitors.fetch_add(1, Ordering::Relaxed);

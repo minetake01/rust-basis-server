@@ -7,6 +7,7 @@ use crate::content_keys;
 use crate::inbound::Inbound;
 use crate::moderation::BanStore;
 use crate::mutes::MuteStore;
+use crate::path_mtu::{self, PathMtu};
 use crate::peer_ids::PeerIds;
 use crate::reliable::{Fragments, Receiver, RoundTrip, Sender};
 use crate::storage::{self, Storage};
@@ -62,9 +63,10 @@ const PROP_MTU_OK: u8 = 10;
 const PROP_MERGED: u8 = 12;
 const PROP_SHUTDOWN_OK: u8 = 13;
 const PROP_PEER_NOT_FOUND: u8 = 14;
+const PROP_INVALID_PROTOCOL: u8 = 15;
+const PROP_EMPTY: u8 = 17;
 
 const PROTOCOL_ID: i32 = 14;
-const DEFAULT_MTU: usize = 1024;
 const RX_BUFFER_BYTES: usize = 65535;
 const CHANNELED_HEADER: usize = 4;
 const UNRELIABLE_HEADER: usize = 2;
@@ -170,6 +172,8 @@ struct Peer {
     endpoint: SocketAddr,
     id: u16,
     connect_time: i64,
+    /// What the client calls this connection.
+    remote_id: i32,
     connected_at: Instant,
     last_seen: Instant,
     connection_num: u8,
@@ -214,15 +218,23 @@ struct Peer {
     receivers: HashMap<u8, Receiver>,
     fragments: Fragments,
     round_trip: RoundTrip,
+    path: PathMtu,
 }
 
 impl Peer {
-    fn new(endpoint: SocketAddr, id: u16, connect_time: i64, connection_num: u8) -> Self {
+    fn new(
+        endpoint: SocketAddr,
+        id: u16,
+        connect_time: i64,
+        connection_num: u8,
+        c: &ServerConfig,
+    ) -> Self {
         let now = Instant::now();
         Self {
             endpoint,
             id,
             connect_time,
+            remote_id: 0,
             connected_at: now,
             last_seen: now,
             connection_num,
@@ -254,6 +266,16 @@ impl Peer {
             receivers: HashMap::new(),
             fragments: Fragments::default(),
             round_trip: RoundTrip::new(now),
+            path: PathMtu::new(c, now),
+        }
+    }
+
+    /// What the client's encryption adds to its answer to a probe.
+    fn sealing(&self) -> usize {
+        if self.inbound_proven {
+            basis_crypto::PACKET_OVERHEAD
+        } else {
+            0
         }
     }
 }
@@ -293,6 +315,40 @@ fn bind_v6(c: &ServerConfig, port: u16) -> Option<UdpSocket> {
             None
         }
     }
+}
+
+/// LiteNetLib's `NetPacket.Verify`: a known kind of packet, long enough to be one.
+fn is_well_formed(data: &[u8]) -> bool {
+    let Some(first) = data.first() else {
+        return false;
+    };
+    let header = match first & 0x1F {
+        PROP_UNRELIABLE => UNRELIABLE_HEADER,
+        PROP_CHANNELED | PROP_ACK => CHANNELED_HEADER,
+        PROP_PING => 3,
+        PROP_PONG => 11,
+        PROP_CONNECT_REQUEST => 18,
+        PROP_CONNECT_ACCEPT => 15,
+        PROP_DISCONNECT => 9,
+        PROP_CONNECT_COOKIE => 9 + connect_guard::COOKIE_BYTES,
+        kind if kind > PROP_CONNECT_COOKIE => return false,
+        _ => 1,
+    };
+    let fragment = if first & 0x80 == 0 {
+        0
+    } else {
+        FRAGMENT_HEADER
+    };
+    data.len() >= header + fragment
+}
+
+/// Size of a probe, which it states at both ends, if it arrived whole.
+fn probe_size(data: &[u8]) -> Option<usize> {
+    let size = (data.len() as u32).to_le_bytes();
+    let whole = (path_mtu::SMALLEST..=path_mtu::LARGEST).contains(&data.len())
+        && data[1..5] == size
+        && data.ends_with(&size);
+    whole.then_some(data.len())
 }
 
 /// As a limit in bytes; zero or less means none.
@@ -524,6 +580,9 @@ impl Server {
         admin::sanitize(&mut config);
         let addr = format!("{}:{}", config.bind, config.port);
         let socket = UdpSocket::bind(&addr)?;
+        if let Err(e) = path_mtu::forbid_fragments(&socket) {
+            warn!("Packets may be cut up on the way: {e}");
+        }
         let socket_v6 = bind_v6(&config, socket.local_addr()?.port());
         let stats = Arc::new(HealthStats::new());
         let visitors = Arc::new(AtomicUsize::new(0));
@@ -925,6 +984,9 @@ impl Server {
         {
             return self.handle_server_info(info_payload, unconnected, addr);
         }
+        if !is_well_formed(data) {
+            return Ok(());
+        }
         let property = data[0] & 0x1F;
         let conn = (data[0] >> 5) & 0x03;
 
@@ -944,16 +1006,7 @@ impl Server {
         }
 
         if !self.peers.contains_key(&addr) {
-            match property {
-                PROP_SHUTDOWN_OK => {
-                    self.closing.remove(&addr);
-                }
-                // The client repeats it until it hears this.
-                PROP_DISCONNECT => self.send_raw(&[PROP_SHUTDOWN_OK], addr),
-                // A peer that vanished from our table can still be probed by LiteNetLib.
-                PROP_PING if !self.closing.contains_key(&addr) => self.send_peer_not_found(addr),
-                _ => {}
-            }
+            self.handle_stranger(property, data, addr);
             return Ok(());
         }
 
@@ -992,14 +1045,103 @@ impl Server {
             }
             PROP_COMPACT_MERGED => self.handle_compact_merged(addr, data),
             PROP_MERGED => self.handle_merged(addr, data),
-            PROP_MTU_CHECK | PROP_MTU_OK => {
-                // The C# peer starts at 1024 and probes upward. Staying at 1024 keeps our
-                // fragment sizing simple and is accepted by the client.
+            PROP_MTU_CHECK => self.handle_mtu_check(addr, data),
+            PROP_MTU_OK => {
+                if let (Some(size), Some(peer)) = (probe_size(data), self.peers.get_mut(&addr)) {
+                    peer.path.confirm(size, peer.sealing());
+                }
             }
-            PROP_SHUTDOWN_OK | PROP_PEER_NOT_FOUND => {}
+            PROP_SHUTDOWN_OK => {}
+            PROP_PEER_NOT_FOUND => self.handle_peer_not_found(addr, data),
             other => debug!("unhandled property {other} from {addr}"),
         }
         Ok(())
+    }
+
+    /// A packet from an address no player has.
+    fn handle_stranger(&mut self, property: u8, data: &[u8], addr: SocketAddr) {
+        match property {
+            PROP_SHUTDOWN_OK if self.closing.remove(&addr).is_some() => {}
+            // The client repeats it until it hears this.
+            PROP_DISCONNECT => self.send_raw(&[PROP_SHUTDOWN_OK], addr),
+            _ if self.closing.contains_key(&addr) => {}
+            // LiteNetLib also answers two bytes. That is what this answer is, so two servers could be
+            // made to send it to each other forever.
+            PROP_PEER_NOT_FOUND if data.len() > 2 => {
+                if !self.move_peer(data, addr) {
+                    self.send_raw(&[PROP_PEER_NOT_FOUND, 1], addr);
+                }
+            }
+            // Either the connection is over, or the player has a new address and will say so.
+            PROP_UNRELIABLE | PROP_CHANNELED | PROP_ACK | PROP_PING | PROP_PONG
+            | PROP_MTU_CHECK | PROP_MTU_OK | PROP_MERGED | PROP_COMPACT_MERGED
+            | PROP_SHUTDOWN_OK | PROP_EMPTY => self.send_raw(&[PROP_PEER_NOT_FOUND], addr),
+            _ => {}
+        }
+    }
+
+    /// A player whose address changed, say from Wi-Fi to mobile, names the connection it had. Where
+    /// logins are signed, only a client that has proven to hold the key can be moved.
+    fn move_peer(&mut self, data: &[u8], addr: SocketAddr) -> bool {
+        if data.len() != 15 {
+            return false;
+        }
+        let mut r = Reader::new(&data[1..]);
+        let (Ok(connect_time), Ok(conn), Ok(changed), Ok(id)) =
+            (r.get_i64(), r.get_u8(), r.get_u8(), r.get_i32())
+        else {
+            return false;
+        };
+        let known = self.peers.values().find(|peer| {
+            i32::from(peer.id) == id
+                && peer.connect_time == connect_time
+                && peer.connection_num == conn
+        });
+        let Some(known) = known.filter(|_| changed == 1 && self.config.allow_address_change) else {
+            return false;
+        };
+        if known.inbound_cipher.is_none() || known.inbound_proven {
+            let former = known.endpoint;
+            if let Some(mut peer) = self.peers.remove(&former) {
+                peer.endpoint = addr;
+                peer.path.reset(&self.config);
+                self.peers.insert(addr, peer);
+            }
+        }
+        true
+    }
+
+    /// The other side does not know this connection. It is asked once more, in case only the
+    /// address is new to it.
+    fn handle_peer_not_found(&mut self, addr: SocketAddr, data: &[u8]) {
+        let Some(peer) = self.peers.get_mut(&addr) else {
+            return;
+        };
+        match data {
+            [_] => {
+                peer.path.reset(&self.config);
+                let time = peer.connect_time.to_le_bytes();
+                let id = peer.remote_id.to_le_bytes();
+                let head = [PROP_PEER_NOT_FOUND];
+                let packet = [&head[..], &time, &[peer.connection_num, 1], &id].concat();
+                self.send_raw(&packet, addr);
+            }
+            [_, 1] => self.remove_peer(addr),
+            _ => {}
+        }
+    }
+
+    /// The client tries whether larger packets get through; one that did is sent back.
+    fn handle_mtu_check(&mut self, addr: SocketAddr, data: &[u8]) {
+        if probe_size(data).is_none() {
+            return;
+        }
+        if let Some(peer) = self.peers.get_mut(&addr) {
+            peer.path.heard_probe();
+        }
+        let mut answer = data.to_vec();
+        answer[0] = answer[0] & 0xE0 | PROP_MTU_OK;
+        self.send_raw(&answer, addr);
     }
 
     fn handle_server_info(
@@ -1318,6 +1460,11 @@ impl Server {
     }
 
     fn send_raw(&self, data: &[u8], addr: SocketAddr) {
+        self.try_send(data, addr);
+    }
+
+    /// Whether the system took the packet.
+    fn try_send(&self, data: &[u8], addr: SocketAddr) -> bool {
         #[cfg(test)]
         {
             self.test_outbox.lock().unwrap().push((addr, data.to_vec()));
@@ -1327,8 +1474,12 @@ impl Server {
             Some(socket) if addr.is_ipv6() => socket,
             _ => &self.socket,
         };
+        #[cfg(test)]
+        let sent = true;
         #[cfg(not(test))]
-        if let Err(e) = socket.send_to(data, addr) {
+        let sent = socket.send_to(data, addr);
+        #[cfg(not(test))]
+        if let Err(e) = &sent {
             // Reliable packets are repeated, and an address nobody answers from times out.
             debug!("sending to {addr} failed: {e}");
             self.stats.send_failures.fetch_add(1, Ordering::Relaxed);
@@ -1337,6 +1488,9 @@ impl Server {
         self.stats
             .tx_bytes
             .fetch_add(data.len() as u64, Ordering::Relaxed);
+        #[cfg(not(test))]
+        let sent = sent.is_ok();
+        sent
     }
 
     fn send_connect_accept(&self, addr: SocketAddr, connect_time: i64, conn: u8, peer_id: u16) {
@@ -1346,12 +1500,6 @@ impl Server {
         pkt[9] = conn;
         pkt[10] = 0;
         pkt[11..15].copy_from_slice(&(peer_id as i32).to_le_bytes());
-        self.send_raw(&pkt, addr);
-    }
-
-    fn send_peer_not_found(&self, addr: SocketAddr) {
-        let mut pkt = vec![0u8; 15];
-        pkt[0] = PROP_PEER_NOT_FOUND;
         self.send_raw(&pkt, addr);
     }
 
@@ -1431,14 +1579,24 @@ impl Server {
     /// Pings every peer, repeats what was not acknowledged in time and forgets stale fragments.
     fn update_peers(&mut self, now: Instant) {
         let mut packets = Vec::new();
+        let mut probes = Vec::new();
         let mut resends = 0u64;
+        let interval = Duration::from_millis(self.config.ping_interval_ms.max(0) as u64);
         for peer in self.peers.values_mut() {
             let addr = peer.endpoint;
-            if let Some(sequence) = peer.round_trip.tick(now) {
+            if let Some(sequence) = peer.round_trip.tick(now, interval) {
                 let mut ping = vec![PROP_PING | (peer.connection_num << 5)];
                 ping.extend_from_slice(&sequence.to_le_bytes());
                 packets.push((ping, addr));
                 peer.fragments.drop_stale(now);
+            }
+            if let Some(size) = peer.path.probe(now, peer.sealing()) {
+                let mut probe = vec![0; size];
+                probe[0] = PROP_MTU_CHECK | (peer.connection_num << 5);
+                let stated = (size as u32).to_le_bytes();
+                probe[1..5].copy_from_slice(&stated);
+                probe[size - 4..].copy_from_slice(&stated);
+                probes.push((probe, addr));
             }
             let delay = peer.round_trip.resend_delay();
             for sender in peer.senders.values_mut() {
@@ -1450,6 +1608,13 @@ impl Server {
         }
         for (packet, addr) in packets {
             self.send_raw(&packet, addr);
+        }
+        for (probe, addr) in probes {
+            if !self.try_send(&probe, addr) {
+                if let Some(peer) = self.peers.get_mut(&addr) {
+                    peer.path.give_up();
+                }
+            }
         }
         if resends > 0 {
             self.telemetry.record_reliable(resends, 0);
@@ -1485,7 +1650,10 @@ impl Server {
     /// Sends with any of LiteNetLib's delivery methods.
     fn send_as(&mut self, addr: SocketAddr, channel: u8, payload: &[u8], delivery: u8) {
         if delivery == UNRELIABLE {
-            self.send_unreliable(addr, channel, payload);
+            let largest = self.peers.get(&addr).map_or(0, |peer| peer.path.size());
+            if payload.len() + UNRELIABLE_HEADER <= largest {
+                self.send_unreliable(addr, channel, payload);
+            }
         } else if let Err(e) = self.send_ordered(addr, channel, payload, delivery) {
             debug!("message on channel {channel} to {addr} not sent: {e}");
         }
@@ -1527,7 +1695,8 @@ impl Server {
             0,
             channel_id,
         ];
-        let max_payload = DEFAULT_MTU - CHANNELED_HEADER;
+        let mtu = peer.path.size();
+        let max_payload = mtu - CHANNELED_HEADER;
         let sender = peer
             .senders
             .entry(channel_id)
@@ -1543,7 +1712,7 @@ impl Server {
             let id = peer.next_fragment_id;
             peer.next_fragment_id = id.wrapping_add(1);
             for (part, chunk) in chunks.enumerate() {
-                let mut pkt = Vec::with_capacity(DEFAULT_MTU);
+                let mut pkt = Vec::with_capacity(mtu);
                 pkt.extend_from_slice(&header);
                 pkt[0] |= 0x80;
                 pkt.extend_from_slice(&id.to_le_bytes());
@@ -1775,7 +1944,7 @@ mod tests {
 
     pub(super) fn add_peer(server: &mut Server, id: u16, did: &str) -> SocketAddr {
         let addr = SocketAddr::from(([127, 0, 0, 1], 5000 + id));
-        let mut peer = Peer::new(addr, id, 0, 0);
+        let mut peer = Peer::new(addr, id, 0, 0, &server.config);
         peer.authenticated = true;
         peer.verified = true;
         peer.admitted = u64::from(id);
@@ -1990,7 +2159,8 @@ mod tests {
         server.config.max_pending_logins = 3;
         let pend = |server: &mut Server, id: u16, endpoint: &str| {
             let addr: SocketAddr = endpoint.parse().unwrap();
-            server.peers.insert(addr, Peer::new(addr, id, 0, 0));
+            let peer = Peer::new(addr, id, 0, 0, &server.config);
+            server.peers.insert(addr, peer);
         };
         let may = |server: &Server, ip: &str| server.may_start_login(ip.parse().unwrap());
         pend(&mut server, 20, "[2001:db8::1]:1");
@@ -2177,7 +2347,7 @@ mod tests {
             }
             assert!(sent.len() <= crate::reliable::WINDOW);
             for (_, packet) in sent {
-                assert!(packet.len() <= DEFAULT_MTU);
+                assert!(packet.len() <= path_mtu::SMALLEST);
                 let sequence = u16::from_le_bytes([packet[1], packet[2]]);
                 let received = client.receive(sequence, &packet);
                 for part in received.deliver {
@@ -2192,6 +2362,83 @@ mod tests {
             }
         }
         assert_eq!(got, [payload]);
+    }
+
+    /// What a client sends from its new address once told that nobody knows it there.
+    fn moved(connect_time: i64, conn: u8, id: i32) -> Vec<u8> {
+        let head = [PROP_PEER_NOT_FOUND];
+        let time = connect_time.to_le_bytes();
+        [&head[..], &time, &[conn, 1], &id.to_le_bytes()].concat()
+    }
+
+    #[test]
+    fn a_player_keeps_the_session_at_a_new_address() {
+        let (mut server, _, alice, _) = server_with_players();
+        let elsewhere: SocketAddr = "192.0.2.7:9".parse().unwrap();
+        let peer = server.peers.get_mut(&alice).unwrap();
+        peer.connect_time = 77;
+        peer.inbound_cipher = Some(basis_crypto::PacketCipher::new(&[7; 32]));
+        let say = |server: &mut Server, packet: &[u8]| -> Vec<Vec<u8>> {
+            server.handle_datagram(packet, elsewhere).unwrap();
+            let sent = drain_outbox(server);
+            sent.into_iter().map(|(_, packet)| packet).collect()
+        };
+        let nothing: Vec<Vec<u8>> = Vec::new();
+        assert_eq!(
+            say(&mut server, &[PROP_PING, 1, 0]),
+            [[PROP_PEER_NOT_FOUND]]
+        );
+        for wrong in [moved(78, 0, 2), moved(77, 1, 2), moved(77, 0, 3)] {
+            assert_eq!(say(&mut server, &wrong), [[PROP_PEER_NOT_FOUND, 1]]);
+        }
+        assert_eq!(say(&mut server, &moved(77, 0, 2)), nothing);
+        assert_eq!(server.player(2), Some(alice), "has not used the key yet");
+        server.peers.get_mut(&alice).unwrap().inbound_proven = true;
+        server.config.allow_address_change = false;
+        let refused: Vec<Vec<u8>> = say(&mut server, &moved(77, 0, 2));
+        assert_eq!(refused, [[PROP_PEER_NOT_FOUND, 1]]);
+        server.config.allow_address_change = true;
+        assert_eq!(say(&mut server, &moved(77, 0, 2)), nothing);
+        assert_eq!(server.player(2), Some(elsewhere));
+        assert!(!server.peers.contains_key(&alice));
+    }
+
+    #[test]
+    fn a_client_that_forgot_the_connection_is_dropped() {
+        let (mut server, _, alice, _) = server_with_players();
+        server.peers.get_mut(&alice).unwrap().remote_id = 5;
+        let packet = [PROP_PEER_NOT_FOUND];
+        server.handle_datagram(&packet, alice).unwrap();
+        assert_eq!(drain_outbox(&server), [(alice, moved(0, 0, 5))]);
+        let packet = [PROP_PEER_NOT_FOUND, 1];
+        server.handle_datagram(&packet, alice).unwrap();
+        assert!(!server.peers.contains_key(&alice));
+    }
+
+    #[test]
+    fn only_whole_size_probes_are_answered() {
+        let (mut server, _, alice, _) = server_with_players();
+        let probe = |size: usize, stated: u32| {
+            let mut packet = vec![0; size];
+            packet[0] = PROP_MTU_CHECK;
+            packet[1..5].copy_from_slice(&stated.to_le_bytes());
+            packet[size - 4..].copy_from_slice(&stated.to_le_bytes());
+            packet
+        };
+        for (size, stated, answered) in [
+            (1023, 1023, false),
+            (1164, 1164, true),
+            (1164, 1165, false),
+            (1432, 1432, true),
+            (1433, 1433, false),
+        ] {
+            server.handle_datagram(&probe(size, stated), alice).unwrap();
+            let sent = drain_outbox(&server);
+            assert_eq!(sent.len(), usize::from(answered), "{size} {stated}");
+            assert!(sent
+                .iter()
+                .all(|(_, p)| p[0] == PROP_MTU_OK && p.len() == size));
+        }
     }
 
     #[test]

@@ -31,6 +31,8 @@ FAULTS = [
     ('storage is shared between players', PARTS + 'storing.rs', 'storage.submit(ticket, &peer.did, request, limits)', 'storage.submit(ticket, "all", request, limits)', ['storage']),
     ('pictures are sent twice', PARTS + 'images.rs', 'if !ready || !image.delivered.insert(player) {', 'image.delivered.insert(player);\n        if !ready {', ['pictures']),
     ('screens start in the middle', PARTS + 'screen_share.rs', 'else if *needs_key && !is_key {', 'else if false && *needs_key && !is_key {', ['screen share']),
+    ('players cannot change their address', TRANSPORT, 'known.filter(|_| changed == 1', 'known.filter(|_| false && changed == 1', ['change of address']),
+    ('strangers get no answer', TRANSPORT, '| PROP_EMPTY => self.send_raw(&[PROP_PEER_NOT_FOUND], addr),', '| PROP_EMPTY => {}', ['server gone']),
     ('IPv6 is off', TRANSPORT, 'if !c.ipv6_enabled {', 'if true || !c.ipv6_enabled {', ['IPv6']),
     ('introductions name the wrong address', 'crates/basis-p2p/src/introduction.rs', 'build(other.internal, other.external, token, predicted)', 'build(other.external, other.internal, token, predicted)', ['addresses told']),
     ('far players keep attached data', PARTS + 'avatars.rs', 'if far && c.strip_additional_at_low_quality', 'if false && far && c.strip_additional_at_low_quality', ['movement']),

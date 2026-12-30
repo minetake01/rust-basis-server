@@ -9,6 +9,7 @@ pub mod content_keys;
 mod inbound;
 pub mod moderation;
 pub mod mutes;
+mod path_mtu;
 mod peer_ids;
 pub mod reliable;
 mod storage;
