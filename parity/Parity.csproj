@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>Parity</RootNamespace>
+    <!-- "Basis Server" folder of a BasisVR/Basis checkout at the commit named in upstream.txt. -->
+    <BasisServerDir Condition="'$(BasisServerDir)' == ''">$(MSBuildThisFileDirectory)upstream/Basis Server</BasisServerDir>
+    <DefaultItemExcludes>$(DefaultItemExcludes);upstream/**;work/**</DefaultItemExcludes>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(BasisServerDir)/BasisNetworkClient/BasisNetworkClient.csproj" />
+    <ProjectReference Include="$(BasisServerDir)/BasisNetworkServer/BasisNetworkServer.csproj" />
+    <ProjectReference Include="$(BasisServerDir)/BasisNetworkCore/BasisNetworkCore.csproj" />
+    <ProjectReference Include="$(BasisServerDir)/Contrib/Crypto/Crypto.csproj" />
+    <ProjectReference Include="$(BasisServerDir)/Contrib/Auth/Did/Did.csproj" />
+    <PackageReference Include="K4os.Compression.LZ4" Version="1.3.8" />
+  </ItemGroup>
+</Project>
