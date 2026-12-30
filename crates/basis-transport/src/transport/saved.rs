@@ -102,6 +102,7 @@ fn file_name(id: &str) -> String {
 
 /// Never leaves half a file behind.
 fn replace_file(file: &std::path::Path, content: &str) -> io::Result<()> {
+    xml::check(content)?;
     if let Some(folder) = file.parent() {
         std::fs::create_dir_all(folder)?;
     }
@@ -556,8 +557,12 @@ mod tests {
         let content = content_keys::content_id(&server.resources["p"].url);
         server.content_keys.hold(content, grant);
         modify(&mut server, admin, request(MODIFY_SAVE_TO_DISK));
-        assert!(server.saved_files.contains_key("p"));
-        let _ = std::fs::remove_dir_all(folder);
+        assert!(server.custody["p"].contains("basis-keys-v1"));
+        drain_outbox(&server);
+        // C# fails here too: the text for the keys begins with a character XML cannot hold.
+        modify(&mut server, admin, request(MODIFY_SAVE_TO_DISK));
+        assert!(told(&server, admin).0.starts_with("Could not save"));
+        assert!(server.saved_files.is_empty() && !folder.exists());
     }
 
     #[test]

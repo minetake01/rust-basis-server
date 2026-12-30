@@ -60,9 +60,10 @@ pub fn save(item: &ServerLibraryItem) -> std::io::Result<String> {
     ]
     .join("\n  ");
     let kind = "BasisDefaultLibraryConfiguration";
-    let xml =
+    let document =
         format!("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<{kind}>\n  {fields}\n</{kind}>");
-    std::fs::write(folder.join(&name), xml)?;
+    xml::check(&document)?;
+    std::fs::write(folder.join(&name), document)?;
     Ok(name)
 }
 

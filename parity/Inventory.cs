@@ -1,5 +1,6 @@
 using System.Reflection;
 using Basis.Network.Core;
+using Basis.Network.Server.Generic;
 using static BasisNetworkCore.Serializable.SerializableBasis;
 using static SerializableBasis;
 
@@ -35,7 +36,13 @@ public static class Inventory
             if (BasisServerMessageRegistry.ResolveCore((byte)channel) != null) all.Add(ChannelName((byte)channel));
         foreach (var (channel, kinds) in Kinds)
             foreach (var kind in kinds.Values) all.Add($"{ChannelName(channel)} {kind}");
-        foreach (var name in Plugins.Values) all.Add($"plugin {name}");
+        foreach (var name in Plugins.Values)
+        {
+            if (!PluginKinds.TryGetValue(name, out var kinds)) throw new InvalidOperationException($"The official server has a new plugin message: tell Inventory.PluginKinds where the operations of {name} are.");
+            foreach (var kind in kinds.Values) all.Add($"plugin {name} {kind}");
+        }
+        foreach (var (name, kinds) in SharedMedia)
+            foreach (var kind in kinds.Values) all.Add($"{name} {kind}");
         foreach (var type in Enum.GetNames<ContentShareType>()) all.Add($"share {type}");
         foreach (var op in Prefixed("JiggleGrabOp_").Values) all.Add($"jiggle {op}");
         foreach (var op in Prefixed("CameraPuckShareOp_").Values) all.Add($"puck {op}");
@@ -44,8 +51,22 @@ public static class Inventory
         return all;
     }
 
+    /// Records a message about shared pictures or clips, which travel as scene data under a name.
+    public static void NoteMedia(HashSet<string> coverage, string name, byte[] payload)
+    {
+        // [index:2][count:2][recipients][operation]
+        int at = 4 + 2 * BitConverter.ToUInt16(payload, 2);
+        lock (coverage)
+            if (SharedMedia.TryGetValue(name, out var kinds) && payload.Length > at && kinds.TryGetValue(payload[at], out var kind)) coverage.Add($"{name} {kind}");
+    }
+
     /// Records what an actual message exercises. Coverage cannot be claimed any other way.
     public static void Note(HashSet<string> coverage, byte channel, byte[] payload)
+    {
+        lock (coverage) NoteLocked(coverage, channel, payload);
+    }
+
+    private static void NoteLocked(HashSet<string> coverage, byte channel, byte[] payload)
     {
         coverage.Add(ChannelName(channel));
         var reader = new NetDataReader(payload);
@@ -78,7 +99,7 @@ public static class Inventory
                     if (Strategies.TryGetValue(load.LoadStrategy, out var strategy)) coverage.Add($"load {strategy}");
                     break;
                 case >= BasisNetworkCommons.PluginReliableChannel when Plugins.TryGetValue(BitConverter.ToUInt16(payload), out var plugin):
-                    coverage.Add($"plugin {plugin}");
+                    coverage.Add($"plugin {plugin} {PluginKinds[plugin][payload[plugin == BasisScreenShareProtocol.MediaMessage ? 6 : 2]]}");
                     break;
             }
         }
@@ -87,6 +108,23 @@ public static class Inventory
             // Deliberately malformed messages exercise the channel, not a particular kind.
         }
     }
+
+    /// Every operation, also those only the server sends: a client may send them all the same.
+    private static readonly Dictionary<string, Dictionary<byte, string>> PluginKinds = new()
+    {
+        [BasisContentKeyProtocol.MessageName] = Named(typeof(BasisContentKeyProtocol), "Op", ""),
+        [BasisAvatarHostProtocol.MessageName] = Named(typeof(BasisAvatarHostProtocol), "Op", ""),
+        [BasisPredownloadProtocol.MessageName] = Named(typeof(BasisPredownloadProtocol), "Op", ""),
+        [BasisScreenShareProtocol.ControlMessage] = Named(typeof(BasisScreenShareProtocol), "", "Sub"),
+        [BasisScreenShareProtocol.MediaMessage] = Named(typeof(BasisScreenShareProtocol), "Kind", ""),
+    };
+    private static readonly Dictionary<string, Dictionary<byte, string>> SharedMedia = new()
+    {
+        [BasisNetworkImageCache.ImageManagerIdentifier] = Named(typeof(BasisNetworkImageCache), "Op", ""),
+        [BasisNetworkClipCache.ClipShareIdentifier] = Named(typeof(BasisNetworkClipCache), "Op", ""),
+    };
+
+    private static Dictionary<byte, string> Named(Type type, string prefix, string suffix) => Constants<byte>(type, prefix, suffix).ToDictionary(c => c.Value, c => c.Name);
 
     private static readonly Dictionary<byte, string> ModifyOps = Constants<byte>(typeof(ModifyResource), "Op", "").ToDictionary(c => c.Value, c => c.Name);
     private static readonly Dictionary<byte, string> Strategies = Constants<byte>(typeof(BasisPredownloadProtocol), "Strategy", "")
@@ -99,7 +137,7 @@ public static class Inventory
         Constants<byte>(typeof(BasisNetworkCommons), prefix, "").ToDictionary(c => c.Value, c => c.Name);
 
     private static IEnumerable<(string Name, T Value)> Constants<T>(Type type, string prefix, string suffix) =>
-        type.GetFields(BindingFlags.Public | BindingFlags.Static)
+        type.GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)
             .Where(f => f.IsLiteral && f.FieldType == typeof(T) && f.Name.StartsWith(prefix) && f.Name.EndsWith(suffix))
             .Select(f => (f.Name, (T)f.GetRawConstantValue()!));
 }

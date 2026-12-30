@@ -11,7 +11,7 @@ namespace Parity;
 
 public sealed record Scenario(string Name, Action<World> Run, Dictionary<string, string> Settings);
 
-public static class Scenarios
+public static partial class Scenarios
 {
     public static readonly List<Scenario> All = new();
 
@@ -32,7 +32,9 @@ public static class Scenarios
         Objects();
         Sharing();
         Administration();
-        Plugins();
+        PluginMessages();
+        SharedMedia();
+        Restarts();
         Http();
     }
 
@@ -197,6 +199,8 @@ public static class Scenarios
             foreach (float meters in new[] { 1f, 15f, 30f, 100f })
                 w.Move($"alice at {meters} m", () => { alice.Send(N.PlayerAvatarHighChannel, Sequenced, ++seq, Pose.At(meters, 5)); bob.Send(N.PlayerAvatarHighChannel, Sequenced, seq, Pose.At(0)); });
             byte[] extra = [1, 0, 2, 1, 0xAA, 0xBB];
+            // At 100 m updates are seconds apart; the last one must not run into the next step.
+            w.PumpFor(3000);
             w.Move("with additional data", () => alice.Send(N.PlayerAvatarHighAdditionalChannel, Sequenced, ++seq, Pose.At(2, 6), extra));
             var still = Pose.At(2, 6);
             var target = Pose.At(3, 9);
@@ -483,6 +487,9 @@ public static class Scenarios
             void Store(Client from, BasisStorageOp op, string scope = "game", string key = "score", byte[]? value = null) =>
                 from.Send(N.StorageChannel, ReliableOrdered, Wire(writer => BasisStorageProtocol.WriteRequest(writer, new BasisStorageRequest { Op = op, RequestId = ++id, Scope = scope, Key = key, Value = value })));
             w.Step("get nothing", () => Store(alice, BasisStorageOp.Get));
+            w.Step("delete nothing", () => Store(alice, BasisStorageOp.Delete));
+            w.Step("cut short", () => alice.Send(N.StorageChannel, ReliableOrdered, BasisStorageOp.Set, u(99), u(4)));
+            w.Step("unanswerable", () => alice.Send(N.StorageChannel, ReliableOrdered, b(77), u(99), u(4)));
             w.Step("set", () => Store(alice, BasisStorageOp.Set, value: [1, 2, 3]));
             w.Step("get", () => Store(alice, BasisStorageOp.Get));
             w.Step("another player's view", () => Store(bob, BasisStorageOp.Get));
@@ -646,10 +653,12 @@ public static class Scenarios
         });
         Add("statistics", w =>
         {
-            var (admin, _, _) = w.Crowd();
-            admin.Send(N.ServerStatisticsChannel, ReliableOrdered, true);
-            w.PumpFor(800);
-            w.Record("answer arrives", [$"{admin.Take().Count} message(s)"]);
+            var (admin, alice, _) = w.Crowd();
+            w.Step("without permission", () => alice.Send(N.ServerStatisticsChannel, ReliableOrdered, true));
+            w.Step("first", () => admin.Send(N.ServerStatisticsChannel, ReliableOrdered, true));
+            w.Step("chat", () => alice.Send(N.ChatChannel, ReliableOrdered, u(2), Encoding.UTF8.GetBytes("hi"), true));
+            w.Step("second", () => admin.Send(N.ServerStatisticsChannel, ReliableOrdered, true));
+            w.Step("off", () => admin.Send(N.ServerStatisticsChannel, ReliableOrdered, false));
         });
     }
 
@@ -658,46 +667,6 @@ public static class Scenarios
         AdminRequestMode.UnBan, AdminRequestMode.EnableAnnounceMode, AdminRequestMode.DisableAnnounceMode, AdminRequestMode.EnableShoutMode,
         AdminRequestMode.DisableShoutMode, AdminRequestMode.GetMuteState, AdminRequestMode.RequestAllLogs,
     ];
-
-    // ------------------------------------------------------------------ plugin messages
-
-    private static void Plugins()
-    {
-        var id = Enumerable.Range(1, 16).Select(i => (byte)i).ToArray();
-        var key = Enumerable.Repeat((byte)5, 32).ToArray();
-        Add("content keys", w =>
-        {
-            var (_, alice, bob) = w.Crowd();
-            const string name = BasisContentKeyProtocol.MessageName;
-            w.Step("own", () => alice.SendPlugin(name, BasisContentKeyProtocol.OpOwn, id, id));
-            w.Step("bob asks", () => bob.SendPlugin(name, BasisContentKeyProtocol.OpRequest, 7u, u(1), id, key));
-            w.Step("ask for something unknown", () => bob.SendPlugin(name, BasisContentKeyProtocol.OpRequest, 8u, u(1), key[..16], key));
-            w.Step("drop", () => alice.SendPlugin(name, BasisContentKeyProtocol.OpDrop, u(1), id));
-            w.Step("unknown operation", () => alice.SendPlugin(name, b(99)));
-        });
-        Add("avatar hosting", w =>
-        {
-            var (_, alice, bob) = w.Crowd();
-            const string name = BasisAvatarHostProtocol.MessageName;
-            w.Step("offer", () => alice.SendPlugin(name, BasisAvatarHostProtocol.OpOffer, id, 100L.ToBytes(), b(0)));
-            w.Step("request", () => bob.SendPlugin(name, BasisAvatarHostProtocol.OpRequest, id, 0L.ToBytes(), 100));
-            w.Step("withdraw", () => alice.SendPlugin(name, BasisAvatarHostProtocol.OpWithdraw, id));
-        });
-        Add("screen share", w =>
-        {
-            var (_, alice, bob) = w.Crowd();
-            w.Step("start", () => alice.SendPlugin(BasisScreenShareProtocol.ControlMessage, BasisScreenShareProtocol.StartSub, u(1280), u(720), b(30), false, "Desk", 0f, 1f, 2f, 0f, 0f, 0f, 1f, 1f));
-            w.Step("late arrival", () => w.Arrive("carol", World.Carol));
-            w.Step("frame", () => alice.SendPlugin(BasisScreenShareProtocol.MediaMessage, 1u, b(0), b(1), u(0), u(1), 0L.ToBytes(), 3, new byte[] { 1, 2, 3 }));
-            w.Step("stop", () => alice.SendPlugin(BasisScreenShareProtocol.ControlMessage, BasisScreenShareProtocol.StopSub));
-        });
-        Add("predownload progress", w =>
-        {
-            var (_, alice, _) = w.Crowd();
-            w.Step("done", () => alice.SendPlugin(BasisPredownloadProtocol.MessageName, BasisPredownloadProtocol.OpDone, "https://a/world"));
-            w.Step("status", () => alice.SendPlugin(BasisPredownloadProtocol.MessageName, BasisPredownloadProtocol.OpStatus, "none"));
-        });
-    }
 
     // ------------------------------------------------------------------ HTTP
 

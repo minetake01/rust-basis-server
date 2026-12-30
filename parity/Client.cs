@@ -49,6 +49,10 @@ public sealed class Client
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private readonly HashSet<string> _coverage;
     private readonly Dictionary<ushort, BasisMessageDescriptor> _plugins = new();
+    /// Names the server has given a number.
+    private readonly Dictionary<int, string> _names = new();
+    /// Reads plugin messages before they are recorded.
+    public Action<string, byte[]>? OnPlugin;
 
     public Client(string name, Identity identity, int port, string password, HashSet<string> coverage, string platform = "WindowsPlayer")
     {
@@ -93,6 +97,8 @@ public sealed class Client
     {
         var payload = Payload.Of(fields);
         if (LoggedIn) Inventory.Note(_coverage, channel, payload);
+        if (LoggedIn && channel is BasisNetworkCommons.SceneChannel or BasisNetworkCommons.DirectSceneServerChannel && payload.Length >= 4 && _names.TryGetValue(BitConverter.ToUInt16(payload), out var name))
+            Inventory.NoteMedia(_coverage, name, payload);
         Peer.Send(payload, channel, method);
     }
 
@@ -103,6 +109,20 @@ public sealed class Client
             Send(plugin.Value.Channel, BasisNetworkCommons.GetDeliveryForPluginChannel(plugin.Value.Channel), [plugin.Key, .. fields]);
     }
 
+    /// Tells the server which plugin messages this client takes.
+    public void Subscribe(params string[] names)
+    {
+        var ids = _plugins.Where(p => names.Contains(p.Value.Name)).Select(p => p.Key).Order().ToArray();
+        Send(BasisNetworkCommons.RegistryControlChannel, DeliveryMethod.ReliableOrdered, [BasisNetworkCommons.RegistrySub_Subscribe, (ushort)ids.Length, .. ids.Cast<object>()]);
+    }
+
+    /// Sends a message about shared media; without recipients to everybody.
+    public void Share(string name, ushort[] recipients, params object[] fields)
+    {
+        int index = _names.First(n => n.Value == name).Key;
+        Send(BasisNetworkCommons.SceneChannel, DeliveryMethod.ReliableOrdered, [(ushort)index, (ushort)recipients.Length, .. recipients.Cast<object>(), .. fields]);
+    }
+
     public int Pending => _received.Count;
 
     /// Channels whose messages say one thing about one object each. Where several objects change at
@@ -110,7 +130,7 @@ public sealed class Client
     private static readonly HashSet<int> Unordered =
     [
         BasisNetworkCommons.LoadResourceChannel, BasisNetworkCommons.UnloadResourceChannel, BasisNetworkCommons.ChangeCurrentOwnerRequestChannel,
-        BasisNetworkCommons.ContentShareChannel, BasisNetworkCommons.CameraPIPStateChannel,
+        BasisNetworkCommons.ContentShareChannel, BasisNetworkCommons.CameraPIPStateChannel, BasisNetworkCommons.ModifyResourceChannel,
     ];
 
     /// Messages since the last call, grouped by channel. Order within a channel is kept; between
@@ -143,6 +163,13 @@ public sealed class Client
             }
             var body = reader.GetRemainingBytes();
             if (ReadPoses(channel, body)) return;
+            if (channel == BasisNetworkCommons.netIDAssignChannel)
+            {
+                var assigned = new NetDataReader(body);
+                var name = assigned.GetString();
+                _names[assigned.GetUShort()] = name;
+            }
+            if (channel >= BasisNetworkCommons.PluginReliableChannel && body.Length > 2 && _plugins.TryGetValue(BitConverter.ToUInt16(body), out var plugin)) OnPlugin?.Invoke(plugin.Name, body[2..]);
             foreach (var line in Describe(channel, body)) _received.Add((channel, $"{Inventory.ChannelName(channel)}/{method} {line}"));
         }
         finally
@@ -185,6 +212,10 @@ public sealed class Client
                 return about.GetPermissions().Order(StringComparer.Ordinal).Select(p => $"may {p}").Prepend(
                     $"{who.playerUUID} \"{who.playerDisplayName}\" {who.playerPlatform} interval={about.SyncInterval}x{about.BaseMultiplier}+{about.IncreaseRate}<{about.SlowestSendRate} limit={about.PeerLimit} "
                     + $"delta={about.UplinkDeltaEnabled} images={about.ImageShareEgressMegabitsPerSecond}/{about.ImagePickupRangeMeters} server={about.ServerUUID} bits={Convert.ToHexString(about.PermissionsBitset)} left={reader.AvailableBytes}");
+            case BasisNetworkCommons.ChangeCurrentOwnerRequestChannel:
+                var owned = new List<string>();
+                while (reader.AvailableBytes > 0) owned.Add($"player {reader.GetUShort()} owns {reader.GetString()}");
+                return owned;
             case BasisNetworkCommons.NetIDAssignsChannel:
                 var ids = new List<string>();
                 for (int count = reader.GetUShort(); count > 0; count--) ids.Add($"{reader.GetString()} = {reader.GetUShort()}");
@@ -206,13 +237,27 @@ public sealed class Client
                     for (int count = reader.GetInt(); count > 0; count--) rights.Add($"{kind} {reader.GetString()} [{Names()}] [{Names()}]");
                 return rights.Order(StringComparer.Ordinal);
             case >= BasisNetworkCommons.PluginReliableChannel when body.Length >= 2 && _plugins.TryGetValue(BitConverter.ToUInt16(body), out var known):
-                return [$"{known.Name} {Text.Bytes(body[2..])}"];
+                return [$"{known.Name} {(known.Name == BasisContentKeyProtocol.MessageName ? KeyMessage(body[2..]) : Text.Bytes(body[2..]))}"];
+            case BasisNetworkCommons.ServerStatisticsChannel:
+                var figures = BasisNetworkServer.BasisNetworking.BasisNetworkStatistics.Snapshot.Decode(body);
+                return [$"traffic in: {Channels(figures.PerIndex.Keys)} out: {Channels(figures.OutPerIndex.Keys)}"];
             case BasisNetworkCommons.DisconnectionChannel:
                 return body.Chunk(2).Select(id => $"player {BitConverter.ToUInt16(id)} left");
             default:
                 return [Text.Bytes(body)];
         }
     }
+
+    /// How much was sent depends on timing, on which channels does not.
+    private static string Channels(IEnumerable<byte> channels) => string.Join(",", channels.Order().Select(Inventory.ChannelName).Where(name => !name.Contains("Avatar")));
+
+    /// Keys, nonces and what is sealed with them are random.
+    private static string KeyMessage(byte[] body) => body[0] switch
+    {
+        BasisContentKeyProtocol.OpRequest => $"asked by {BitConverter.ToUInt16(body, 1)} #{BitConverter.ToUInt32(body, 3)} for {Convert.ToHexString(body, 7, 16)}",
+        BasisContentKeyProtocol.OpGrant => $"granted by {BitConverter.ToUInt16(body, 1)} #{BitConverter.ToUInt32(body, 3)}: {Convert.ToHexString(body, 7, 16)}, {body.Length} bytes",
+        _ => Text.Bytes(body),
+    };
 
     // ---- avatar movement: servers may pick keyframes, deltas and bundles freely, so the pose the
     // ---- official codecs reconstruct is what gets compared.

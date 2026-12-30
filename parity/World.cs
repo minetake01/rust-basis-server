@@ -21,7 +21,9 @@ public sealed partial class World : IDisposable
     public readonly List<(string Step, List<string> Seen)> Transcript = new();
     public readonly HashSet<string> Coverage;
     private readonly List<Client> _clients = new();
-    private readonly Process _process;
+    private readonly Servers _servers;
+    private readonly Dictionary<string, string> _settings;
+    private Process _process;
     private readonly StringBuilder _log = new();
     private readonly int _quiet;
 
@@ -31,17 +33,34 @@ public sealed partial class World : IDisposable
         Directory = directory;
         Coverage = coverage;
         _quiet = quiet;
-        var start = new ProcessStartInfo { RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true, UseShellExecute = false, WorkingDirectory = directory };
+        _servers = servers;
+        _settings = settings;
+        _process = Start(kind);
+    }
+
+    /// Stops the server and lets another one, of either kind, go on with its files.
+    public void Restart(Kind? kind = null)
+    {
+        Stop();
+        _clients.Clear();
+        _process = Start(kind ?? Kind);
+    }
+
+    private Process Start(Kind kind)
+    {
+        lock (_log) _log.AppendLine($"---- {kind}");
+        int before = ServerLog.Length;
+        var start = new ProcessStartInfo { RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true, UseShellExecute = false, WorkingDirectory = Directory };
         if (kind == Kind.CSharp)
         {
-            Servers.Copy(servers.CSharp, directory);
             start.FileName = "dotnet";
-            start.ArgumentList.Add(Path.Combine(directory, "BasisNetworkConsole.dll"));
+            start.ArgumentList.Add(Path.Combine(Directory, "BasisNetworkConsole.dll"));
+            if (!File.Exists(start.ArgumentList[0])) Servers.Copy(_servers.CSharp, Directory);
         }
         else
         {
-            start.FileName = Path.Combine(directory, Path.GetFileName(servers.Rust));
-            File.Copy(servers.Rust, start.FileName);
+            start.FileName = Path.Combine(Directory, Path.GetFileName(_servers.Rust));
+            if (!File.Exists(start.FileName)) File.Copy(_servers.Rust, start.FileName);
             start.ArgumentList.Add("--no-control");
         }
         var environment = new Dictionary<string, string>
@@ -49,25 +68,27 @@ public sealed partial class World : IDisposable
             ["SetPort"] = $"{Port}", ["Password"] = Password, ["ServerUUID"] = ServerId, ["BasisFirstAdmin"] = Admin.Did,
             ["HealthCheckHost"] = "127.0.0.1", ["HealthCheckPort"] = $"{HealthPort}", ["PortMapping"] = "false", ["EnableConsole"] = "false",
             ["ApiEnabled"] = "true", ["ApiHost"] = "127.0.0.1", ["ApiPort"] = $"{ApiPort}", ["ApiKey"] = ApiKey, ["BASIS_CONTROL_SOCKET"] = "off",
+            ["VideoClipCacheDirectory"] = Path.Combine(Directory, "clips"),
         };
-        foreach (var (name, value) in environment.Concat(settings)) start.Environment[name] = value;
-        _process = Process.Start(start)!;
-        _process.OutputDataReceived += (_, e) => Log(e.Data);
-        _process.ErrorDataReceived += (_, e) => Log(e.Data);
-        _process.BeginOutputReadLine();
-        _process.BeginErrorReadLine();
+        foreach (var (name, value) in environment.Concat(_settings)) start.Environment[name] = value;
+        var process = Process.Start(start)!;
+        process.OutputDataReceived += (_, e) => Log(e.Data);
+        process.ErrorDataReceived += (_, e) => Log(e.Data);
+        process.BeginOutputReadLine();
+        process.BeginErrorReadLine();
         var clock = Stopwatch.StartNew();
-        while (!ServerLog.Contains("Server Worker Threads Booted"))
+        while (ServerLog.IndexOf("Server Worker Threads Booted", before, StringComparison.Ordinal) < 0)
         {
-            if (!_process.HasExited && clock.Elapsed < TimeSpan.FromSeconds(60))
+            if (!process.HasExited && clock.Elapsed < TimeSpan.FromSeconds(60))
             {
                 Thread.Sleep(20);
                 continue;
             }
-            Dispose();
+            if (!process.HasExited) process.Kill(true);
             throw new InvalidOperationException($"{kind} server did not start:\n{ServerLog}");
         }
         Thread.Sleep(300);
+        return process;
     }
 
     public string ServerLog { get { lock (_log) return _log.ToString(); } }
@@ -157,7 +178,14 @@ public sealed partial class World : IDisposable
         return true;
     }
 
-    public void PumpFor(int milliseconds) => PumpUntil(() => false, milliseconds);
+    /// Also turns a few times on a machine too busy to do so in time: what is sent before must have
+    /// left before anything else is.
+    public void PumpFor(int milliseconds)
+    {
+        int turns = 0;
+        var clock = Stopwatch.StartNew();
+        while (turns++ < 8 || clock.ElapsedMilliseconds < milliseconds) Pump();
+    }
 
     private void Settle()
     {
@@ -179,39 +207,42 @@ public sealed partial class World : IDisposable
         Thread.Sleep(2);
     }
 
-    /// A port free for both UDP and TCP that no other world of this process was given.
+    /// A port free for both UDP and TCP that no other world of this process was given. Below those
+    /// the system hands out by itself, so that nobody takes it before the server does.
     private static int FreePort()
     {
         while (true)
         {
-            using var udp = new UdpClient(new IPEndPoint(IPAddress.Any, 0));
-            int port = ((IPEndPoint)udp.Client.LocalEndPoint!).Port;
+            int port = Interlocked.Increment(ref _lastPort);
             try
             {
+                using var udp = new UdpClient(new IPEndPoint(IPAddress.Any, port));
                 using var tcp = new TcpListener(IPAddress.Any, port);
                 tcp.Start();
+                return port;
             }
-            catch (SocketException)
+            catch (SocketException) when (port < 32_000)
             {
-                continue;
             }
-            lock (GivenPorts) if (GivenPorts.Add(port)) return port;
         }
     }
 
-    private static readonly HashSet<int> GivenPorts = new();
+    private static int _lastPort = 20_000;
 
-    public void Dispose()
+    private void Stop()
     {
         if (!_process.HasExited) _process.Kill(true);
         _process.WaitForExit();
         foreach (var client in _clients) if (!client.Disconnected) client.Leave();
     }
+
+    public void Dispose() => Stop();
 }
 
 public sealed record HttpResult(int Status, string Allow, string Body)
 {
-    public override string ToString() => World.Mask($"{Status} allow=[{Allow}] {Normal(Body)}");
+    // Ids are masked first: lists are sorted by what remains.
+    public override string ToString() => $"{Status} allow=[{Allow}] {Normal(World.Mask(Body))}";
 
     /// JSON may escape characters and write numbers differently, and lists have no fixed order.
     private static string Normal(string body)

@@ -37,6 +37,20 @@ pub fn element(name: &str, value: &str) -> String {
     format!("<{name}>{value}</{name}>")
 }
 
+/// Whether XML can hold a text at all: most control characters have no place in it. .NET refuses
+/// to write them, and one file with them keeps C# from loading any in the same folder.
+pub fn check(xml: &str) -> std::io::Result<()> {
+    let bad = |c: char| c < ' ' && !matches!(c, '\t' | '\n' | '\r');
+    if xml.contains(|c: char| bad(c) || matches!(c, '\u{FFFE}' | '\u{FFFF}')) {
+        let message = "There was an error generating the XML document.";
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            message,
+        ));
+    }
+    Ok(())
+}
+
 /// A list as .NET's `XmlSerializer` writes it: `ArrayOf{kind}` with one record per item.
 pub fn list(kind: &str, records: impl Iterator<Item = Vec<String>>) -> String {
     let mut xml = format!("<?xml version=\"1.0\"?>\n<ArrayOf{kind}>\n");
