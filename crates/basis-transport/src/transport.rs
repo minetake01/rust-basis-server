@@ -1,11 +1,16 @@
 use crate::allowlist::AllowList;
+use crate::avatar_hosting::{self, Hosting};
+use crate::bee::KeyMaker;
 use crate::bundle_queue::{BundleQueue, Bundling};
+use crate::connect_guard::{self, ConnectGuard};
 use crate::content_keys;
 use crate::inbound::Inbound;
 use crate::moderation::BanStore;
 use crate::mutes::MuteStore;
 use crate::peer_ids::PeerIds;
 use crate::reliable::{Fragments, Receiver, RoundTrip, Sender};
+use crate::storage::{self, Storage};
+use crate::traffic::Traffic;
 use basis_avatar::repack;
 use basis_config::ServerConfig;
 use basis_health::{HealthConfig, HealthStats};
@@ -24,12 +29,19 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod admin;
 mod avatars;
+mod clips;
 mod events;
+mod hosting;
+mod images;
 mod library;
 mod login;
 mod logs;
 mod objects;
+mod preloads;
 mod relays;
+mod saved;
+mod screen_share;
+mod storing;
 
 use login::HEADLESS_DISALLOWED;
 use relays::{RELIABLE_ORDERED, UNRELIABLE};
@@ -37,6 +49,7 @@ use relays::{RELIABLE_ORDERED, UNRELIABLE};
 const PROP_UNRELIABLE: u8 = 0;
 const PROP_CHANNELED: u8 = 1;
 const PROP_COMPACT_MERGED: u8 = 18;
+const PROP_CONNECT_COOKIE: u8 = 19;
 const PROP_ACK: u8 = 2;
 const PROP_PING: u8 = 3;
 const PROP_PONG: u8 = 4;
@@ -57,9 +70,6 @@ const UNRELIABLE_HEADER: usize = 2;
 const FRAGMENT_HEADER: usize = 6;
 /// C# `NetworkIntervalPoll`: how often resends, pings and timeouts are looked at.
 const UPDATE_INTERVAL: Duration = Duration::from_millis(15);
-/// C# `LNLTransportConfig.DisconnectTimeout` and `MaxQueuedReliableMegabytesPerPeer`.
-const DISCONNECT_TIMEOUT: Duration = Duration::from_secs(30);
-const MAX_QUEUED_RELIABLE_BYTES: usize = 128 * 1024 * 1024;
 
 fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
     let dx = a[0] - b[0];
@@ -172,6 +182,8 @@ struct Peer {
     preauth_drops: u32,
     errors: u32,
     did: String,
+    /// Protocol version of the client.
+    version: u16,
     metadata: ClientMetadata,
     capabilities: u8,
     /// C# `ClientAvatarChangeMessage`, for players who join later.
@@ -190,6 +202,12 @@ struct Peer {
     scene_egress: relays::Egress,
     avatar_egress: relays::Egress,
     image_egress: relays::Egress,
+    /// What they shared is to stay when they leave.
+    keeps_media: bool,
+    /// Kicked or banned, so nothing of theirs stays.
+    expelled: bool,
+    /// Storage requests without an answer yet.
+    storing: usize,
     next_fragment_id: u16,
     senders: HashMap<u8, Sender>,
     receivers: HashMap<u8, Receiver>,
@@ -213,6 +231,7 @@ impl Peer {
             preauth_drops: 0,
             errors: 0,
             did: String::new(),
+            version: 0,
             metadata: ClientMetadata::default(),
             capabilities: 0,
             avatar_change: vec![0; 4 + BODY_FIT_BYTES],
@@ -226,12 +245,23 @@ impl Peer {
             scene_egress: Default::default(),
             avatar_egress: Default::default(),
             image_egress: Default::default(),
+            keeps_media: false,
+            expelled: false,
+            storing: 0,
             next_fragment_id: 0,
             senders: HashMap::new(),
             receivers: HashMap::new(),
             fragments: Fragments::default(),
             round_trip: RoundTrip::new(now),
         }
+    }
+}
+
+/// As a limit in bytes; zero or less means none.
+fn megabytes(count: i32) -> usize {
+    match count {
+        1.. => count as usize * 1024 * 1024,
+        _ => usize::MAX,
     }
 }
 
@@ -353,12 +383,25 @@ fn load_blocked_words(config: &ServerConfig) -> Vec<String> {
     words
 }
 
+/// A connection the server has ended, until the client confirms it.
+struct Closing {
+    packet: Vec<u8>,
+    connect_time: i64,
+    repeat_at: Instant,
+    until: Instant,
+}
+
+/// How often a disconnect is repeated.
+const CLOSING_INTERVAL: Duration = Duration::from_millis(300);
+
 pub struct Server {
     socket: UdpSocket,
     /// Also holds the current state of every lock and limit an admin can change.
     config: ServerConfig,
     peers: HashMap<SocketAddr, Peer>,
     peer_ids: PeerIds,
+    connect_guard: ConnectGuard,
+    closing: HashMap<SocketAddr, Closing>,
     admissions: u64,
     // Rights and moderation.
     permissions: basis_permissions::PermissionStore,
@@ -387,16 +430,36 @@ pub struct Server {
     bundle_queue: BundleQueue,
     cameras: HashMap<u16, relays::Camera>,
     spheres: HashMap<String, relays::Sphere>,
-    resources: HashMap<String, Vec<u8>>,
-    sync_loads: HashMap<String, objects::SyncLoad>,
+    resources: HashMap<String, Resource>,
+    sync_loads: HashMap<String, preloads::SyncLoad>,
+    predownloads: preloads::Predownloads,
+    /// Where objects that outlive a restart are, and the file of each.
+    saved_folder: Option<PathBuf>,
+    saved_files: HashMap<String, PathBuf>,
     /// World switches waiting for their delay.
-    delayed_worlds: Vec<(Instant, WorldResource)>,
+    delayed_worlds: Vec<(Instant, Resource)>,
     ownership: HashMap<String, u16>,
     net_ids: HashMap<String, u16>,
     net_id_counts: HashMap<String, usize>,
     library: Vec<ServerLibraryItem>,
+    /// The library as clients get it, once somebody has asked.
+    library_message: Option<Vec<u8>>,
+    screens: HashMap<u16, screen_share::Session>,
+    images: images::Images,
+    clips: clips::Clips,
+    hosting: Hosting,
+    /// Players who can hand over avatars directly.
+    direct_hosts: HashSet<u16>,
+    /// Open requests for an avatar: who asks, whom, and for which one.
+    share_asks: HashMap<(u16, u16, String), Instant>,
+    storage: Option<Storage>,
     p2p: basis_p2p::Broker,
     content_keys: content_keys::ContentKeys,
+    key_maker: KeyMaker,
+    key_fetches: HashMap<u32, saved::KeyFetch>,
+    /// What objects were loaded with. Clients only learn that the server has the keys.
+    custody: HashMap<String, String>,
+    traffic: Traffic,
     // Shared with the health endpoint, the REST API and basisctl.
     stats: Arc<HealthStats>,
     telemetry: basis_telemetry::Telemetry,
@@ -487,6 +550,8 @@ impl Server {
             socket,
             peers: HashMap::new(),
             peer_ids: PeerIds::default(),
+            connect_guard: ConnectGuard::default(),
+            closing: HashMap::new(),
             admissions: 0,
             permissions,
             permissions_file,
@@ -516,13 +581,28 @@ impl Server {
             spheres: HashMap::new(),
             resources: HashMap::new(),
             sync_loads: HashMap::new(),
+            predownloads: Default::default(),
+            saved_folder: Some(saved::default_folder()),
+            saved_files: HashMap::new(),
             delayed_worlds: Vec::new(),
             ownership: HashMap::new(),
             net_ids: HashMap::new(),
             net_id_counts: HashMap::new(),
             library,
+            library_message: None,
+            screens: HashMap::new(),
+            images: Default::default(),
+            clips: Default::default(),
+            hosting: Hosting::default(),
+            direct_hosts: HashSet::new(),
+            share_asks: HashMap::new(),
+            storage: storing::open(&config),
             p2p: basis_p2p::Broker::default(),
             content_keys: Default::default(),
+            key_maker: KeyMaker::default(),
+            key_fetches: HashMap::new(),
+            custody: HashMap::new(),
+            traffic: Traffic::default(),
             stats,
             telemetry,
             visitors,
@@ -540,15 +620,12 @@ impl Server {
             test_outbox: Mutex::new(Vec::new()),
         };
         if !server.config.initial_world_url.is_empty() {
-            let world = WorldResource {
-                net_id: "world-initial".into(),
-                url: server.config.initial_world_url.clone(),
-                password: server.config.initial_world_password.clone(),
-                persistent: true,
-                strategy: 0,
-            };
-            server.load_server_world(&world);
+            let c = &server.config;
+            let (url, password) = (&c.initial_world_url, &c.initial_world_password);
+            let world = Resource::by_server("world-initial", url, password, true, 0);
+            server.load_resource(world, content_keys::SERVER);
         }
+        server.load_saved_resources();
         Ok(server)
     }
 
@@ -576,15 +653,17 @@ impl Server {
 
     fn reap_stale_peers(&mut self) {
         let now = Instant::now();
+        let timeout = Duration::from_millis(self.config.disconnect_timeout_ms.max(0) as u64);
+        let most = megabytes(self.config.max_queued_reliable_megabytes);
         let stale: Vec<(SocketAddr, u16)> = self
             .peers
             .values()
             .filter(|peer| {
                 let queued: usize = peer.senders.values().map(Sender::queued_bytes).sum();
                 peer.authenticated
-                    && (now.duration_since(peer.last_seen) > DISCONNECT_TIMEOUT
+                    && (now.duration_since(peer.last_seen) > timeout
                         || peer.fragments.exceeded()
-                        || queued > MAX_QUEUED_RELIABLE_BYTES)
+                        || queued > most)
             })
             .map(|peer| (peer.endpoint, peer.id))
             .collect();
@@ -635,12 +714,27 @@ impl Server {
         info!("Peer removed: {id}");
         let signals = self.p2p.remove_peer(id);
         self.send_signals(signals);
-        let messages = self.content_keys.remove_peer(id);
-        self.send_plugin_messages(messages);
+        let keeps = self.config.keep_shared_media_on_leave || peer.keeps_media;
+        let heir = self.heir().filter(|_| keeps && !peer.expelled);
+        self.leave_images(id, heir);
+        self.leave_clips(id, heir);
+        self.leave_hosting(id);
+        self.content_keys.remove_peer(id);
+        self.flush_keys();
+        self.leave_screens(id);
+        if let Some(storage) = self.storage.as_ref().filter(|_| peer.verified) {
+            storage.forget(&peer.did);
+        }
         self.release_player_relays(id);
         self.release_player_objects(&peer.did, id);
         self.broadcast_reliable_all(DISCONNECTION_CHANNEL, &id.to_le_bytes());
         info!("Player {id} removed and cleaned up.");
+    }
+
+    /// Who inherits what a leaver had: whoever has been here longest.
+    fn heir(&self) -> Option<u16> {
+        let here = self.peers.values().filter(|peer| peer.authenticated);
+        here.min_by_key(|peer| peer.admitted).map(|peer| peer.id)
     }
 
     /// C# `RejectWithReason(NetPeer)`: disconnects a peer that had been accepted.
@@ -692,13 +786,17 @@ impl Server {
                 self.update_cameras(iteration);
                 self.expire_spheres(iteration);
                 self.reap_stale_peers();
+                self.repeat_disconnects(iteration);
+                self.update_downloads(iteration);
+                self.update_keys(iteration);
+                self.update_images(iteration);
+                self.update_clips(iteration);
+                self.flush_hosting();
+                self.update_storage(iteration);
             }
             self.update_avatars(iteration);
             self.reap_auth_timeouts();
             self.flush_world_commands();
-            self.finish_overdue_loads();
-            let out = self.content_keys.tick(Instant::now());
-            self.send_plugin_messages(out);
             let before_receive = Instant::now();
             let received = inbound.next(UPDATE_INTERVAL);
             let after_receive = Instant::now();
@@ -789,9 +887,15 @@ impl Server {
         }
 
         if !self.peers.contains_key(&addr) {
-            // A peer that vanished from our table can still be probed by LiteNetLib.
-            if property == PROP_PING {
-                self.send_peer_not_found(addr);
+            match property {
+                PROP_SHUTDOWN_OK => {
+                    self.closing.remove(&addr);
+                }
+                // The client repeats it until it hears this.
+                PROP_DISCONNECT => self.send_raw(&[PROP_SHUTDOWN_OK], addr),
+                // A peer that vanished from our table can still be probed by LiteNetLib.
+                PROP_PING if !self.closing.contains_key(&addr) => self.send_peer_not_found(addr),
+                _ => {}
             }
             return Ok(());
         }
@@ -822,7 +926,13 @@ impl Server {
                     peer.round_trip.pong(sequence, Instant::now());
                 }
             }
-            PROP_DISCONNECT => self.remove_peer(addr),
+            PROP_DISCONNECT => {
+                let time = self.peers[&addr].connect_time.to_le_bytes();
+                if data.get(1..9) == Some(&time[..]) {
+                    self.remove_peer(addr);
+                    self.send_raw(&[PROP_SHUTDOWN_OK], addr);
+                }
+            }
             PROP_COMPACT_MERGED => self.handle_compact_merged(addr, data),
             PROP_MERGED => self.handle_merged(addr, data),
             PROP_MTU_CHECK | PROP_MTU_OK => {
@@ -918,6 +1028,7 @@ impl Server {
         let Some(peer) = self.peers.get_mut(&addr) else {
             return;
         };
+        self.traffic.receive(channel, payload.len());
         // Until the login is verified the peer's DID is only a claim, so nothing but the login
         // itself may reach a handler.
         if !peer.authenticated && channel != AUTH_IDENTITY_CHANNEL {
@@ -1007,8 +1118,10 @@ impl Server {
             PLUGIN_RELIABLE_CHANNEL..=PLUGIN_UNRELIABLE_CHANNEL => {
                 return self.handle_plugin_message(addr, payload)
             }
-            // Nothing on the server listens, or the feature does not exist here.
-            SERVER_BOUND_CHANNEL | STORAGE_CHANNEL | STATISTICS_CHANNEL => {}
+            STORAGE_CHANNEL => self.handle_storage(addr, payload),
+            STATISTICS_CHANNEL => return self.handle_statistics(addr, payload),
+            // Nothing on the server listens.
+            SERVER_BOUND_CHANNEL => {}
             _ => return Err("unknown channel".into()),
         }
         Ok(())
@@ -1180,14 +1293,14 @@ impl Server {
         self.send_raw(&pkt, addr);
     }
 
-    fn send_disconnect(&self, addr: SocketAddr, conn: u8, connect_time: i64, reason: &str) {
+    fn send_disconnect(&mut self, addr: SocketAddr, conn: u8, connect_time: i64, reason: &str) {
         let mut payload = Writer::new();
         payload.put_string(reason);
         self.send_disconnect_payload(addr, conn, connect_time, payload.as_slice());
     }
 
     fn send_disconnect_payload(
-        &self,
+        &mut self,
         addr: SocketAddr,
         conn: u8,
         connect_time: i64,
@@ -1198,6 +1311,40 @@ impl Server {
         w.put_i64(connect_time);
         w.put_bytes(payload);
         self.send_raw(w.as_slice(), addr);
+        let linger = match self.config.shutdown_linger_ms {
+            linger @ 1.. => linger,
+            _ => self.config.disconnect_timeout_ms.max(0),
+        };
+        let now = Instant::now();
+        let closing = Closing {
+            packet: w.into_vec(),
+            connect_time,
+            repeat_at: now + CLOSING_INTERVAL,
+            until: now + Duration::from_millis(linger as u64),
+        };
+        self.closing.insert(addr, closing);
+    }
+
+    fn repeat_disconnects(&mut self, now: Instant) {
+        self.closing.retain(|_, closing| now < closing.until);
+        let mut due = Vec::new();
+        for (addr, closing) in &mut self.closing {
+            if now >= closing.repeat_at {
+                closing.repeat_at = now + CLOSING_INTERVAL;
+                due.push((*addr, closing.packet.clone()));
+            }
+        }
+        for (addr, packet) in due {
+            self.send_raw(&packet, addr);
+        }
+    }
+
+    /// Takes over changed limits for players who are already here.
+    fn apply_transport_limits(&mut self) {
+        let limit = megabytes(self.config.max_held_fragment_megabytes);
+        for peer in self.peers.values_mut() {
+            peer.fragments.limit = limit;
+        }
     }
 
     fn handle_ack(&mut self, addr: SocketAddr, data: &[u8]) {
@@ -1257,10 +1404,11 @@ impl Server {
         self.send_raw(&pkt, addr);
     }
 
-    fn send_unreliable(&self, addr: SocketAddr, channel: u8, payload: &[u8]) {
+    fn send_unreliable(&mut self, addr: SocketAddr, channel: u8, payload: &[u8]) {
         let Some(conn) = self.peers.get(&addr).map(|peer| peer.connection_num) else {
             return;
         };
+        self.traffic.send(channel, payload.len());
         let mut pkt = Vec::with_capacity(payload.len() + UNRELIABLE_HEADER);
         pkt.push(PROP_UNRELIABLE | (conn << 5));
         pkt.push(channel);
@@ -1308,6 +1456,7 @@ impl Server {
         ordering: u8,
     ) -> Result<(), String> {
         let peer = self.peers.get_mut(&addr).ok_or("peer vanished")?;
+        self.traffic.send(channel, payload.len());
         let channel_id = channel * 4 + ordering;
         // The sender fills in the sequence once the packet enters its window.
         let header = [
@@ -1570,6 +1719,7 @@ mod tests {
         peer.admitted = u64::from(id);
         peer.did = did.into();
         server.peers.insert(addr, peer);
+        server.content_keys.arrive(id);
         addr
     }
 
@@ -1862,7 +2012,9 @@ mod tests {
 
     /// Sends the LiteNetLib disconnect packet of `from`.
     pub(super) fn leave(server: &mut Server, from: SocketAddr) {
-        server.handle_datagram(&[PROP_DISCONNECT], from).unwrap();
+        let time = server.peers[&from].connect_time.to_le_bytes();
+        let farewell = [&[PROP_DISCONNECT][..], &time].concat();
+        server.handle_datagram(&farewell, from).unwrap();
         assert!(!server.peers.contains_key(&from));
     }
 

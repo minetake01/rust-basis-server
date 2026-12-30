@@ -703,43 +703,89 @@ pub fn build_ownership(owner: u16, id: &str) -> Vec<u8> {
     w.into_vec()
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct ResourceSummary {
+/// C# `LocalLoadResource`: a world or prop, as clients load it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Resource {
     pub mode: u8,
     pub id: String,
     pub password: String,
     pub url: String,
     pub creator: String,
-    pub persistent: bool,
+    /// Only moderators may remove it.
     pub admin_locked: bool,
+    pub persistent: bool,
     pub is_static: bool,
     pub static_admin: bool,
+    pub modify_scale: bool,
     pub strategy: u8,
+    /// Position, rotation and scale; props only.
+    pub transform: [f32; 10],
 }
 
-pub struct WorldResource {
-    pub net_id: String,
-    pub url: String,
-    pub password: String,
-    pub persistent: bool,
-    pub strategy: u8,
-}
+impl Resource {
+    pub fn parse(data: &[u8]) -> WireResult<Self> {
+        let mut r = Reader::new(data);
+        let mut resource = Self {
+            mode: r.get_u8()?,
+            id: r.get_string()?,
+            password: r.get_string()?,
+            url: r.get_string()?,
+            creator: r.get_string()?,
+            admin_locked: r.get_bool()?,
+            persistent: r.get_bool()?,
+            is_static: r.get_bool()?,
+            static_admin: r.get_bool()?,
+            modify_scale: r.get_bool()?,
+            strategy: r.get_u8()?,
+            transform: [0.0; 10],
+        };
+        if resource.mode == 0 {
+            for value in &mut resource.transform {
+                *value = r.get_f32()?;
+            }
+        }
+        Ok(resource)
+    }
 
-pub fn build_load_resource(world: &WorldResource) -> Vec<u8> {
-    let mut w = Writer::new();
-    w.put_u8(1);
-    w.put_string(&world.net_id);
-    w.put_string(&world.password);
-    w.put_string(&world.url);
-    w.put_string("server");
-    // C# `BasisServerControl.BuildResource`: only moderators may remove these.
-    w.put_bool(true);
-    w.put_bool(world.persistent);
-    w.put_bool(false);
-    w.put_bool(false);
-    w.put_bool(false);
-    w.put_u8(world.strategy);
-    w.into_vec()
+    pub fn build(&self) -> Vec<u8> {
+        let mut w = Writer::new();
+        w.put_u8(self.mode);
+        for text in [&self.id, &self.password, &self.url, &self.creator] {
+            w.put_string(text);
+        }
+        for flag in [
+            self.admin_locked,
+            self.persistent,
+            self.is_static,
+            self.static_admin,
+            self.modify_scale,
+        ] {
+            w.put_bool(flag);
+        }
+        w.put_u8(self.strategy);
+        if self.mode == 0 {
+            for value in self.transform {
+                w.put_f32(value);
+            }
+        }
+        w.into_vec()
+    }
+
+    /// C# `BasisServerControl.BuildResource`: a world the server loads. Only moderators may
+    /// remove it.
+    pub fn by_server(id: &str, url: &str, password: &str, persistent: bool, strategy: u8) -> Self {
+        Self {
+            mode: 1,
+            id: id.into(),
+            password: password.into(),
+            url: url.into(),
+            creator: "server".into(),
+            admin_locked: true,
+            persistent,
+            strategy,
+            ..Self::default()
+        }
+    }
 }
 
 pub fn parse_preload_ready(data: &[u8]) -> WireResult<(String, bool)> {
@@ -763,63 +809,10 @@ pub fn build_unload_resource(mode: u8, net_id: &str) -> Vec<u8> {
     w.into_vec()
 }
 
-pub fn parse_resource_summary(data: &[u8]) -> WireResult<ResourceSummary> {
-    let mut r = Reader::new(data);
-    let mode = r.get_u8()?;
-    let id = r.get_string()?;
-    let password = r.get_string()?;
-    let url = r.get_string()?;
-    let creator = r.get_string()?;
-    let admin_locked = r.get_bool()?;
-    let persistent = r.get_bool()?;
-    let is_static = r.get_bool()?;
-    let static_admin = r.get_bool()?;
-    let _modify_scale = r.get_bool()?;
-    let strategy = r.get_u8()?;
-    if mode == 0 {
-        for _ in 0..10 {
-            let _ = r.get_f32()?;
-        }
-    }
-    Ok(ResourceSummary {
-        mode,
-        id,
-        password,
-        url,
-        creator,
-        persistent,
-        admin_locked,
-        is_static,
-        static_admin,
-        strategy,
-    })
-}
-
-/// Replaces what a client may not decide in its LoadResource payload: the creator is the sender,
-/// and only a moderator's object is admin-locked and may persist or be static.
-pub fn authorize_resource(data: &[u8], creator: &str, moderator: bool) -> WireResult<Vec<u8>> {
-    let mut r = Reader::new(data);
-    r.get_u8()?;
-    for _ in 0..3 {
-        r.get_string()?;
-    }
-    let creator_at = data.len() - r.remaining();
-    r.get_string()?;
-    let _admin_locked = r.get_bool()?;
-    let mut w = Writer::new();
-    w.put_bytes(&data[..creator_at]);
-    w.put_string(creator);
-    w.put_bool(moderator);
-    // Persist, Static, StaticAdminLocked.
-    for _ in 0..3 {
-        w.put_bool(r.get_bool()? && moderator);
-    }
-    w.put_bytes(r.get_bytes(r.remaining())?);
-    Ok(w.into_vec())
-}
 pub const MODIFY_STATIC: u8 = 0;
 pub const MODIFY_SAVE_TO_DISK: u8 = 1;
 pub const MODIFY_REMOVE_FROM_DISK: u8 = 2;
+pub const MODIFY_DISK_STATE: u8 = 3;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ModifyResource {
@@ -854,6 +847,16 @@ impl ModifyResource {
         Ok(message)
     }
 
+    /// Position, rotation and scale, if the message has them.
+    pub fn transform(&self) -> Option<[f32; 10]> {
+        let mut r = Reader::new(&self.transform);
+        let mut values = [0.0; 10];
+        for value in &mut values {
+            *value = r.get_f32().ok()?;
+        }
+        Some(values)
+    }
+
     pub fn build(&self) -> Vec<u8> {
         let mut w = Writer::new();
         w.put_string(&self.id);
@@ -866,39 +869,6 @@ impl ModifyResource {
         w.put_bytes(&self.transform);
         w.into_vec()
     }
-}
-
-/// Overwrites the static flags of a stored LoadResource payload.
-pub fn set_resource_static(data: &mut [u8], is_static: bool, static_admin: bool) -> WireResult<()> {
-    let mut r = Reader::new(data);
-    r.get_u8()?;
-    for _ in 0..4 {
-        r.get_string()?;
-    }
-    r.get_bytes(2)?; // admin-locked, persist
-    let at = r.position();
-    r.get_bytes(2)?;
-    data[at] = u8::from(is_static);
-    data[at + 1] = u8::from(static_admin);
-    Ok(())
-}
-
-/// Overwrites the server-decided fields of a client's LoadResource payload.
-pub fn set_resource_fields(data: &mut [u8], admin_locked: bool, strategy: u8) -> WireResult<()> {
-    let mut r = Reader::new(data);
-    r.get_u8()?;
-    for _ in 0..4 {
-        r.get_string()?;
-    }
-    let locked_at = data.len() - r.remaining();
-    for _ in 0..5 {
-        r.get_bool()?;
-    }
-    let strategy_at = data.len() - r.remaining();
-    r.get_u8()?;
-    data[locked_at] = u8::from(admin_locked);
-    data[strategy_at] = strategy;
-    Ok(())
 }
 
 pub fn parse_unload_resource(data: &[u8]) -> WireResult<(u8, String)> {
@@ -1238,26 +1208,25 @@ mod tests {
     }
 
     #[test]
-    fn resource_summary_parses_world() {
-        let mut w = Writer::new();
-        w.put_u8(1);
-        w.put_string("world-1");
-        w.put_string("");
-        w.put_string("https://example.invalid/world.bee");
-        w.put_string("did:key:creator");
-        w.put_bool(false);
-        w.put_bool(true);
-        w.put_bool(false);
-        w.put_bool(false);
-        w.put_bool(true);
-        w.put_u8(0);
-        let summary = parse_resource_summary(&w.into_vec()).unwrap();
-        assert_eq!(summary.mode, 1);
-        assert_eq!(summary.id, "world-1");
-        assert_eq!(summary.url, "https://example.invalid/world.bee");
-        assert!(summary.persistent);
-        assert!(!summary.admin_locked);
-        assert_eq!(summary.strategy, 0);
+    fn resources_round_trip() {
+        for mode in [0, 1] {
+            let mut resource = Resource::by_server("w", "https://a/w.bee", "pw", true, 2);
+            resource.mode = mode;
+            resource.is_static = true;
+            if mode == 0 {
+                resource.transform = [0.5; 10];
+            }
+            let wire = resource.build();
+            // [mode][4 texts][5 flags][strategy][transform of props]
+            let expected = 1 + 3 + 17 + 4 + 8 + 5 + 1 + if mode == 0 { 40 } else { 0 };
+            assert_eq!(wire.len(), expected);
+            assert_eq!(Resource::parse(&wire).unwrap(), resource);
+            assert!(Resource::parse(&wire[..wire.len() - 1]).is_err());
+        }
+        assert_eq!(
+            parse_unload_resource(&build_unload_resource(1, "world-1")).unwrap(),
+            (1, "world-1".to_string())
+        );
     }
 
     #[test]
@@ -1286,26 +1255,6 @@ mod tests {
         let compressed = u16::from_le_bytes([wire[2], wire[3]]);
         assert_eq!(compressed, 0);
         assert_eq!(wire.len(), raw_len + 4);
-    }
-
-    #[test]
-    fn built_world_resource_summarizes() {
-        let payload = build_load_resource(&WorldResource {
-            net_id: "world-1".into(),
-            url: "https://example.invalid/world.bee".into(),
-            password: String::new(),
-            persistent: true,
-            strategy: 0,
-        });
-        let summary = parse_resource_summary(&payload).unwrap();
-        assert_eq!(summary.mode, 1);
-        assert_eq!(summary.id, "world-1");
-        assert_eq!(summary.url, "https://example.invalid/world.bee");
-        assert!(summary.persistent);
-        assert_eq!(
-            parse_unload_resource(&build_unload_resource(1, "world-1")).unwrap(),
-            (1, "world-1".to_string())
-        );
     }
 
     #[test]

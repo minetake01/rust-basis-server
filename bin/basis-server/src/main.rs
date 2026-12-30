@@ -42,6 +42,9 @@ fn main() -> anyhow::Result<()> {
     }
     basis_config::apply_file(&mut config, &config_path)?;
     config.config_path = config_path.display().to_string();
+    if let Err(e) = basis_config::load_transport(&mut config) {
+        println!("Could not load the transport settings: {e}");
+    }
 
     for arg in &args {
         if let Some(v) = arg.strip_prefix("--port=") {

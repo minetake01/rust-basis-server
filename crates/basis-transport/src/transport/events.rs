@@ -240,11 +240,11 @@ impl Server {
         let speaker = &self.peers[&from];
         let id = speaker.id;
         let message = build_server_voice(id, sequence, silence, &frame);
-        for (hearer, to) in self.players() {
-            let listed = speaker.voice_recipients.contains(&hearer);
-            if listed && !self.p2p.is_offloaded(id, hearer) {
-                self.send_unreliable(to, voice_channel(id), &message);
-            }
+        let hearers = self.players().into_iter().filter(|(hearer, _)| {
+            speaker.voice_recipients.contains(hearer) && !self.p2p.is_offloaded(id, *hearer)
+        });
+        for (_, to) in hearers.collect::<Vec<_>>() {
+            self.send_unreliable(to, voice_channel(id), &message);
         }
         Ok(())
     }
@@ -310,8 +310,18 @@ impl Server {
         let mut r = Reader::new(payload);
         if r.get_u8() == Ok(REGISTRY_SUB_SUBSCRIBE) {
             let ids = parse_subscription(&mut r);
-            if let Some(peer) = self.peers.get_mut(&from) {
-                peer.subscribed = Some(ids);
+            let wants = |id| ids.contains(&id);
+            let (keys, downloads) = (wants(content_keys::MESSAGE_ID), wants(preloads::MESSAGE_ID));
+            let Some(peer) = self.peers.get_mut(&from) else {
+                return;
+            };
+            let id = peer.id;
+            peer.subscribed = Some(ids);
+            self.content_keys.subscribe(id, keys);
+            self.flush_keys();
+            self.show_screens(id);
+            if downloads {
+                self.welcome_to_downloads(id);
             }
         }
     }
@@ -321,30 +331,76 @@ impl Server {
         from: SocketAddr,
         payload: &[u8],
     ) -> Result<(), String> {
-        let mut r = Reader::new(payload);
-        if r.get_u16()? != content_keys::MESSAGE_ID {
-            return Err("unknown plugin message".into());
+        let (id, body) = payload.split_first_chunk::<2>().ok_or("no message id")?;
+        match u16::from_le_bytes(*id) {
+            avatar_hosting::MESSAGE_ID => self.handle_hosting(from, body),
+            content_keys::MESSAGE_ID => {
+                self.content_keys.handle(self.peers[&from].id, body);
+                self.flush_keys();
+            }
+            screen_share::CONTROL_ID => self.handle_screen_control(from, body),
+            screen_share::MEDIA_ID => self.handle_screen_media(from, body),
+            preloads::MESSAGE_ID => self.handle_predownload(from, body),
+            _ => return Err("unknown plugin message".into()),
         }
-        let here = self.players().iter().map(|(id, _)| *id).collect();
-        let id = self.peers[&from].id;
-        let out = self
-            .content_keys
-            .handle(id, &payload[2..], &here, Instant::now());
-        self.send_plugin_messages(out);
         Ok(())
     }
 
-    /// Nobody gets messages they did not subscribe to; without a subscription they get all.
-    pub(super) fn send_plugin_messages(&mut self, messages: content_keys::Outbox) {
-        for (id, message) in messages {
-            let Some(addr) = self.player(id) else {
-                continue;
-            };
-            let wanted = self.peers[&addr].subscribed.as_ref();
-            if wanted.is_none_or(|ids| ids.contains(&content_keys::MESSAGE_ID)) {
-                self.send_reliable(addr, PLUGIN_RELIABLE_CHANNEL, &message);
-            }
+    /// The plugin messages this server knows, in the order C# registers them.
+    pub(super) fn plugin_messages() -> [(u16, u8, &'static str); 5] {
+        [
+            (avatar_hosting::MESSAGE_ID, avatar_hosting::MESSAGE_NAME),
+            (content_keys::MESSAGE_ID, content_keys::MESSAGE_NAME),
+            (screen_share::CONTROL_ID, screen_share::CONTROL_NAME),
+            (screen_share::MEDIA_ID, screen_share::MEDIA_NAME),
+            (preloads::MESSAGE_ID, preloads::MESSAGE_NAME),
+        ]
+        .map(|(id, name)| (id, PLUGIN_RELIABLE_CHANNEL, name))
+    }
+
+    /// Whether a player takes a plugin message. Until they have said what they take, that is all.
+    pub(super) fn is_subscribed(&self, player: u16, id: u16) -> bool {
+        let peer = self.player(player).and_then(|addr| self.peers.get(&addr));
+        peer.is_some_and(|peer| {
+            let wanted = peer.subscribed.as_ref();
+            wanted.is_none_or(|ids| ids.contains(&id))
+        })
+    }
+
+    /// Players who have asked for a plugin message by name.
+    pub(super) fn players_subscribed_to(&self, id: u16) -> Vec<u16> {
+        let asked = |peer: &&Peer| peer.subscribed.as_ref().is_some_and(|s| s.contains(&id));
+        let peers = self.peers.values().filter(|peer| peer.authenticated);
+        peers.filter(asked).map(|peer| peer.id).collect()
+    }
+
+    /// Sends a plugin message, which starts with its id, to a player who takes it.
+    pub(super) fn send_plugin(&mut self, player: u16, message: &[u8]) {
+        let id = u16::from_le_bytes([message[0], message[1]]);
+        if let Some(addr) = self
+            .player(player)
+            .filter(|_| self.is_subscribed(player, id))
+        {
+            self.send_reliable(addr, PLUGIN_RELIABLE_CHANNEL, message);
         }
+    }
+
+    // ---- traffic figures
+
+    pub(super) fn handle_statistics(
+        &mut self,
+        from: SocketAddr,
+        payload: &[u8],
+    ) -> Result<(), String> {
+        if !self.may(from, "basis.server.stats") {
+            return Ok(());
+        }
+        self.traffic.recording = Reader::new(payload).get_bool()?;
+        if self.traffic.recording {
+            let figures = self.traffic.take();
+            self.send_reliable(from, STATISTICS_CHANNEL, &figures);
+        }
+        Ok(())
     }
 }
 

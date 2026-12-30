@@ -7,6 +7,8 @@ use basis_protocol::dotnet::sanitize_display_name;
 
 pub(super) const HEADLESS_DISALLOWED: &str = "Headless client disallowed by server.";
 const CAPABILITY_BATCHED_OWNERSHIP: u8 = 1;
+/// In the size of the address in a connection request: a cookie follows it.
+const HAS_COOKIE: u8 = 0x80;
 /// C# `ServerReadyBatchMessage.MaxPayloadBytes`: a list of players is cut into messages of about this.
 const READY_BATCH_BYTES: usize = 32 * 1024;
 const OWNERSHIP_BATCH_BYTES: usize = 1100;
@@ -27,8 +29,13 @@ impl Server {
         }
         let connect_time = r.get_i64()?;
         let _remote_id = r.get_i32()?;
-        let address_size = usize::from(r.get_u8()?);
-        r.get_bytes(address_size)?;
+        let address_size = r.get_u8()?;
+        r.get_bytes(usize::from(address_size & !HAS_COOKIE))?;
+        let cookie = if address_size & HAS_COOKIE != 0 {
+            r.get_bytes(connect_guard::COOKIE_BYTES)?
+        } else {
+            &[]
+        };
         let mut r = Reader::new(r.get_bytes(r.remaining())?);
 
         if let Some(existing) = self.peers.get(&addr) {
@@ -41,9 +48,30 @@ impl Server {
                 return Ok(());
             }
             self.remove_peer(addr);
+        } else {
+            let closing = self.closing.get(&addr);
+            if closing.is_some_and(|closing| connect_time < closing.connect_time) {
+                return Ok(());
+            }
+            let now = Instant::now();
+            let busy = self.has_many_logins();
+            if self.connect_guard.needs_cookie(&self.config, busy, now)
+                && !self.connect_guard.is_valid(cookie, addr, connect_time, now)
+            {
+                let cookie = self.connect_guard.cookie(addr, connect_time, now);
+                let time = connect_time.to_le_bytes();
+                let challenge = [&[PROP_CONNECT_COOKIE][..], &time, &cookie].concat();
+                self.send_raw(&challenge, addr);
+                return Ok(());
+            }
+            if !self.connect_guard.admit(addr.ip(), &self.config, now) {
+                return Ok(());
+            }
         }
+        self.closing.remove(&addr);
 
-        if let Err(refusal) = self.check_request(&mut r, addr.ip()) {
+        let version = self.check_request(&mut r, addr.ip());
+        if let Err(refusal) = version {
             let mut w = Writer::new();
             let Refusal {
                 kind,
@@ -74,7 +102,9 @@ impl Server {
         let Some(id) = self.peer_ids.allocate(Instant::now()) else {
             return Ok(());
         };
-        let peer = Peer::new(addr, id, connect_time, conn);
+        let mut peer = Peer::new(addr, id, connect_time, conn);
+        peer.version = version.unwrap_or_default();
+        peer.fragments.limit = megabytes(self.config.max_held_fragment_megabytes);
         self.peers.insert(addr, peer);
         self.visitors.fetch_add(1, Ordering::Relaxed);
         self.send_connect_accept(addr, connect_time, conn, id);
@@ -85,8 +115,23 @@ impl Server {
         Ok(())
     }
 
+    /// Addresses with a login in progress, except this machine.
+    fn pending_logins(&self) -> Vec<IpAddr> {
+        let pending = self.peers.values().filter(|peer| !peer.authenticated);
+        let addresses = pending.map(|peer| peer.endpoint.ip());
+        addresses
+            .filter(|ip| !ip.to_canonical().is_loopback())
+            .collect()
+    }
+
+    /// Half of what is allowed: time to check who really is there.
+    fn has_many_logins(&self) -> bool {
+        let most = self.config.max_pending_logins;
+        most > 0 && self.pending_logins().len() >= (most as usize / 2).max(1)
+    }
+
     /// What C# decides before it accepts a connection.
-    fn check_request(&self, r: &mut Reader<'_>, ip: IpAddr) -> Result<(), Refusal> {
+    fn check_request(&self, r: &mut Reader<'_>, ip: IpAddr) -> Result<u16, Refusal> {
         let invalid = |_| Refusal::plain("Invalid client data.".into());
         if self.bans.is_ip_banned(ip) {
             return Err(Refusal::plain("Banned IP".into()));
@@ -137,7 +182,7 @@ impl Server {
                 "This server is busy with other logins. Please try again in a moment.".into(),
             ));
         }
-        Ok(())
+        Ok(version)
     }
 
     /// C# `BasisPendingLoginGate`: caps the logins in progress, in total and per address. IPv6
@@ -147,17 +192,8 @@ impl Server {
         if ip.is_loopback() {
             return true;
         }
-        let network = |ip: IpAddr| match ip.to_canonical() {
-            IpAddr::V4(v4) => (false, u64::from(u32::from(v4))),
-            IpAddr::V6(v6) => (true, (u128::from(v6) >> 64) as u64),
-        };
-        let pending: Vec<IpAddr> = self
-            .peers
-            .values()
-            .filter(|peer| !peer.authenticated)
-            .map(|peer| peer.endpoint.ip())
-            .filter(|other| !other.to_canonical().is_loopback())
-            .collect();
+        let pending = self.pending_logins();
+        let network = connect_guard::network;
         let same = pending
             .iter()
             .filter(|other| network(**other) == network(ip));
@@ -336,6 +372,7 @@ impl Server {
         let platform = peer.metadata.platform.clone();
         let position = peer.position.unwrap_or_default();
         info!("Peer connected: {id}");
+        self.content_keys.arrive(id);
         for movement in self.movements.values_mut() {
             movement.show_to_newcomer();
         }
@@ -362,12 +399,7 @@ impl Server {
     /// Everything a player gets on arrival, and what the others learn about them.
     fn welcome(&mut self, addr: SocketAddr) {
         self.send_metadata(addr);
-        let plugins = [(
-            content_keys::MESSAGE_ID,
-            PLUGIN_RELIABLE_CHANNEL,
-            content_keys::MESSAGE_NAME,
-        )];
-        let supply = build_registry_supply(&plugins);
+        let supply = build_registry_supply(&Self::plugin_messages());
         self.send_reliable(addr, REGISTRY_CONTROL_CHANNEL, &supply);
         if !self.net_ids.is_empty() {
             let mut w = Writer::new();
@@ -383,10 +415,10 @@ impl Server {
             peer.id,
             peer.capabilities & CAPABILITY_BATCHED_OWNERSHIP != 0,
         );
-        for resource in self.resources_for_joiner(id) {
-            self.send_reliable(addr, LOAD_RESOURCE_CHANNEL, &resource);
+        for (channel, message) in self.resources_for_joiner(id) {
+            self.send_reliable(addr, channel, &message);
         }
-        if let Some(library) = build_server_library(&self.library) {
+        if let Some(library) = self.library_message() {
             self.send_reliable(addr, SERVER_LIBRARY_CHANNEL, &library);
         }
         let batch_bytes = if batched { OWNERSHIP_BATCH_BYTES } else { 1 };
@@ -406,6 +438,7 @@ impl Server {
             self.send_reliable(addr, CHANGE_CURRENT_OWNER_CHANNEL, batch);
         }
         self.send_relay_state(addr);
+        self.offer_all_images(id);
         self.send_admin_state(addr);
     }
 

@@ -243,6 +243,43 @@ fn lock_of(mode: Mode) -> Option<Lock> {
 /// C# `BasisServerProtectionSettings`: setting, group, least and greatest value, whole numbers.
 type Protection = (&'static str, &'static str, f64, f64, bool);
 const PROTECTION_SETTINGS: &[Protection] = &[
+    (
+        "ConnectAttemptsPerAddressPerSecond",
+        "LiteNetLib",
+        0.0,
+        1e4,
+        false,
+    ),
+    (
+        "ConnectAttemptBurstPerAddress",
+        "LiteNetLib",
+        1.0,
+        1e5,
+        true,
+    ),
+    ("ConnectCookieMode", "LiteNetLib", 0.0, 2.0, true),
+    (
+        "ConnectCookieAutoRequestsPerSecond",
+        "LiteNetLib",
+        0.0,
+        1e6,
+        true,
+    ),
+    (
+        "MaxHeldFragmentMegabytesPerPeer",
+        "LiteNetLib",
+        0.0,
+        2047.0,
+        true,
+    ),
+    (
+        "MaxQueuedReliableMegabytesPerPeer",
+        "LiteNetLib",
+        0.0,
+        1_048_576.0,
+        true,
+    ),
+    ("ShutdownLingerMs", "LiteNetLib", 0.0, 6e5, true),
     ("MaxPendingLoginsPerAddress", "Logins", 0.0, 4096.0, true),
     ("MaxPendingLogins", "Logins", 0.0, 65535.0, true),
     (
@@ -709,7 +746,7 @@ impl Server {
         }
     }
 
-    fn save_settings(&self, names: &[&str]) {
+    pub(super) fn save_settings(&self, names: &[&str]) {
         if let Err(e) = self.config.save(names) {
             error!("Failed to persist server configuration: {e}");
         }
@@ -965,6 +1002,8 @@ impl Server {
                 (None, format!("{what} {now}."))
             }
         };
+        self.apply_hosting_limits();
+        self.resume_animations();
         info!("{notice}");
         self.send_back(from, reply.as_deref().unwrap_or(&notice));
         self.broadcast_reliable_all(ADMIN_CHANNEL, &text(Mode::MessageAll, &notice));
@@ -1386,6 +1425,8 @@ impl Server {
         }
         if !applied.is_empty() {
             self.save_settings(&applied);
+            self.apply_transport_limits();
+            self.apply_hosting_limits();
             self.reset_frame_duration();
             for state in [
                 Mode::GlobalGetHeadlessDisallowState,
@@ -1432,6 +1473,9 @@ impl Server {
         let peer = &self.peers[&addr];
         let (number, time) = (peer.connection_num, peer.connect_time);
         self.send_disconnect_payload(addr, number, time, reason.as_bytes());
+        if let Some(peer) = self.peers.get_mut(&addr) {
+            peer.expelled = true;
+        }
         self.remove_peer(addr);
         let with_ip = mode == Mode::IpAndBan;
         if mode != Mode::Kick {
@@ -1872,8 +1916,21 @@ impl Server {
         format!("Removed {removed} default library entry(ies) for URL '{url}'.")
     }
 
+    /// The library with the keys of its items at the server instead of passwords.
+    pub(super) fn library_message(&mut self) -> Option<Vec<u8>> {
+        if self.library_message.is_none() {
+            let mut items = self.library.clone();
+            for item in &mut items {
+                item.password = self.serve_keys(&item.url, &item.password);
+            }
+            self.library_message = build_server_library(&items);
+        }
+        self.library_message.clone()
+    }
+
     fn broadcast_library(&mut self) {
-        if let Some(library) = build_server_library(&self.library) {
+        self.library_message = None;
+        if let Some(library) = self.library_message() {
             self.broadcast_reliable_all(SERVER_LIBRARY_CHANNEL, &library);
         }
     }

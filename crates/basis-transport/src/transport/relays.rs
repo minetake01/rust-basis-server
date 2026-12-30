@@ -1,7 +1,6 @@
 //! Scene and avatar data, picture-in-picture cameras, shared content and static objects:
 //! ports of C# `BasisNetworkingGeneric`, `BasisNetworkPIPCamera`,
-//! `BasisNetworkHandleCameraPuckShare`, `BasisNetworkContentShare` and
-//! `BasisNetworkResourceManagement.SetStatic`.
+//! `BasisNetworkHandleCameraPuckShare` and `BasisNetworkContentShare`.
 
 use super::*;
 use basis_protocol::share::*;
@@ -12,10 +11,6 @@ pub(super) const SEQUENCED: u8 = 1;
 pub(super) const RELIABLE_ORDERED: u8 = 2;
 pub(super) const UNRELIABLE: u8 = 4;
 
-const IMAGE_SHARE_ID: &str = "BasisImagePickupManager";
-const CLIP_SHARE_ID: &str = "BasisMediaClipShare";
-/// First bytes of image messages that carry an animation.
-const ANIMATIONS: [u8; 2] = [6, 7];
 const EVENT_PUCK_SHARE: u8 = 11;
 const PUCK_SHARED: u8 = 0;
 const PUCK_MOVE: u8 = 1;
@@ -121,17 +116,25 @@ impl Server {
         delivery: u8,
     ) {
         let index = Some(scene.message_index);
-        let is_image = self.net_ids.get(IMAGE_SHARE_ID).copied() == index;
-        let is_clip = self.net_ids.get(CLIP_SHARE_ID).copied() == index;
-        let c = &self.config;
-        let kind = scene.payload.first();
-        // Offers and chunks of a clip.
-        let locked_clip = is_clip && c.video_clips_locked && matches!(kind, Some(1 | 2));
-        let animation = kind.is_some_and(|kind| ANIMATIONS.contains(kind));
-        let locked_gif = is_image && c.gifs_locked && animation;
-        if (locked_clip || locked_gif) && !self.may(from, admin::GLOBAL_LOCK) {
-            return;
+        let is_image = self.net_ids.get(images::SHARE_ID).copied() == index;
+        let is_clip = !is_image && self.net_ids.get(clips::SHARE_ID).copied() == index;
+        if is_image {
+            if self.is_blocked_animation(from, &scene.payload) {
+                return;
+            }
+            self.observe_image(from, scene);
         }
+        if is_clip {
+            if self.is_blocked_clip(from, &scene.payload) {
+                return;
+            }
+            let for_server = clips::is_for_server(self.peers[&from].id, &scene.recipients);
+            self.observe_clip(from, &scene.payload, for_server);
+            if for_server {
+                return;
+            }
+        }
+        let c = &self.config;
         let bytes = scene.payload.len() * self.fan_out(&scene.recipients);
         let enforced = f64::from(c.image_enforcement_percent.max(100)) / 100.0;
         let image_megabits = f64::from(c.image_egress_mbps) * enforced;
@@ -582,44 +585,6 @@ impl Server {
     pub(super) fn reset_spheres(&mut self) {
         self.spheres.retain(|_, sphere| sphere.portal == Some(0));
     }
-
-    pub(super) fn handle_modify_resource(
-        &mut self,
-        from: SocketAddr,
-        payload: &[u8],
-    ) -> Result<(), String> {
-        let mut request = ModifyResource::parse(payload)?;
-        if matches!(request.op, MODIFY_SAVE_TO_DISK | MODIFY_REMOVE_FROM_DISK) {
-            let node = "basis.resource.savetodisk";
-            let reply = if self.may(from, node) {
-                "This server does not write files, so content cannot be saved to it.".to_string()
-            } else {
-                format!("No permission: {node}")
-            };
-            self.send_back(from, &reply);
-            return Ok(());
-        }
-        let moderator = self.may(from, admin::PROTECTION);
-        let peer = &self.peers[&from];
-        let own = |creator: &str| peer.verified && !peer.did.is_empty() && peer.did == creator;
-        let Some(stored) = self.resources.get_mut(&request.id) else {
-            return Ok(());
-        };
-        let current = parse_resource_summary(stored)?;
-        // Admin-locked implies frozen, and only a moderator may enter or leave that state.
-        let admin = request.static_admin;
-        let frozen = request.is_static || admin;
-        let allowed = moderator || own(&current.creator) && !admin && !current.static_admin;
-        let unchanged = (current.is_static, current.static_admin) == (frozen, admin);
-        if request.op != MODIFY_STATIC || !allowed || unchanged {
-            return Ok(());
-        }
-        set_resource_static(stored, frozen, admin)?;
-        request.is_static = frozen;
-        request.mode = current.mode;
-        self.broadcast_reliable_all(MODIFY_RESOURCE_CHANNEL, &request.build());
-        Ok(())
-    }
 }
 
 #[cfg(test)]
@@ -716,7 +681,7 @@ mod tests {
             relayed += usize::from(!drain_outbox(&server).is_empty());
         }
         assert!((8..12).contains(&relayed), "{relayed} of 40 relayed");
-        server.net_ids.insert(IMAGE_SHARE_ID.into(), 9);
+        server.net_ids.insert(images::SHARE_ID.into(), 9);
         server.config.gifs_locked = true;
         send(&mut server, alice, SCENE_CHANNEL, &[9, 0, 0, 0, 6]);
         assert!(drain_outbox(&server).is_empty(), "an animation");
@@ -727,7 +692,7 @@ mod tests {
     #[test]
     fn locked_clips_are_not_relayed_for_players() {
         let (mut server, admin, alice, bob) = server_with_players();
-        server.net_ids.insert(CLIP_SHARE_ID.into(), 9);
+        server.net_ids.insert(clips::SHARE_ID.into(), 9);
         server.config.video_clips_locked = true;
         let offer = [9, 0, 0, 0, 1];
         send(&mut server, alice, SCENE_CHANNEL, &offer);
@@ -923,35 +888,5 @@ mod tests {
         leave(&mut server, bob);
         leave(&mut server, admin);
         assert_eq!(server.spheres.keys().collect::<Vec<_>>(), ["persistent"]);
-    }
-
-    #[test]
-    fn creators_freeze_objects_and_moderators_lock_them() {
-        let (mut server, admin, alice, bob) = server_with_players();
-        let load = client_load(0, "p", [false; 4], 0);
-        server.handle_load_resource(alice, &load).unwrap();
-        drain_outbox(&server);
-        let modify = |is_static, static_admin| ModifyResource {
-            id: "p".into(),
-            mode: 1,
-            is_static,
-            static_admin,
-            transform: vec![7; 40],
-            ..Default::default()
-        };
-        let mut apply = |from, is_static, admin| {
-            let request = modify(is_static, admin).build();
-            send(&mut server, from, MODIFY_RESOURCE_CHANNEL, &request);
-            let stored = parse_resource_summary(&server.resources["p"]).unwrap();
-            let told = received(&server, bob, MODIFY_RESOURCE_CHANNEL);
-            (stored.is_static, stored.static_admin, told.len())
-        };
-        assert_eq!(apply(bob, true, false), (false, false, 0));
-        assert_eq!(apply(alice, true, false), (true, false, 1));
-        assert_eq!(apply(alice, true, false), (true, false, 0), "unchanged");
-        assert_eq!(apply(alice, false, true), (true, false, 0));
-        assert_eq!(apply(admin, false, true), (true, true, 1), "implies static");
-        assert_eq!(apply(alice, false, false), (true, true, 0));
-        assert_eq!(apply(admin, false, false), (false, false, 1));
     }
 }

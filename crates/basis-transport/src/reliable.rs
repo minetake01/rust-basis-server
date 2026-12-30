@@ -19,7 +19,6 @@ const SEQUENCED: u8 = 1;
 const ORDERED: u8 = 2;
 
 const MAX_FRAGMENT_SETS: usize = 64 * 64 * 2;
-const MAX_HELD_FRAGMENT_BYTES: usize = 32 * 1024 * 1024;
 const FRAGMENT_STALE: Duration = Duration::from_secs(30);
 
 /// Signed distance from `expected` to `number` on the sequence ring.
@@ -164,6 +163,11 @@ impl Sender {
         self.in_flight.iter().flatten().count() + self.queue.len()
     }
 
+    /// Packets that have not been sent even once (LiteNetLib's `PacketsInQueue`).
+    pub fn waiting(&self) -> usize {
+        self.queue.len()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -269,11 +273,23 @@ struct FragmentSet {
 }
 
 /// Reassembles messages split over several packets.
-#[derive(Default)]
 pub struct Fragments {
     sets: HashMap<u16, FragmentSet>,
     bytes: usize,
+    /// Most bytes to hold at once.
+    pub limit: usize,
     exceeded: bool,
+}
+
+impl Default for Fragments {
+    fn default() -> Self {
+        Self {
+            sets: HashMap::new(),
+            bytes: 0,
+            limit: 32 * 1024 * 1024,
+            exceeded: false,
+        }
+    }
 }
 
 impl Fragments {
@@ -309,7 +325,7 @@ impl Fragments {
         if set.total != total || set.channel_id != packet[3] || set.parts.contains_key(&part) {
             return None;
         }
-        if self.bytes + packet.len() > MAX_HELD_FRAGMENT_BYTES {
+        if self.bytes + packet.len() > self.limit {
             self.sets.clear();
             self.bytes = 0;
             self.exceeded = true;
@@ -603,7 +619,7 @@ mod tests {
             fragments.accept(&fragment(2, part, u16::MAX, &body), now);
             part += 1;
         }
-        assert!(usize::from(part) * body.len() > MAX_HELD_FRAGMENT_BYTES);
+        assert!(usize::from(part) * body.len() > fragments.limit);
         assert_eq!((fragments.sets.len(), fragments.bytes), (0, 0));
     }
 

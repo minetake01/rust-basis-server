@@ -1,32 +1,15 @@
 //! Worlds and props, who owns which object, and network ids: ports of C#
-//! `BasisNetworkResourceManagement`, `BasisNetworkPreloadResourceManagement`,
-//! `BasisNetworkOwnership` and `BasisNetworkIDDatabase`.
+//! `BasisNetworkResourceManagement`, `BasisNetworkOwnership` and `BasisNetworkIDDatabase`.
 
+use super::preloads::{SWAP_CLEAR_ALL, SWAP_KEEP_ALL, SWAP_WORLDS};
 use super::*;
+use crate::content_keys::{self, SERVER};
 
 /// Load strategies of C# `LocalLoadResource`.
 const SYNCHRONIZED: u8 = 2;
 const PREDOWNLOAD: u8 = 3;
 const SYNCHRONIZED_CLEAR_ALL: u8 = 4;
 const SYNCHRONIZED_KEEP_ALL: u8 = 5;
-
-/// What a synchronized load replaces when it appears.
-const SWAP_WORLDS: u8 = 0;
-const SWAP_CLEAR_ALL: u8 = 1;
-const SWAP_KEEP_ALL: u8 = 2;
-
-const SYNCHRONIZED_TIMEOUT: Duration = Duration::from_secs(300);
-
-/// An object that appears for everybody at once, when all have loaded it.
-pub(super) struct SyncLoad {
-    mode: u8,
-    swap: u8,
-    creator: String,
-    pub(super) waiting: HashSet<u16>,
-    /// Players who have it or could not load it.
-    reported: HashSet<u16>,
-    started: Instant,
-}
 
 impl Server {
     pub(super) fn handle_load_resource(
@@ -37,7 +20,7 @@ impl Server {
         if !self.is_verified(from) || !self.allowed(from, Limit::LoadResource) {
             return Ok(());
         }
-        let request = parse_resource_summary(payload)?;
+        let mut request = Resource::parse(payload)?;
         let c = &self.config;
         let too_long =
             |text: &str, most: i32| most > 0 && text.encode_utf16().count() > most as usize;
@@ -79,77 +62,72 @@ impl Server {
             return Ok(());
         }
         let moderator = self.may(from, admin::PROTECTION);
-        let stamped = content_keys::stamp_load_resource(payload, id);
-        let resource = authorize_resource(&stamped, &uuid, moderator)?;
-        self.load_resource(resource)
+        // What a client may not decide: the creator is the sender, and only a moderator's object
+        // is protected and may persist or be static.
+        request.creator = uuid;
+        request.admin_locked = moderator;
+        request.persistent &= moderator;
+        request.is_static &= moderator;
+        request.static_admin &= moderator;
+        request.password = content_keys::stamp(&request.password, id);
+        self.load_resource(request, id);
+        Ok(())
     }
 
     /// Loads an object whose sender may do so.
-    fn load_resource(&mut self, mut resource: Vec<u8>) -> Result<(), String> {
-        let summary = parse_resource_summary(&resource)?;
-        let id = summary.id.clone();
-        if summary.strategy == PREDOWNLOAD {
-            self.broadcast_reliable_all(LOAD_RESOURCE_CHANNEL, &resource);
-            return Ok(());
+    pub(super) fn load_resource(&mut self, mut resource: Resource, requester: u16) {
+        let id = resource.id.clone();
+        if resource.strategy == PREDOWNLOAD {
+            self.take_custody(&mut resource);
+            self.broadcast_reliable_all(LOAD_RESOURCE_CHANNEL, &resource.build());
+            self.start_predownload(resource, requester);
+            return;
         }
-        let swap = match summary.strategy {
+        let swap = match resource.strategy {
             SYNCHRONIZED => Some(SWAP_WORLDS),
             SYNCHRONIZED_CLEAR_ALL => Some(SWAP_CLEAR_ALL),
             SYNCHRONIZED_KEEP_ALL => Some(SWAP_KEEP_ALL),
             _ => None,
         };
-        let own = self.resource_ids(|loaded| loaded.creator == summary.creator);
+        let creator = &resource.creator;
         let most = match self.config.max_loaded_resources_per_player {
             most @ 1.. => most as usize,
             _ => 4096,
         };
-        if own.len() >= most {
-            let creator = &summary.creator;
+        let own = || self.resource_ids(|loaded| loaded.creator == *creator);
+        if !creator.is_empty() && own().len() >= most {
             error!("Creator {creator} reached the per-player loaded-object limit ({most}); dropping {id}.");
-            return Ok(());
+            return;
         }
         let known = self.resources.contains_key(&id);
         if self.sync_loads.contains_key(&id) || known && swap.is_none() {
             error!("Already have Object Loaded With {id}");
-            return Ok(());
+            return;
         }
         if swap.is_some() {
             // Clients only know the plain synchronized strategy; the swap comes at the end.
-            set_resource_fields(&mut resource, summary.admin_locked, SYNCHRONIZED)?;
+            resource.strategy = SYNCHRONIZED;
         }
+        self.take_custody(&mut resource);
+        self.predownloads.fulfil(&resource);
+        self.broadcast_reliable_all(LOAD_RESOURCE_CHANNEL, &resource.build());
         if !known {
             info!("Adding Object {id}");
-            self.resources.insert(id.clone(), resource.clone());
+            self.resources.insert(id, resource.clone());
             self.publish_worlds();
         }
-        self.broadcast_reliable_all(LOAD_RESOURCE_CHANNEL, &resource);
         if let Some(swap) = swap {
-            let load = SyncLoad {
-                mode: summary.mode,
-                swap,
-                creator: summary.creator,
-                waiting: self.players().iter().map(|(id, _)| *id).collect(),
-                reported: HashSet::new(),
-                started: Instant::now(),
-            };
-            let nobody = load.waiting.is_empty();
-            self.sync_loads.insert(id.clone(), load);
-            if nobody {
-                self.finish_sync_load(&id);
-            }
+            self.start_sync_load(&resource, requester, swap);
         }
-        Ok(())
     }
 
     /// Keeps the list the REST API shows in step.
-    fn publish_worlds(&self) {
-        let summaries = self.resources.values();
-        let worlds = summaries
-            .filter_map(|stored| parse_resource_summary(stored).ok())
-            .filter(|summary| summary.mode == 1)
+    pub(super) fn publish_worlds(&self) {
+        let worlds = self.resources.values().filter(|loaded| loaded.mode == 1);
+        let worlds = worlds
             .map(|world| basis_health::WorldSnapshot {
-                net_id: world.id,
-                url: world.url,
+                net_id: world.id.clone(),
+                url: world.url.clone(),
                 persistent: world.persistent,
                 admin_locked: world.admin_locked,
                 strategy: world.strategy,
@@ -175,8 +153,7 @@ impl Server {
     }
 
     fn may_unload(&self, from: SocketAddr, id: &str) -> bool {
-        let stored = self.resources.get(id);
-        let Some(Ok(target)) = stored.map(|stored| parse_resource_summary(stored)) else {
+        let Some(target) = self.resources.get(id) else {
             debug!("Nothing to unload, already gone: [{id}]");
             return false;
         };
@@ -211,118 +188,63 @@ impl Server {
 
     /// Removes an object and tells every client, including the one that asked: the echo is what
     /// makes its own copy disappear.
-    fn unload(&mut self, id: &str, mode: u8) {
-        if self.resources.remove(id).is_none() {
-            return;
+    pub(super) fn unload(&mut self, id: &str, mode: u8) {
+        if self.remove_resource(id, mode) {
+            self.forget_saved(id);
+            self.cancel_sync_load(id);
         }
-        info!("Removing Object {id}");
-        self.sync_loads.remove(id);
-        self.publish_worlds();
-        self.broadcast_reliable_all(UNLOAD_RESOURCE_CHANNEL, &build_unload_resource(mode, id));
     }
 
-    fn unload_all(&mut self, ids: &[String]) {
+    pub(super) fn unload_all(&mut self, ids: &[String]) {
         for id in ids {
-            // The mode is the first byte of a stored object.
-            let stored = self.resources.get(id).and_then(|stored| stored.first());
-            if let Some(mode) = stored.copied() {
+            if let Some(mode) = self.resources.get(id).map(|loaded| loaded.mode) {
                 self.unload(id, mode);
             }
         }
     }
 
+    /// Removes an object that is not wanted right now. If it is saved, it stays so.
+    pub(super) fn replace_resource(&mut self, id: &str) {
+        if let Some(mode) = self.resources.get(id).map(|loaded| loaded.mode) {
+            self.remove_resource(id, mode);
+            if !self.saved_files.contains_key(id) {
+                self.custody.remove(id);
+            }
+        }
+    }
+
+    fn remove_resource(&mut self, id: &str, mode: u8) -> bool {
+        if self.resources.remove(id).is_none() {
+            return false;
+        }
+        info!("Removing Object {id}");
+        self.publish_worlds();
+        self.broadcast_reliable_all(UNLOAD_RESOURCE_CHANNEL, &build_unload_resource(mode, id));
+        true
+    }
+
     /// Ids of the loaded objects `select` picks.
-    fn resource_ids(&self, select: impl Fn(&ResourceSummary) -> bool) -> Vec<String> {
-        self.resources
-            .iter()
-            .filter(|(_, stored)| parse_resource_summary(stored).is_ok_and(|s| select(&s)))
-            .map(|(id, _)| id.clone())
-            .collect()
+    pub(super) fn resource_ids(&self, select: impl Fn(&Resource) -> bool) -> Vec<String> {
+        let chosen = self.resources.values().filter(|loaded| select(loaded));
+        chosen.map(|loaded| loaded.id.clone()).collect()
     }
 
     /// C# `SendOutAllResources`: a late joiner waits on a running synchronized load, and
     /// gets a finished one as an immediate load because no spawn signal will follow.
-    pub(super) fn resources_for_joiner(&mut self, player: u16) -> Vec<Vec<u8>> {
+    pub(super) fn resources_for_joiner(&mut self, player: u16) -> Vec<(u8, Vec<u8>)> {
         let mut out = Vec::with_capacity(self.resources.len());
-        for (id, stored) in &self.resources {
-            let mut resource = stored.clone();
-            if let Some(load) = self.sync_loads.get_mut(id) {
-                load.reported.remove(&player);
-                load.waiting.insert(player);
-            } else if let Ok(summary) = parse_resource_summary(stored) {
-                if summary.strategy == SYNCHRONIZED {
-                    // Cannot fail: the summary above parsed these fields.
-                    let _ = set_resource_fields(&mut resource, summary.admin_locked, 0);
-                }
+        for id in self.resource_ids(|_| true) {
+            let loading = self.join_sync_load(&id, player);
+            let mut resource = self.resources[&id].clone();
+            if resource.strategy == SYNCHRONIZED && !loading {
+                resource.strategy = 0;
             }
-            out.push(resource);
+            out.push((LOAD_RESOURCE_CHANNEL, resource.build()));
+            if let Some(state) = self.saved_state_of(&resource) {
+                out.push((MODIFY_RESOURCE_CHANNEL, state));
+            }
         }
         out
-    }
-
-    // ---- synchronized loads
-
-    pub(super) fn handle_preload_ready(
-        &mut self,
-        from: SocketAddr,
-        payload: &[u8],
-    ) -> Result<(), String> {
-        let (id, _ready) = parse_preload_ready(payload)?;
-        let player = self.peers[&from].id;
-        if let Some(load) = self.sync_loads.get_mut(&id) {
-            load.waiting.remove(&player);
-            load.reported.insert(player);
-            if load.waiting.is_empty() {
-                self.finish_sync_load(&id);
-            }
-        }
-        Ok(())
-    }
-
-    pub(super) fn finish_sync_load(&mut self, id: &str) {
-        let Some(load) = self.sync_loads.remove(id) else {
-            return;
-        };
-        let replaced = match load.swap {
-            SWAP_CLEAR_ALL => {
-                // Players cannot clear protected objects, and under the removal lock only theirs.
-                let moderator = self.permissions.effective(&load.creator);
-                let moderator = moderator.has(admin::PROTECTION);
-                let removal_locked = self.config.content_removal_locked;
-                self.resource_ids(|other| {
-                    let own = other.creator == load.creator;
-                    moderator || !other.admin_locked && (!removal_locked || own)
-                })
-            }
-            SWAP_WORLDS if load.mode == 1 => self.resource_ids(|other| other.mode == 1),
-            _ => Vec::new(),
-        };
-        let replaced: Vec<String> = replaced.into_iter().filter(|other| other != id).collect();
-        self.unload_all(&replaced);
-        let signal = build_spawn_preloaded(id, load.swap);
-        self.broadcast_reliable_all(SPAWN_PRELOADED_CHANNEL, &signal);
-    }
-
-    pub(super) fn finish_overdue_loads(&mut self) {
-        let overdue = |load: &SyncLoad| load.started.elapsed() >= SYNCHRONIZED_TIMEOUT;
-        self.finish_loads(overdue);
-    }
-
-    fn finish_loads(&mut self, done: impl Fn(&SyncLoad) -> bool) {
-        let loads = self.sync_loads.iter().filter(|(_, load)| done(load));
-        for id in loads.map(|(id, _)| id.clone()).collect::<Vec<_>>() {
-            self.finish_sync_load(&id);
-        }
-    }
-
-    fn leave_sync_loads(&mut self, player: u16) {
-        // With nobody left to appear for, a load just stops being synchronized. Finishing it
-        // would remove the worlds that persist.
-        self.sync_loads.retain(|_, load| {
-            let was_there = load.waiting.remove(&player) | load.reported.remove(&player);
-            !was_there || !load.waiting.is_empty() || !load.reported.is_empty()
-        });
-        self.finish_loads(|load| load.waiting.is_empty());
     }
 
     // ---- worlds loaded by the server
@@ -339,13 +261,7 @@ impl Server {
             .partition(|(at, _)| *at <= now);
         self.delayed_worlds = waiting;
         for (_, world) in due {
-            self.load_server_world(&world);
-        }
-    }
-
-    pub(super) fn load_server_world(&mut self, world: &WorldResource) {
-        if let Err(e) = self.load_resource(build_load_resource(world)) {
-            error!("Could not load {}: {e}", world.url);
+            self.load_resource(world, SERVER);
         }
     }
 
@@ -358,13 +274,10 @@ impl Server {
                 password,
                 persistent,
                 strategy,
-            } => self.load_server_world(&WorldResource {
-                net_id,
-                url,
-                password,
-                persistent,
-                strategy,
-            }),
+            } => {
+                let world = Resource::by_server(&net_id, &url, &password, persistent, strategy);
+                self.load_resource(world, SERVER);
+            }
             WorldCommand::Unload { net_id } => self.unload(&net_id, 1),
             WorldCommand::Announce {
                 target: Some(uuid),
@@ -389,19 +302,14 @@ impl Server {
                 if !announce.is_empty() {
                     self.announce(&announce);
                 }
-                let world = WorldResource {
-                    net_id,
-                    url,
-                    password,
-                    persistent,
-                    strategy: SYNCHRONIZED,
-                };
+                let world = Resource::by_server(&net_id, &url, &password, persistent, SYNCHRONIZED);
                 let delay = Duration::from_secs(u64::from(delay_seconds));
                 self.delayed_worlds.push((Instant::now() + delay, world));
             }
             WorldCommand::Clear => {
-                let worlds = self.resource_ids(|object| object.mode == 1);
-                self.unload_all(&worlds);
+                for world in self.resource_ids(|object| object.mode == 1) {
+                    self.replace_resource(&world);
+                }
                 self.sync_loads.clear();
                 let clear = [admin::Mode::ClearAllScenes as u8];
                 self.broadcast_reliable_all(ADMIN_CHANNEL, &clear);
@@ -519,13 +427,13 @@ impl Server {
     /// For a player already removed from `peers`: their temporary objects go, and what they owned
     /// passes to the player who has been here longest.
     pub(super) fn release_player_objects(&mut self, uuid: &str, player: u16) {
-        self.leave_sync_loads(player);
+        self.leave_downloads(player);
         if !uuid.is_empty() && self.session_of(uuid).is_none() {
-            let own = self.resource_ids(|object| !object.persistent && object.creator == uuid);
-            self.unload_all(&own);
+            for own in self.resource_ids(|object| !object.persistent && object.creator == uuid) {
+                self.replace_resource(&own);
+            }
         }
-        let here = self.peers.values().filter(|peer| peer.authenticated);
-        let Some(heir) = here.min_by_key(|peer| peer.admitted).map(|peer| peer.id) else {
+        let Some(heir) = self.heir() else {
             self.reset_objects();
             return;
         };
@@ -548,8 +456,9 @@ impl Server {
         self.net_id_counts.clear();
         self.ownership.clear();
         self.reset_spheres();
-        let temporary = self.resource_ids(|object| !object.persistent);
-        self.unload_all(&temporary);
+        for temporary in self.resource_ids(|object| !object.persistent) {
+            self.replace_resource(&temporary);
+        }
         info!("Database reset complete. Counter set to -1.");
     }
 }
@@ -560,13 +469,7 @@ mod tests {
     use super::*;
 
     fn world(id: &str, strategy: u8) -> Vec<u8> {
-        build_load_resource(&WorldResource {
-            net_id: id.into(),
-            url: "u".into(),
-            password: String::new(),
-            persistent: false,
-            strategy,
-        })
+        Resource::by_server(id, "u", "", false, strategy).build()
     }
 
     fn players() -> (Server, SocketAddr, SocketAddr, SocketAddr) {
@@ -613,7 +516,7 @@ mod tests {
         let (mut server, admin, alice, bob) = players();
         for (id, strategy, swap) in [("a", 4, SWAP_CLEAR_ALL), ("b", 5, SWAP_KEEP_ALL)] {
             load(&mut server, admin, id, strategy);
-            let stored = parse_resource_summary(&server.resources[id]).unwrap();
+            let stored = &server.resources[id];
             assert_eq!((stored.strategy, stored.admin_locked), (SYNCHRONIZED, true));
             let mut report = |from, ready| {
                 drain_outbox(&server);
@@ -645,11 +548,14 @@ mod tests {
     fn late_joiners_wait_or_load_immediately() {
         let (mut server, admin, _, _) = players();
         load(&mut server, admin, "a", 2);
-        let strategy = |p: &[u8]| parse_resource_summary(p).unwrap().strategy;
-        assert_eq!(strategy(&server.resources_for_joiner(9)[0]), 2);
-        assert!(server.sync_loads["a"].waiting.contains(&9));
+        let strategy = |server: &mut Server, player| {
+            let messages = server.resources_for_joiner(player);
+            Resource::parse(&messages[0].1).unwrap().strategy
+        };
+        assert_eq!(strategy(&mut server, 9), 2);
+        assert!(server.sync_loads["a"].waiting.contains_key(&9));
         server.finish_sync_load("a");
-        assert_eq!(strategy(&server.resources_for_joiner(10)[0]), 0);
+        assert_eq!(strategy(&mut server, 10), 0);
     }
 
     #[test]
@@ -700,9 +606,9 @@ mod tests {
         let (mut server, _, alice, _) = players();
         // `world` claims "server" as the creator.
         load(&mut server, alice, "w", 0);
-        let stored = parse_resource_summary(&server.resources["w"]).unwrap();
+        let stored = &server.resources["w"];
         assert_eq!(stored.creator, "did:key:alice");
-        assert_eq!((stored.url, stored.id), ("u".into(), "w".into()));
+        assert_eq!((&stored.url[..], &stored.id[..]), ("u", "w"));
     }
 
     #[test]
@@ -765,7 +671,7 @@ mod tests {
                 let id = format!("{id}{mode}");
                 let request = client_load(mode, &id, [true; 4], 0);
                 server.handle_load_resource(from, &request).unwrap();
-                let stored = parse_resource_summary(&server.resources[&id]).unwrap();
+                let stored = &server.resources[&id];
                 let flags = [
                     stored.admin_locked,
                     stored.persistent,

@@ -116,6 +116,14 @@ pub struct HealthStats {
     pub start_time: Option<DateTime<Utc>>,
 }
 
+/// Whether a process with this number runs on this machine.
+pub fn is_running(process: u32) -> bool {
+    let id = Pid::from_u32(process);
+    let mut system = System::new();
+    system.refresh_processes(ProcessesToUpdate::Some(&[id]), true);
+    system.process(id).is_some()
+}
+
 impl HealthStats {
     pub fn new() -> Self {
         Self {

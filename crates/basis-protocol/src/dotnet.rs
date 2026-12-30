@@ -39,19 +39,31 @@ pub fn truncate(text: &str, max: usize) -> String {
     text.chars().take_while(fits).collect()
 }
 
+/// Unicode category Format: characters that only affect how others look.
+pub fn is_format(c: char) -> bool {
+    matches!(c,
+        '\u{AD}' | '\u{600}'..='\u{605}' | '\u{61C}' | '\u{6DD}' | '\u{70F}' | '\u{890}'
+        | '\u{891}' | '\u{8E2}' | '\u{180E}' | '\u{200B}'..='\u{200F}'
+        | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}'
+        | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}' | '\u{110BD}' | '\u{110CD}'
+        | '\u{13430}'..='\u{1343F}' | '\u{1BCA0}'..='\u{1BCA3}'
+        | '\u{1D173}'..='\u{1D17A}' | '\u{E0001}' | '\u{E0020}'..='\u{E007F}')
+}
+
 /// C# `BasisDisplayNameSanitizer`: empty if nothing visible is left.
 pub fn sanitize_display_name(name: &str) -> String {
-    let kept = name.chars().filter(|c| {
-        !c.is_control()
-            && !matches!(c,
-                // Unicode category Format.
-                '\u{AD}' | '\u{600}'..='\u{605}' | '\u{61C}' | '\u{6DD}' | '\u{70F}'
-                | '\u{890}' | '\u{891}' | '\u{8E2}' | '\u{180E}' | '\u{200B}'..='\u{200F}'
-                | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}'
-                | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}'
-                // Glyphs that render as nothing.
-                | '\u{115F}' | '\u{1160}' | '\u{3164}' | '\u{FFA0}' | '\u{2800}')
-    });
+    // C# looks at UTF-16 units one by one, so it does not recognise those beyond U+FFFF.
+    let hidden = |c: char| c.len_utf16() == 1 && is_format(c);
+    // Glyphs that render as nothing.
+    let blank = |c: char| {
+        matches!(
+            c,
+            '\u{115F}' | '\u{1160}' | '\u{3164}' | '\u{FFA0}' | '\u{2800}'
+        )
+    };
+    let kept = name
+        .chars()
+        .filter(|c| !c.is_control() && !hidden(*c) && !blank(*c));
     let spaced: String = kept
         .map(|c| if c.is_whitespace() { ' ' } else { c })
         .collect();

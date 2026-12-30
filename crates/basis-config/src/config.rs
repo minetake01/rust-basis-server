@@ -1,7 +1,7 @@
 //! The settings of the C# `Configuration` class that this server acts on. `default-config.xml` is
 //! the file the C# server writes on its first start, so it also names every other setting.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// How a setting is written in config.xml and in environment variables.
 trait Setting: Sized {
@@ -264,11 +264,48 @@ settings! {
     ApiHost api_host: String = "localhost".into();
     ApiPort api_port: u16 = 10667;
     ApiKey api_key: String = String::new();
+    ImageCacheEnabled image_cache_enabled: bool = true;
+    ImageCacheMaxMegabytes image_cache_max_megabytes: i32 = 512;
+    ImageCacheMinimumPerOwnerMegabytes image_cache_min_owner_megabytes: i32 = 32;
+    VideoClipCacheEnabled clip_cache_enabled: bool = true;
+    VideoClipCacheMaxMegabytes clip_cache_max_megabytes: i32 = 4096;
+    VideoClipCacheServeMegabytesPerSecond clip_cache_serve_megabytes: i32 = 16;
+    VideoClipCacheDirectory clip_cache_directory: String = String::new();
+    ScreenShareLocked screen_share_locked: bool = false;
+    StorageEnabled storage_enabled: bool = true;
+    StorageBackend storage_backend: String = "file".into();
+    StorageMaxBytesPerPlayer storage_bytes_per_player: i32 = 16384;
+    StorageMaxTotalMegabytes storage_total_megabytes: i32 = 256;
+    StorageNewOwnersPerAddress storage_new_per_address: i32 = 4;
+    StorageNewOwnerWindowMinutes storage_new_window_minutes: i32 = 60;
+    StorageNewOwnersPerHour storage_new_per_hour: i32 = 60;
+    StorageExpiryDays storage_expiry_days: i32 = 365;
+    // The settings in `TRANSPORT`.
+    DisconnectTimeout disconnect_timeout_ms: i32 = 30000;
+    ConnectAttemptsPerAddressPerSecond connect_attempts_per_second: f32 = 4.0;
+    ConnectAttemptBurstPerAddress connect_attempt_burst: i32 = 20;
+    MaxHeldFragmentMegabytesPerPeer max_held_fragment_megabytes: i32 = 32;
+    MaxQueuedReliableMegabytesPerPeer max_queued_reliable_megabytes: i32 = 128;
+    ShutdownLingerMs shutdown_linger_ms: i32 = 3000;
+    ConnectCookieMode connect_cookie_mode: i32 = 1;
+    ConnectCookieAutoRequestsPerSecond connect_cookie_auto_requests_per_second: i32 = 100;
     // Not a C# setting: turns the quality tiers off.
     EnableAvatarReduction avatar_reduction: bool = true;
 }
 
 const TEMPLATE: &str = include_str!("../default-config.xml");
+/// C# `LNLTransportConfig`, which has its own file.
+const TRANSPORT_TEMPLATE: &str = include_str!("../default-transport.xml");
+const TRANSPORT: &[&str] = &[
+    "DisconnectTimeout",
+    "ConnectAttemptsPerAddressPerSecond",
+    "ConnectAttemptBurstPerAddress",
+    "MaxHeldFragmentMegabytesPerPeer",
+    "MaxQueuedReliableMegabytesPerPeer",
+    "ShutdownLingerMs",
+    "ConnectCookieMode",
+    "ConnectCookieAutoRequestsPerSecond",
+];
 const TEMPLATE_UUID: &str = "f12d7031c1a34d129273472645ad3c55";
 
 fn new_server_uuid() -> String {
@@ -280,7 +317,12 @@ fn new_server_uuid() -> String {
 
 /// The explanation config.xml gives for a setting; empty if it has none.
 pub fn description(name: &str) -> String {
-    let document = roxmltree::Document::parse(TEMPLATE).expect("the template is valid XML");
+    let template = if TRANSPORT.contains(&name) {
+        TRANSPORT_TEMPLATE
+    } else {
+        TEMPLATE
+    };
+    let document = roxmltree::Document::parse(template).expect("the template is valid XML");
     document
         .root_element()
         .children()
@@ -350,7 +392,7 @@ pub fn apply_file(config: &mut ServerConfig, path: &Path) -> anyhow::Result<()> 
 }
 
 pub fn apply_env(config: &mut ServerConfig) {
-    for name in SETTINGS {
+    for name in SETTINGS.iter().filter(|name| !TRANSPORT.contains(name)) {
         let Ok(value) = std::env::var(name) else {
             continue;
         };
@@ -365,6 +407,33 @@ pub fn apply_env(config: &mut ServerConfig) {
             println!("Could not read the value for {name}. Failed Override.");
         }
     }
+}
+
+fn transport_path(config_path: &str) -> PathBuf {
+    let folder = Path::new(config_path).parent().unwrap_or(Path::new(""));
+    folder.join("transports").join("litenetlib.xml")
+}
+
+/// Loads the settings of the transport, from a file next to config.xml that is created first if
+/// there is none. A value that cannot be read leaves the default.
+pub fn load_transport(config: &mut ServerConfig) -> std::io::Result<()> {
+    let path = transport_path(&config.config_path);
+    if !path.exists() {
+        if let Some(folder) = path.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        std::fs::write(&path, TRANSPORT_TEMPLATE)?;
+    }
+    let text = std::fs::read_to_string(&path)?;
+    let document = roxmltree::Document::parse(&text).map_err(std::io::Error::other)?;
+    let nodes = document.root_element().children();
+    for node in nodes.filter(roxmltree::Node::is_element) {
+        let name = node.tag_name().name();
+        if TRANSPORT.contains(&name) {
+            config.set(name, node.text().unwrap_or("").trim());
+        }
+    }
+    Ok(())
 }
 
 /// The element `tag` of `text` with its value, and the comments in front of it.
@@ -445,14 +514,24 @@ pub fn ensure_schema(path: &Path) -> std::io::Result<bool> {
 }
 
 impl ServerConfig {
-    /// Writes the named settings into config.xml, leaving everything else in it alone.
+    /// Writes the named settings into their files, leaving everything else in them alone.
     pub fn save(&self, names: &[&str]) -> std::io::Result<()> {
-        let values: Vec<(&str, String)> = names
+        let values = names
             .iter()
-            .filter_map(|name| Some((*name, self.text(name)?)))
-            .collect();
-        let values: Vec<(&str, &str)> = values.iter().map(|(n, v)| (*n, v.as_str())).collect();
-        update_values(Path::new(&self.config_path), &values)
+            .filter_map(|name| Some((*name, self.text(name)?)));
+        let (transport, own): (Vec<_>, Vec<_>) =
+            values.partition(|(name, _)| TRANSPORT.contains(name));
+        let own_path = PathBuf::from(&self.config_path);
+        for (path, values) in [
+            (own_path, own),
+            (transport_path(&self.config_path), transport),
+        ] {
+            if !values.is_empty() {
+                let values: Vec<_> = values.iter().map(|(n, v)| (*n, v.as_str())).collect();
+                update_values(&path, &values)?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -486,7 +565,7 @@ fn set_element(text: &str, tag: &str, value: &str) -> String {
         let rest = &text[start + element.len()..];
         return format!("{}{replacement}{rest}", &text[..start]);
     }
-    match text.rfind("</Configuration>") {
+    match text.rfind("</") {
         Some(close) => format!("{}  {replacement}\n{}", &text[..close], &text[close..]),
         None => text.to_string(),
     }
@@ -642,11 +721,17 @@ mod tests {
     #[test]
     fn every_default_equals_the_csharp_file() {
         let defaults = ServerConfig::default();
-        let template = roxmltree::Document::parse(TEMPLATE).unwrap();
+        let own = roxmltree::Document::parse(TEMPLATE).unwrap();
+        let transport = roxmltree::Document::parse(TRANSPORT_TEMPLATE).unwrap();
         for name in SETTINGS {
             if ["ServerUUID", "EnableAvatarReduction"].contains(name) {
                 continue;
             }
+            let template = if TRANSPORT.contains(name) {
+                &transport
+            } else {
+                &own
+            };
             let node = template
                 .root_element()
                 .children()
@@ -655,6 +740,32 @@ mod tests {
             let written = node.text().unwrap_or("");
             assert_eq!(defaults.text(name).as_deref(), Some(written), "{name}");
         }
+    }
+
+    #[test]
+    fn transport_settings_have_their_own_file() {
+        let folder = std::env::temp_dir().join(format!("basis-transport-{}", std::process::id()));
+        let mut c = ServerConfig {
+            config_path: folder.join("config.xml").display().to_string(),
+            ..Default::default()
+        };
+        assert!(ensure_default_file(Path::new(&c.config_path)).unwrap());
+        load_transport(&mut c).unwrap();
+        assert_eq!(c.connect_cookie_mode, 1);
+        c.connect_cookie_mode = 2;
+        c.max_spheres = 7;
+        c.save(&["ConnectCookieMode", "MaxContentSpheresPerPlayer"])
+            .unwrap();
+        let mut read = ServerConfig {
+            config_path: c.config_path.clone(),
+            ..Default::default()
+        };
+        apply_file(&mut read, Path::new(&c.config_path)).unwrap();
+        assert_eq!((read.max_spheres, read.connect_cookie_mode), (7, 1));
+        load_transport(&mut read).unwrap();
+        assert_eq!(read.connect_cookie_mode, 2);
+        assert!(!description("ConnectCookieMode").is_empty());
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
