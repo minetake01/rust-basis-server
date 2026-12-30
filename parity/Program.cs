@@ -11,6 +11,7 @@ using Parity;
 //   - a message of the official server that no scenario sends and gaps.txt does not list.
 
 string Option(string name, string fallback) => args.FirstOrDefault(a => a.StartsWith($"--{name}="))?[(name.Length + 3)..] ?? fallback;
+if (Option("oracle", "") is { Length: > 0 } oracle) return Oracle.Check(oracle);
 var servers = new Servers(Path.GetFullPath(Option("csharp", "work/csharp")), Path.GetFullPath(Option("rust", "")));
 string only = Option("only", "");
 var gaps = Gaps.Load(Option("gaps", "gaps.txt"));

@@ -14,4 +14,5 @@ bs58.workspace = true
 unicode-segmentation = "1"
 zstd-sys = "2"
 
-
+[lints]
+workspace = true

@@ -87,3 +87,27 @@ mod tests {
         assert_eq!(a, b);
     }
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// Within their contract the unchecked accesses do what the checked ones do.
+    #[kani::proof]
+    fn unchecked_accesses_match_checked_ones() {
+        let mut buf: [u8; 8] = kani::any();
+        let (len, at): (usize, usize) = (kani::any(), kani::any());
+        kani::assume(len <= 8 && at <= len && len - at >= 2);
+        let two = u16::from_le_bytes([buf[at], buf[at + 1]]);
+        assert_eq!(unsafe { read_u16_le_unchecked(&buf[..len], at) }, two);
+        if len - at >= 4 {
+            let four = u32::from_le_bytes([buf[at], buf[at + 1], buf[at + 2], buf[at + 3]]);
+            assert_eq!(unsafe { read_u32_le_unchecked(&buf[..len], at) }, four);
+        }
+        let mut expected = buf;
+        let value: u16 = kani::any();
+        expected[at..at + 2].copy_from_slice(&value.to_le_bytes());
+        unsafe { write_u16_le_unchecked(&mut buf[..len], at, value) };
+        assert_eq!(buf, expected);
+    }
+}

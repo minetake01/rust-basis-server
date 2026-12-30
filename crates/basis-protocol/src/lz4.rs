@@ -111,3 +111,20 @@ mod tests {
         assert_eq!(decode_block(&block, 32), None);
     }
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// Longer blocks are covered by `verification/lz4.dfy`.
+    #[kani::proof]
+    #[kani::unwind(10)]
+    fn no_short_block_panics_or_grows_past_the_limit() {
+        let buf: [u8; 3] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= 3);
+        if let Some(out) = decode_block(&buf[..len], 4) {
+            assert!(out.len() <= 4);
+        }
+    }
+}

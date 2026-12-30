@@ -637,3 +637,44 @@ mod tests {
         assert_eq!(trip.resend_delay(), Duration::from_millis(235));
     }
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// `NetUtils.RelativeSequenceNumber`, written down from the C# source.
+    fn official_relative(number: i32, expected: i32) -> i32 {
+        (number - expected + 32768 + 16384) % 32768 - 16384
+    }
+
+    #[kani::proof]
+    fn the_sequence_ring_is_that_of_the_official_transport() {
+        let (a, b): (u16, u16) = (kani::any(), kani::any());
+        kani::assume(a < MAX_SEQUENCE && b < MAX_SEQUENCE);
+        let distance = relative(a, b);
+        assert_eq!(distance, official_relative(i32::from(a), i32::from(b)));
+        assert!((-16384..16384).contains(&distance));
+        if distance >= 0 {
+            assert_eq!(advance(b, distance as usize), a);
+        }
+    }
+
+    #[kani::proof]
+    fn every_packet_in_a_window_has_its_own_bit() {
+        let (start, i, j): (u16, usize, usize) = (kani::any(), kani::any(), kani::any());
+        kani::assume(start < MAX_SEQUENCE && i < j && j < WINDOW);
+        let (a, b) = (bit(advance(start, i)), bit(advance(start, j)));
+        assert!(a.0 < ACK_BYTES && b.0 < ACK_BYTES);
+        assert!(a != b);
+    }
+
+    /// The official receiver takes one packet more than this one at the far end of the window. No
+    /// sender that keeps to the window sends it.
+    #[kani::proof]
+    fn the_one_packet_only_the_official_receiver_takes_is_never_sent() {
+        let (first, received, ahead): (u16, usize, usize) = (kani::any(), kani::any(), kani::any());
+        kani::assume(first < MAX_SEQUENCE && received <= WINDOW && ahead < WINDOW);
+        let next = advance(first, received);
+        assert!(relative(advance(first, ahead), next) < WINDOW as i32);
+    }
+}

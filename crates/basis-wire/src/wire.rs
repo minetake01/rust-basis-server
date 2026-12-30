@@ -289,3 +289,37 @@ mod tests {
         assert_eq!(r.get_string().unwrap(), "");
     }
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    fn no_text(_: std::fmt::Arguments<'_>) -> String {
+        String::new()
+    }
+
+    /// One read from anywhere in any input. Every message is a sequence of these, so by induction
+    /// no message makes the reader panic or go past the end.
+    #[kani::proof]
+    #[kani::stub(std::fmt::format, no_text)]
+    #[kani::unwind(10)]
+    fn no_read_panics_or_leaves_the_input() {
+        let buf: [u8; 12] = kani::any();
+        let (len, start): (usize, usize) = (kani::any(), kani::any());
+        kani::assume(len <= 12 && start <= len);
+        let mut r = Reader::new(&buf[..len]);
+        assert!(r.set_position(start).is_ok());
+        match kani::any::<u8>() % 9 {
+            0 => std::mem::forget(r.get_u8()),
+            1 => std::mem::forget(r.get_bool()),
+            2 => std::mem::forget(r.get_u16()),
+            3 => std::mem::forget(r.get_i32()),
+            4 => std::mem::forget(r.get_u32()),
+            5 => std::mem::forget(r.get_i64()),
+            6 => std::mem::forget(r.get_u64()),
+            7 => std::mem::forget(r.get_bytes_with_length()),
+            _ => std::mem::forget(r.get_bytes(kani::any())),
+        }
+        assert!(r.position() >= start && r.position() <= len);
+    }
+}

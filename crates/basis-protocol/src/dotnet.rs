@@ -18,7 +18,17 @@ fn number(plain: String, scientific: String, largest_exponent: i32) -> String {
 }
 
 pub fn float(value: f32) -> String {
-    number(value.to_string(), format!("{value:e}"), 8)
+    let (mut plain, mut scientific) = (value.to_string(), format!("{value:e}"));
+    // Of two shortest forms equally far from the value, .NET takes the one that ends in an even
+    // digit and Rust the greater one.
+    let digits = scientific.split('e').next().unwrap_or_default();
+    let places = digits.split_once('.').map_or(0, |(_, places)| places.len());
+    let even = format!("{:.places$e}", f64::from(value));
+    if value.is_finite() && even != scientific && even.parse() == Ok(value) {
+        plain = even.parse::<f64>().map_or(plain, |value| value.to_string());
+        scientific = even;
+    }
+    number(plain, scientific, 8)
 }
 
 pub fn boolean(value: bool) -> &'static str {
@@ -73,6 +83,17 @@ pub fn sanitize_display_name(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn halfway_numbers_end_in_an_even_digit() {
+        for (value, text) in [
+            (3_009_898.25, "3009898.2"),
+            (-1_918_443.25, "-1918443.2"),
+            (-4.451_823_8e-38, "-4.4518238E-38"),
+        ] {
+            assert_eq!(float(value), text);
+        }
+    }
 
     #[test]
     fn numbers_read_like_dotnet() {

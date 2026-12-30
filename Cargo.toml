@@ -37,16 +37,12 @@ hex = "0.4"
 roxmltree = "0.20"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
+
 [profile.dev]
 debug = 0
 
 [profile.release]
 lto = "thin"
 codegen-units = 1
-
-
-
-
-
-
-
