@@ -540,6 +540,7 @@ pub struct ResourceSummary {
     pub mode: u8,
     pub id: String,
     pub url: String,
+    pub creator: String,
     pub persistent: bool,
     pub admin_locked: bool,
     pub strategy: u8,
@@ -596,7 +597,7 @@ pub fn parse_resource_summary(data: &[u8]) -> WireResult<ResourceSummary> {
     let id = r.get_string()?;
     let _password = r.get_string()?;
     let url = r.get_string()?;
-    let _creator = r.get_string()?;
+    let creator = r.get_string()?;
     let admin_locked = r.get_bool()?;
     let persistent = r.get_bool()?;
     let _static = r.get_bool()?;
@@ -612,10 +613,27 @@ pub fn parse_resource_summary(data: &[u8]) -> WireResult<ResourceSummary> {
         mode,
         id,
         url,
+        creator,
         persistent,
         admin_locked,
         strategy,
     })
+}
+
+/// Replaces the creator UUID a client put into its LoadResource payload.
+pub fn with_resource_creator(data: &[u8], creator: &str) -> WireResult<Vec<u8>> {
+    let mut r = Reader::new(data);
+    r.get_u8()?;
+    for _ in 0..3 {
+        r.get_string()?;
+    }
+    let creator_at = data.len() - r.remaining();
+    r.get_string()?;
+    let mut w = Writer::new();
+    w.put_bytes(&data[..creator_at]);
+    w.put_string(creator);
+    w.put_bytes(r.get_bytes(r.remaining())?);
+    Ok(w.into_vec())
 }
 
 /// Overwrites the server-decided fields of a client's LoadResource payload.
