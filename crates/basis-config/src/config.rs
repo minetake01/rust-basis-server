@@ -16,6 +16,12 @@ pub struct ServerConfig {
     pub health_host: String,
     pub health_port: u16,
     pub health_path: String,
+    pub api_enabled: bool,
+    pub api_host: String,
+    pub api_port: u16,
+    pub api_key: String,
+    pub max_pending_logins_per_address: i32,
+    pub max_pending_logins: i32,
     pub avatar_reduction: bool,
     pub has_file_support: bool,
     pub enable_statistics: bool,
@@ -76,6 +82,12 @@ impl Default for ServerConfig {
             health_host: "localhost".into(),
             health_port: 10666,
             health_path: "/health".into(),
+            api_enabled: false,
+            api_host: "localhost".into(),
+            api_port: 10667,
+            api_key: String::new(),
+            max_pending_logins_per_address: 32,
+            max_pending_logins: 4096,
             avatar_reduction: true,
             has_file_support: true,
             enable_statistics: true,
@@ -176,6 +188,18 @@ pub fn apply_file(config: &mut ServerConfig, path: &Path) -> anyhow::Result<()> 
             "HealthCheckPort" => config.health_port = parse(text, name)?,
             "HealthPath" => config.health_path = normalize_path(text),
             "ServerMotd" => config.server_motd = text.to_string(),
+            "ApiEnabled" => config.api_enabled = parse(text, name)?,
+            "ApiHost" => config.api_host = text.to_string(),
+            "ApiPort" => config.api_port = parse(text, name)?,
+            "ApiKey" => config.api_key = text.to_string(),
+            "MaxPendingLoginsPerAddress" => {
+                config.max_pending_logins_per_address = parse(text, name)?
+            }
+            "MaxPendingLogins" => config.max_pending_logins = parse(text, name)?,
+            "HowManyDuplicateAuthCanExist" => {
+                // Zero or less admits nobody, as in C#.
+                config.how_many_duplicate_auth_can_exist = parse::<i32>(text, name)?.max(0) as usize
+            }
             "HasFileSupport" => config.has_file_support = parse(text, name)?,
             "EnableStatistics" => config.enable_statistics = parse(text, name)?,
             "LogConnectionHandshake" => config.log_connection_handshake = parse(text, name)?,
@@ -350,6 +374,26 @@ pub fn apply_env(config: &mut ServerConfig) {
     if let Ok(v) = std::env::var("HealthPath") {
         config.health_path = normalize_path(&v);
     }
+    fn read<T: std::str::FromStr>(field: &str, target: &mut T) {
+        if let Some(value) = std::env::var(field).ok().and_then(|v| v.parse().ok()) {
+            *target = value;
+        }
+    }
+    read("ApiEnabled", &mut config.api_enabled);
+    read("ApiHost", &mut config.api_host);
+    read("ApiPort", &mut config.api_port);
+    read("ApiKey", &mut config.api_key);
+    read(
+        "MaxPendingLoginsPerAddress",
+        &mut config.max_pending_logins_per_address,
+    );
+    read("MaxPendingLogins", &mut config.max_pending_logins);
+    if let Some(limit) = std::env::var("HowManyDuplicateAuthCanExist")
+        .ok()
+        .and_then(|v| v.parse::<i32>().ok())
+    {
+        config.how_many_duplicate_auth_can_exist = limit.max(0) as usize;
+    }
     if let Ok(v) = std::env::var("AvatarHostingLocked") {
         if let Ok(v) = v.parse() {
             config.avatar_hosting_locked = v;
@@ -421,6 +465,13 @@ const SCHEMA_TAGS: &[&str] = &[
     "ImageMaxResolutionK",
     "VideoClipMaxMegabytes",
     "VideoClipMaxPerPlayer",
+    "HowManyDuplicateAuthCanExist",
+    "MaxPendingLoginsPerAddress",
+    "MaxPendingLogins",
+    "ApiEnabled",
+    "ApiHost",
+    "ApiPort",
+    "ApiKey",
 ];
 
 fn extract_element(template: &str, tag: &str) -> Option<String> {

@@ -18,8 +18,8 @@ pub const NONCE_SIZE: usize = 12;
 pub const TAG_SIZE: usize = 16;
 pub const COUNTER_SIZE: usize = 8;
 pub const PACKET_OVERHEAD: usize = TAG_SIZE + COUNTER_SIZE;
-pub const MIN_NONCE_SIZE: usize = 32;
-pub const LEGACY_NONCE_SIZE: usize = 256;
+/// Size of a login challenge (C# `DidAuthentication.NONCE_LEN`).
+pub const CHALLENGE_SIZE: usize = 256;
 
 const INFO_CLIENT_TO_SERVER: &[u8] = b"basis-server-link-v1-c2s";
 const LOGIN_TAG: &[u8] = b"basis-did-login-v2";
@@ -84,9 +84,9 @@ pub fn hash_connection_payload(payload: &[u8]) -> [u8; 32] {
     Sha256::digest(payload).into()
 }
 
-pub fn random_nonce() -> [u8; MIN_NONCE_SIZE] {
+pub fn random_challenge() -> [u8; CHALLENGE_SIZE] {
     use rand::RngCore;
-    let mut nonce = [0u8; MIN_NONCE_SIZE];
+    let mut nonce = [0u8; CHALLENGE_SIZE];
     OsRng.fill_bytes(&mut nonce);
     nonce
 }

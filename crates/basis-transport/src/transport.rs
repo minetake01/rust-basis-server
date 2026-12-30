@@ -4,6 +4,7 @@ use crate::content_keys;
 use crate::locks::GlobalLocks;
 use crate::moderation::BanStore;
 use crate::mutes::MuteStore;
+use crate::peer_ids::PeerIds;
 use crate::reliable::{Fragments, Receiver, RoundTrip, Sender};
 use basis_avatar::repack;
 use basis_config::ServerConfig;
@@ -81,19 +82,6 @@ fn auth_timeout_ms(configured: u64, population: usize) -> u64 {
 
 fn limited_chars(value: &str, max: usize) -> String {
     value.chars().take(max).collect()
-}
-
-fn avatar_channel(quality: AvatarQuality, has_additional: bool) -> u8 {
-    match (quality, has_additional) {
-        (AvatarQuality::High, false) => PLAYER_AVATAR_HIGH_CHANNEL,
-        (AvatarQuality::High, true) => PLAYER_AVATAR_HIGH_ADDITIONAL_CHANNEL,
-        (AvatarQuality::Medium, false) => PLAYER_AVATAR_MEDIUM_CHANNEL,
-        (AvatarQuality::Medium, true) => PLAYER_AVATAR_MEDIUM_ADDITIONAL_CHANNEL,
-        (AvatarQuality::Low, false) => PLAYER_AVATAR_LOW_CHANNEL,
-        (AvatarQuality::Low, true) => PLAYER_AVATAR_LOW_ADDITIONAL_CHANNEL,
-        (AvatarQuality::VeryLow, false) => PLAYER_AVATAR_VERY_LOW_CHANNEL,
-        (AvatarQuality::VeryLow, true) => PLAYER_AVATAR_VERY_LOW_ADDITIONAL_CHANNEL,
-    }
 }
 
 fn load_default_library() -> (Vec<ServerLibraryItem>, Vec<u8>) {
@@ -256,7 +244,10 @@ struct Peer {
     inbound_cipher: Option<basis_crypto::PacketCipher>,
     /// A sealed packet has arrived, so the client has the key and seals everything.
     inbound_proven: bool,
-    voice_recipients: Option<Vec<u16>>,
+    /// Who hears this player, as last reported by them. Nobody until they have.
+    voice_recipients: Vec<u16>,
+    /// Position in the order of admission; the oldest session of a DID makes room for a new one.
+    admitted: u64,
     chat_rate: TokenBucket,
     typing_rate: TokenBucket,
     jiggle_rate: TokenBucket,
@@ -306,7 +297,8 @@ impl Peer {
             protocol: PROTOCOL_VERSION,
             inbound_cipher: None,
             inbound_proven: false,
-            voice_recipients: None,
+            voice_recipients: Vec::new(),
+            admitted: 0,
             chat_rate: TokenBucket::new(2.0, 6.0),
             typing_rate: TokenBucket::new(2.0, 8.0),
             jiggle_rate: TokenBucket::new(8.0, 16.0),
@@ -560,7 +552,8 @@ pub struct Server {
     crash_reporting_enabled: bool,
     crash_seen: HashMap<String, HashSet<u64>>,
     peers: HashMap<SocketAddr, Peer>,
-    next_peer_id: u16,
+    peer_ids: PeerIds,
+    admissions: u64,
     stats: Arc<HealthStats>,
     telemetry: basis_telemetry::Telemetry,
     visitors: Arc<AtomicUsize>,
@@ -579,7 +572,8 @@ pub struct Server {
     bundle_queue: BundleQueue,
     bundle_last_flush: Instant,
     world_commands: basis_health::WorldCommands,
-    pending_world_unload: Option<(Instant, Vec<String>)>,
+    /// World switches waiting for their delay.
+    delayed_worlds: Vec<(Instant, WorldResource)>,
     pending_auth: Vec<(Instant, SocketAddr)>,
     net_ids: HashMap<String, u16>,
     cameras: HashMap<u16, relays::Camera>,
@@ -617,10 +611,19 @@ impl Server {
             },
             Arc::clone(&stats),
             Arc::clone(&visitors),
-            Arc::clone(&health_players),
-            Arc::clone(&health_worlds),
-            Arc::clone(&world_commands),
         );
+        if config.api_enabled && !config.api_key.is_empty() {
+            basis_health::api::start(
+                &config.api_host,
+                config.api_port,
+                &config.api_key,
+                basis_health::api::Control {
+                    players: Arc::clone(&health_players),
+                    worlds: Arc::clone(&health_worlds),
+                    commands: Arc::clone(&world_commands),
+                },
+            )?;
+        }
         let mut telemetry = basis_telemetry::Telemetry::new();
         telemetry.log_startup(&config, std::mem::size_of::<Peer>(), RX_BUFFER_BYTES);
         let admins = load_admins(&config);
@@ -717,7 +720,8 @@ impl Server {
             crash_seen: HashMap::new(),
             config,
             peers: HashMap::new(),
-            next_peer_id: 0,
+            peer_ids: PeerIds::default(),
+            admissions: 0,
             stats,
             telemetry,
             visitors,
@@ -736,7 +740,7 @@ impl Server {
             bundle_queue: BundleQueue::default(),
             bundle_last_flush: Instant::now(),
             world_commands,
-            pending_world_unload: None,
+            delayed_worlds: Vec::new(),
             pending_auth: Vec::new(),
             net_ids: HashMap::new(),
             cameras: HashMap::new(),
@@ -826,21 +830,60 @@ impl Server {
             })
             .map(|peer| (peer.endpoint, peer.id))
             .collect();
-        for (addr, id) in stale {
-            if let Some(peer) = self.peers.remove(&addr) {
-                self.crash_seen.remove(&peer.did);
-                self.clear_peer_modes(id);
-                self.visitors.fetch_sub(1, Ordering::Relaxed);
-                info!("Peer removed: {id}");
-                let actions = self.p2p.remove_peer(id);
-                self.relay_p2p(actions);
-                self.release_player_objects(&peer.did, id);
-                self.remove_control_player(id);
-                self.broadcast_departure(id);
-                self.reset_network_id_if_empty();
-                info!("Player {id} removed and cleaned up.");
-            }
+        for (addr, _) in stale {
+            self.remove_peer(addr);
         }
+    }
+
+    /// Takes a peer out of the table and forgets everything stored under its id, which another
+    /// player may get later. Every removal goes through here.
+    fn take_peer(&mut self, addr: SocketAddr) -> Option<Peer> {
+        let peer = self.peers.remove(&addr)?;
+        self.visitors.fetch_sub(1, Ordering::Relaxed);
+        self.peer_ids.release(peer.id, Instant::now());
+        self.crash_seen.remove(&peer.did);
+        self.clear_peer_modes(peer.id);
+        self.opus_user_bitrates.remove(&peer.id);
+        for other in self.peers.values_mut() {
+            other.voice_recipients.retain(|id| *id != peer.id);
+        }
+        Some(peer)
+    }
+
+    /// C# `HandlePeerDisconnected`: ends a session and tells the others.
+    fn remove_peer(&mut self, addr: SocketAddr) {
+        let Some(peer) = self.take_peer(addr) else {
+            return;
+        };
+        let id = peer.id;
+        if peer.authenticated {
+            info!("Peer removed: {id}");
+            let actions = self.p2p.remove_peer(id);
+            self.relay_p2p(actions);
+            self.release_player_objects(&peer.did, id);
+        } else {
+            info!(
+                "Peer {id} was not in AuthenticatedPeers (likely rejected before auth completed)."
+            );
+        }
+        self.remove_control_player(id);
+        if peer.authenticated {
+            self.broadcast_departure(id);
+        }
+        self.reset_network_id_if_empty();
+        if peer.authenticated {
+            info!("Player {id} removed and cleaned up.");
+        }
+    }
+
+    /// C# `RejectWithReason(NetPeer)`: disconnects a peer that had been accepted.
+    fn disconnect_peer(&mut self, addr: SocketAddr, reason: &str) {
+        let Some(peer) = self.peers.get(&addr) else {
+            return;
+        };
+        let _ = self.send_disconnect(addr, peer.connection_num, peer.connect_time, reason);
+        error!("Rejected after accept with reason: {reason}");
+        self.remove_peer(addr);
     }
 
     fn reap_auth_timeouts(&mut self) {
@@ -849,32 +892,15 @@ impl Server {
             self.peers.len(),
         ));
         let now = Instant::now();
-        let expired: Vec<(SocketAddr, u16, i64, u8, String)> = self
+        let expired: Vec<(SocketAddr, String)> = self
             .peers
             .values()
             .filter(|p| !p.authenticated && now.duration_since(p.connected_at) >= timeout)
-            .map(|p| {
-                (
-                    p.endpoint,
-                    p.id,
-                    p.connect_time,
-                    p.connection_num,
-                    p.did.clone(),
-                )
-            })
+            .map(|p| (p.endpoint, p.did.clone()))
             .collect();
-        for (addr, id, connect_time, conn, did) in expired {
+        for (addr, did) in expired {
             info!("Authentication timeout for {did}.");
-            info!(
-                "Peer {id} was not in AuthenticatedPeers (likely rejected before auth completed)."
-            );
-            if self.peers.remove(&addr).is_some() {
-                self.visitors.fetch_sub(1, Ordering::Relaxed);
-                self.remove_control_player(id);
-                self.reset_network_id_if_empty();
-            }
-            error!("Rejected after accept with reason: Authentication timeout");
-            let _ = self.send_disconnect(addr, conn, connect_time, "Authentication timeout");
+            self.disconnect_peer(addr, "Authentication timeout");
         }
     }
 
@@ -904,7 +930,7 @@ impl Server {
             self.flush_pending_auth();
             self.reap_auth_timeouts();
             self.flush_world_commands();
-            self.flush_pending_world_unload();
+            self.start_delayed_worlds();
             self.reap_preload_sessions();
             let out = self.content_keys.tick(Instant::now());
             self.send_plugin_messages(out);
@@ -1044,28 +1070,7 @@ impl Server {
                     peer.round_trip.pong(sequence, Instant::now());
                 }
             }
-            PROP_DISCONNECT => {
-                if let Some(peer) = self.peers.remove(&addr) {
-                    self.crash_seen.remove(&peer.did);
-                    self.clear_peer_modes(peer.id);
-                    self.visitors.fetch_sub(1, Ordering::Relaxed);
-                    if peer.authenticated {
-                        info!("Peer removed: {}", peer.id);
-                        let actions = self.p2p.remove_peer(peer.id);
-                        self.relay_p2p(actions);
-                        self.release_player_objects(&peer.did, peer.id);
-                        self.remove_control_player(peer.id);
-                        self.broadcast_departure(peer.id);
-                        self.reset_network_id_if_empty();
-                        info!("Player {} removed and cleaned up.", peer.id);
-                    } else {
-                        info!(
-                            "Peer {} was not in AuthenticatedPeers (likely rejected before auth completed).",
-                            peer.id
-                        );
-                    }
-                }
-            }
+            PROP_DISCONNECT => self.remove_peer(addr),
             PROP_COMPACT_MERGED => self.handle_compact_merged(addr, data)?,
             PROP_MERGED => self.handle_merged(addr, data)?,
             PROP_MTU_CHECK | PROP_MTU_OK => {
@@ -1153,6 +1158,16 @@ impl Server {
                 self.send_connect_accept(addr, connect_time, conn, existing.id)?;
                 return Ok(());
             }
+            // LiteNetLib: an older request is a stray, a newer one replaces the connection.
+            if connect_time < existing.connect_time {
+                return Ok(());
+            }
+            self.remove_peer(addr);
+        }
+
+        if self.banned_ips.contains(&addr.ip()) {
+            error!("Rejected for reason: Banned IP");
+            return self.send_disconnect(addr, conn, connect_time, "Banned IP");
         }
 
         if self.peers.len() >= self.config.peer_limit {
@@ -1238,28 +1253,19 @@ impl Server {
             } else {
                 error!("Passwords do not match, user is rejected");
             }
-            error!("Rejected for reason: Authentication failed, Auth rejected");
-            self.send_disconnect(
-                addr,
-                conn,
-                connect_time,
-                "Authentication failed, Auth rejected",
-            )?;
-            return Ok(());
+            let reason = "Authentication failed, Auth rejected";
+            error!("Rejected (kind 3): {reason}");
+            return self.send_structured_reject(addr, conn, connect_time, 3, (0, 0), reason);
+        }
+        if self.config.use_auth_identity && !self.may_start_login(addr.ip()) {
+            let reason = "This server is busy with other logins. Please try again in a moment.";
+            error!("Rejected (kind 2): {reason}");
+            return self.send_structured_reject(addr, conn, connect_time, 2, (0, 0), reason);
         }
 
-        let duplicate_auths = self
-            .peers
-            .values()
-            .filter(|peer| peer.did == connection.ready.metadata.uuid)
-            .count();
-        if duplicate_auths >= self.config.how_many_duplicate_auth_can_exist {
-            error!("Rejected for reason: To Many Auths From this DID!");
-            self.send_disconnect(addr, conn, connect_time, "To Many Auths From this DID!")?;
+        let Some(id) = self.peer_ids.allocate(Instant::now()) else {
             return Ok(());
-        }
-
-        let id = self.alloc_peer_id();
+        };
         let mut peer = Peer::new(addr, id, connect_time, conn, remote_id);
         peer.metadata_raw = connection.ready.metadata_raw.clone();
         peer.ready_raw = connection.ready.ready_raw.clone();
@@ -1285,10 +1291,30 @@ impl Server {
         Ok(())
     }
 
-    fn alloc_peer_id(&mut self) -> u16 {
-        let id = self.next_peer_id;
-        self.next_peer_id = self.next_peer_id.wrapping_add(1);
-        id
+    /// C# `BasisPendingLoginGate`: caps the logins in progress, in total and per address. IPv6
+    /// counts per /64 network, and loopback is exempt.
+    fn may_start_login(&self, ip: IpAddr) -> bool {
+        let ip = ip.to_canonical();
+        if ip.is_loopback() {
+            return true;
+        }
+        let network = |ip: IpAddr| match ip.to_canonical() {
+            IpAddr::V4(v4) => (false, u64::from(u32::from(v4))),
+            IpAddr::V6(v6) => (true, (u128::from(v6) >> 64) as u64),
+        };
+        let pending: Vec<IpAddr> = self
+            .peers
+            .values()
+            .filter(|peer| !peer.authenticated)
+            .map(|peer| peer.endpoint.ip())
+            .filter(|other| !other.to_canonical().is_loopback())
+            .collect();
+        let same = pending
+            .iter()
+            .filter(|other| network(**other) == network(ip));
+        let below = |count: usize, limit: i32| limit <= 0 || count < limit as usize;
+        below(pending.len(), self.config.max_pending_logins)
+            && below(same.count(), self.config.max_pending_logins_per_address)
     }
 
     fn start_auth(&mut self, addr: SocketAddr) -> Result<(), String> {
@@ -1302,7 +1328,7 @@ impl Server {
             let key =
                 basis_crypto::derive_server_key(&server_private, &client_public, &server_public)
                     .ok_or("invalid client connection key")?;
-            let nonce = basis_crypto::random_nonce().to_vec();
+            let nonce = basis_crypto::random_challenge().to_vec();
             let transcript = basis_crypto::build_login_transcript(
                 &did,
                 &self.config.server_uuid,
@@ -1333,9 +1359,6 @@ impl Server {
     }
 
     fn complete_auth(&mut self, addr: SocketAddr) -> Result<(), String> {
-        if self.banned_ips.contains(&addr.ip()) {
-            return Err("IP banned".into());
-        }
         let peer = self.peers.get(&addr).ok_or("peer vanished")?;
         if peer.authenticated {
             return Ok(());
@@ -1348,36 +1371,42 @@ impl Server {
             .map(|metadata| metadata.platform)
             .unwrap_or_else(|_| "Unknown".to_string());
         if let Some(reason) = self.bans.reason(&control_uuid).map(str::to_string) {
-            let (connection_num, connect_time) = self
-                .peers
-                .get(&addr)
-                .map(|peer| (peer.connection_num, peer.connect_time))
-                .unwrap_or((0, 0));
-            let _ = self.send_disconnect(
-                addr,
-                connection_num,
-                connect_time,
-                &format!("Banned: {reason}"),
-            );
-            self.peers.remove(&addr);
-            self.visitors.fetch_sub(1, Ordering::Relaxed);
+            self.disconnect_peer(addr, &format!("Banned User!  Reason {reason}"));
             return Ok(());
         }
+        // C# `TryAdmit`: only sessions that proved the DID count, and the oldest makes room.
+        let limit = self.config.how_many_duplicate_auth_can_exist;
+        if limit == 0 {
+            self.disconnect_peer(addr, "To Many Auths From this DID!");
+            return Ok(());
+        }
+        let mut sessions: Vec<(u64, SocketAddr)> = self
+            .peers
+            .values()
+            .filter(|peer| peer.authenticated && peer.did == control_uuid)
+            .map(|peer| (peer.admitted, peer.endpoint))
+            .collect();
+        sessions.sort_unstable();
+        let surplus = (sessions.len() + 1).saturating_sub(limit);
+        for (_, old) in sessions.into_iter().take(surplus) {
+            info!(
+                "Peer {} replaced by a newer login of {control_uuid} on peer {peer_id}.",
+                self.peers[&old].id
+            );
+            self.disconnect_peer(old, "Signed in again from another connection.");
+        }
         if self.restriction_mode == 2 && !self.allowlist.is_allowed(&control_uuid) {
-            let (connection_num, connect_time) = self
-                .peers
-                .get(&addr)
-                .map(|peer| (peer.connection_num, peer.connect_time))
-                .unwrap_or((0, 0));
-            let _ = self.send_disconnect(addr, connection_num, connect_time, "Not on allowlist");
-            self.peers.remove(&addr);
-            self.visitors.fetch_sub(1, Ordering::Relaxed);
+            info!("Rejecting peer {peer_id} (UUID {control_uuid}) \u{2014} not on allowlist.");
+            self.disconnect_peer(addr, "You are not on the allowlist.");
             return Ok(());
         }
 
+        self.admissions += 1;
+        let admitted = self.admissions;
         {
             let peer = self.peers.get_mut(&addr).ok_or("peer vanished")?;
             peer.authenticated = true;
+            peer.admitted = admitted;
             peer.challenge = None;
             peer.platform = platform.clone();
         }
@@ -1629,33 +1658,6 @@ impl Server {
             }
             return Ok(());
         }
-        if self.locks.voice_chat
-            && matches!(
-                channel,
-                VOICE_CHANNEL
-                    | AUDIO_RECIPIENTS_CHANNEL
-                    | AUDIO_RECIPIENTS_LARGE_CHANNEL
-                    | AUDIO_RECIPIENTS_INVERTED_CHANNEL
-                    | AUDIO_RECIPIENTS_INVERTED_LARGE_CHANNEL
-                    | AUDIO_RECIPIENTS_BITFIELD_CHANNEL
-            )
-        {
-            let did = self
-                .peers
-                .get(&addr)
-                .map(|peer| peer.did.clone())
-                .unwrap_or_default();
-            if self.mutes.is_voice_muted(&did) {
-                return Ok(());
-            }
-            if !self
-                .permissions
-                .effective(&did)
-                .has(basis_permissions::NODE_VOICE_LOCK_BYPASS)
-            {
-                return Ok(());
-            }
-        }
         match channel {
             AUTH_IDENTITY_CHANNEL => self.handle_auth_response(addr, payload),
             PLAYER_AVATAR_HIGH_CHANNEL | PLAYER_AVATAR_HIGH_ADDITIONAL_CHANNEL => {
@@ -1894,22 +1896,12 @@ impl Server {
 
     fn handle_auth_response(&mut self, addr: SocketAddr, payload: &[u8]) -> Result<(), String> {
         let (sig, frag) = parse_auth_response(payload).map_err(|e| e.to_string())?;
+        if self.peers.get(&addr).is_none_or(|peer| peer.authenticated) {
+            return Ok(());
+        }
         if sig.len() != 64 {
-            let (id, conn, connect_time) = {
-                let peer = &self.peers[&addr];
-                (peer.id, peer.connection_num, peer.connect_time)
-            };
-            error!("Malformed auth response from peer {id}: bad signature data");
-            self.send_disconnect(
-                addr,
-                conn,
-                connect_time,
-                "Malformed auth response: bad signature data",
-            )?;
-            self.drop_unauthenticated(addr);
-            error!(
-                "Rejected after accept with reason: Malformed auth response: bad signature data"
-            );
+            error!("Malformed auth response from {addr}: bad signature data");
+            self.disconnect_peer(addr, "Malformed auth response: bad signature data");
             return Ok(());
         }
         let (did, challenge, transcript) = {
@@ -1921,45 +1913,13 @@ impl Server {
             )
         };
         let signed_payload = transcript.as_deref().unwrap_or(challenge.as_slice());
-        let key = match did_to_verifying_key(&did) {
-            Ok(k) => k,
-            Err(e) => {
-                let (id, conn, connect_time) = {
-                    let peer = &self.peers[&addr];
-                    (peer.id, peer.connection_num, peer.connect_time)
-                };
-                error!("Malformed auth response from peer {id}: bad fragment data ({e})");
-                self.send_disconnect(
-                    addr,
-                    conn,
-                    connect_time,
-                    "Malformed auth response: bad fragment data",
-                )?;
-                self.drop_unauthenticated(addr);
-                error!(
-                    "Rejected after accept with reason: Malformed auth response: bad fragment data"
-                );
-                return Ok(());
-            }
-        };
-        let mut sig_bytes = [0u8; 64];
-        sig_bytes.copy_from_slice(&sig);
-        let signature = Signature::from_bytes(&sig_bytes);
-        if key.verify(signed_payload, &signature).is_err() {
-            let (id, conn, connect_time, did) = {
-                let peer = &self.peers[&addr];
-                (
-                    peer.id,
-                    peer.connection_num,
-                    peer.connect_time,
-                    peer.did.clone(),
-                )
-            };
+        let signature = Signature::from_slice(&sig).map_err(|e| e.to_string())?;
+        let verified = did_to_verifying_key(&did)
+            .is_ok_and(|key| key.verify(signed_payload, &signature).is_ok());
+        if !verified {
             error!("Authentication failed for {did}.");
-            debug!("peer {id} auth signature failed (fragment={frag:?})");
-            self.send_disconnect(addr, conn, connect_time, "was unable to authenticate!")?;
-            self.drop_unauthenticated(addr);
-            error!("Rejected after accept with reason: was unable to authenticate!");
+            debug!("{addr} auth signature failed (fragment={frag:?})");
+            self.disconnect_peer(addr, "was unable to authenticate!");
             return Ok(());
         }
         self.complete_auth(addr)
@@ -2091,18 +2051,6 @@ impl Server {
         }
     }
 
-    fn drop_unauthenticated(&mut self, addr: SocketAddr) {
-        if let Some(peer) = self.peers.remove(&addr) {
-            self.visitors.fetch_sub(1, Ordering::Relaxed);
-            info!(
-                "Peer {} was not in AuthenticatedPeers (likely rejected before auth completed).",
-                peer.id
-            );
-            self.remove_control_player(peer.id);
-            self.reset_network_id_if_empty();
-        }
-    }
-
     fn relay_avatar(
         &mut self,
         from: SocketAddr,
@@ -2203,7 +2151,7 @@ impl Server {
                     }
                 }
             });
-            let channel = avatar_channel(quality, has_additional);
+            let channel = avatar_channel(quality, has_additional, sender);
             if self.bundle_compression {
                 self.bundle_queue.push(target, channel, relay.clone());
             } else {
@@ -2235,24 +2183,7 @@ impl Server {
                         persistent,
                         strategy,
                     };
-                    let payload = build_load_resource(&resource);
-                    if strategy != 3 {
-                        self.resources.insert(net_id.clone(), payload.clone());
-                        if let Ok(mut worlds) = self.health_worlds.lock() {
-                            worlds.retain(|world| world.net_id != net_id);
-                            worlds.push(basis_health::WorldSnapshot {
-                                net_id: net_id.clone(),
-                                url: resource.url,
-                                persistent,
-                                admin_locked: true,
-                                strategy,
-                            });
-                        }
-                    }
-                    self.broadcast_reliable_all(LOAD_RESOURCE_CHANNEL, &payload);
-                    if strategy == 2 {
-                        self.start_preload(&net_id, 1, 0, false);
-                    }
+                    self.load_server_world(resource);
                 }
                 basis_health::WorldCommand::Unload { net_id } => {
                     self.unload_objects(&[net_id]);
@@ -2265,11 +2196,11 @@ impl Server {
                             .find(|peer| peer.authenticated && peer.did == uuid)
                             .map(|peer| peer.endpoint);
                         if let Some(endpoint) = endpoint {
-                            let payload = build_admin_message(ADMIN_MESSAGE_PLAYER, &message);
+                            let payload = build_admin_text(ADMIN_MESSAGE_PLAYER, &message);
                             let _ = self.send_reliable(endpoint, ADMIN_CHANNEL, &payload);
                         }
                     } else {
-                        let payload = build_admin_message(ADMIN_MESSAGE_ALL, &message);
+                        let payload = build_admin_text(ADMIN_MESSAGE_ALL, &message);
                         self.broadcast_reliable_all(ADMIN_CHANNEL, &payload);
                     }
                 }
@@ -2278,54 +2209,23 @@ impl Server {
                     url,
                     password,
                     persistent,
-                    strategy,
                     announce,
                     delay_seconds,
                 } => {
-                    let old_ids: Vec<String> = self
-                        .resources
-                        .iter()
-                        .filter(|(id, payload)| {
-                            *id != &net_id
-                                && parse_resource_summary(payload)
-                                    .is_ok_and(|summary| summary.mode == 1)
-                        })
-                        .map(|(id, _)| id.clone())
-                        .collect();
+                    if !announce.is_empty() {
+                        let payload = build_admin_text(ADMIN_MESSAGE_ALL, &announce);
+                        self.broadcast_reliable_all(ADMIN_CHANNEL, &payload);
+                    }
                     let resource = WorldResource {
-                        net_id: net_id.clone(),
+                        net_id,
                         url,
                         password,
                         persistent,
-                        strategy,
+                        strategy: 2,
                     };
-                    let payload = build_load_resource(&resource);
-                    self.resources.insert(net_id.clone(), payload.clone());
-                    if let Ok(mut worlds) = self.health_worlds.lock() {
-                        worlds.retain(|world| world.net_id != net_id);
-                        worlds.push(basis_health::WorldSnapshot {
-                            net_id: net_id.clone(),
-                            url: resource.url,
-                            persistent,
-                            admin_locked: true,
-                            strategy,
-                        });
-                    }
-                    self.broadcast_reliable_all(LOAD_RESOURCE_CHANNEL, &payload);
-                    self.broadcast_reliable_all(
-                        ADMIN_CHANNEL,
-                        &build_admin_message(ADMIN_MESSAGE_ALL, &announce),
-                    );
-                    if strategy == 2 {
-                        self.start_preload(&net_id, 1, 0, false);
-                    } else if delay_seconds == 0 {
-                        self.unload_objects(&old_ids);
-                    } else {
-                        self.pending_world_unload = Some((
-                            Instant::now() + Duration::from_secs(delay_seconds as u64),
-                            old_ids,
-                        ));
-                    }
+                    let delay = Duration::from_secs(u64::from(delay_seconds));
+                    self.delayed_worlds.push((Instant::now() + delay, resource));
+                    self.start_delayed_worlds();
                 }
                 basis_health::WorldCommand::Clear => {
                     let ids = self.resource_ids(|summary| summary.mode == 1);
@@ -2348,16 +2248,38 @@ impl Server {
         }
     }
 
-    fn flush_pending_world_unload(&mut self) {
-        let Some((due, ids)) = self.pending_world_unload.as_ref() else {
-            return;
-        };
-        if Instant::now() < *due {
-            return;
+    fn start_delayed_worlds(&mut self) {
+        let now = Instant::now();
+        let (due, waiting) = std::mem::take(&mut self.delayed_worlds)
+            .into_iter()
+            .partition(|(at, _)| *at <= now);
+        self.delayed_worlds = waiting;
+        for (_, resource) in due {
+            self.load_server_world(resource);
         }
-        let ids = ids.clone();
-        self.pending_world_unload = None;
-        self.unload_objects(&ids);
+    }
+
+    /// C# `BasisServerControl.LoadWorld`. A predownload is announced but not kept.
+    fn load_server_world(&mut self, resource: WorldResource) {
+        let payload = build_load_resource(&resource);
+        if resource.strategy != 3 {
+            self.resources
+                .insert(resource.net_id.clone(), payload.clone());
+            if let Ok(mut worlds) = self.health_worlds.lock() {
+                worlds.retain(|world| world.net_id != resource.net_id);
+                worlds.push(basis_health::WorldSnapshot {
+                    net_id: resource.net_id.clone(),
+                    url: resource.url,
+                    persistent: resource.persistent,
+                    admin_locked: true,
+                    strategy: resource.strategy,
+                });
+            }
+        }
+        self.broadcast_reliable_all(LOAD_RESOURCE_CHANNEL, &payload);
+        if resource.strategy == 2 {
+            self.start_preload(&resource.net_id, 1, 0, false);
+        }
     }
 
     /// Removes loaded objects and tells every client, including the one that asked: the echo is
@@ -3258,35 +3180,16 @@ impl Server {
     }
 
     fn kick_uuid(&mut self, uuid: &str, reason: &str) -> bool {
-        let Some((endpoint, id, connection_num, connect_time)) = self
+        let sessions: Vec<SocketAddr> = self
             .peers
             .values()
-            .find(|peer| peer.did == uuid && peer.authenticated)
-            .map(|peer| {
-                (
-                    peer.endpoint,
-                    peer.id,
-                    peer.connection_num,
-                    peer.connect_time,
-                )
-            })
-        else {
-            return false;
-        };
-        let _ = self.send_disconnect(endpoint, connection_num, connect_time, reason);
-        if let Some(peer) = self.peers.remove(&endpoint) {
-            self.crash_seen.remove(&peer.did);
-            self.clear_peer_modes(id);
-            self.visitors.fetch_sub(1, Ordering::Relaxed);
-            let actions = self.p2p.remove_peer(id);
-            self.relay_p2p(actions);
-            self.release_player_objects(&peer.did, id);
-            self.remove_control_player(id);
-            self.broadcast_departure(id);
-            self.reset_network_id_if_empty();
-            info!("Player {id} removed and cleaned up.");
+            .filter(|peer| peer.did == uuid && peer.authenticated)
+            .map(|peer| peer.endpoint)
+            .collect();
+        for addr in &sessions {
+            self.disconnect_peer(*addr, reason);
         }
-        true
+        !sessions.is_empty()
     }
 
     fn handle_admin_request(&mut self, from: SocketAddr, payload: &[u8]) -> Result<(), String> {
@@ -4685,6 +4588,8 @@ impl Server {
         Ok(())
     }
 
+    /// C# `UpdateVoiceReceivers` and `UpdateVoiceReceiversInverted`. The list is resolved to the
+    /// players present now; later arrivals are heard by nobody until the client sends it again.
     fn handle_voice_recipients(
         &mut self,
         from: SocketAddr,
@@ -4692,81 +4597,79 @@ impl Server {
         large: bool,
         inverted: bool,
     ) -> Result<(), String> {
-        let mut r = Reader::new(payload);
-        let count = if large {
-            r.get_u16().map_err(|e| e.to_string())? as usize
-        } else {
-            r.get_u8().map_err(|e| e.to_string())? as usize
-        };
-        if count > r.remaining() / 2 {
-            return Ok(());
-        }
-        let mut listed = Vec::with_capacity(count);
-        for _ in 0..count {
-            listed.push(r.get_u16().map_err(|e| e.to_string())?);
-        }
-        let recipients = if inverted {
-            let sender = self.peers.get(&from).ok_or("peer vanished")?.id;
-            self.peers
-                .values()
-                .filter(|peer| {
-                    peer.authenticated && peer.id != sender && !listed.contains(&peer.id)
-                })
+        let listed = parse_voice_recipients(payload, large);
+        let sender = self.peers.get(&from).ok_or("peer vanished")?.id;
+        let present = self.peers.values().filter(|peer| peer.authenticated);
+        let recipients: Vec<u16> = if inverted {
+            // An unreadable list excludes nobody.
+            let excluded = listed.unwrap_or_default();
+            present
                 .map(|peer| peer.id)
+                .filter(|id| *id != sender && !excluded.contains(id))
                 .collect()
         } else {
-            listed
+            // An unreadable list leaves the previous one in place.
+            let Some(listed) = listed else {
+                return Ok(());
+            };
+            present
+                .map(|peer| peer.id)
+                .filter(|id| listed.contains(id))
+                .collect()
         };
-        if let Some(peer) = self.peers.get_mut(&from) {
-            peer.voice_recipients = Some(recipients);
-        }
+        self.set_voice_recipients(from, recipients);
         Ok(())
     }
 
+    /// C# `UpdateVoiceReceiversBitfield`: bit N stands for player N.
     fn handle_voice_bitfield(&mut self, from: SocketAddr, payload: &[u8]) -> Result<(), String> {
         let mut r = Reader::new(payload);
-        let byte_count = r.get_u16().map_err(|e| e.to_string())? as usize;
-        if byte_count > r.remaining() {
-            return Ok(());
-        }
-        let bytes = r.get_bytes(byte_count).map_err(|e| e.to_string())?;
-        let mut recipients = Vec::new();
-        for (byte_index, byte) in bytes.iter().enumerate() {
-            for bit in 0..8 {
-                if byte & (1 << bit) != 0 {
-                    recipients.push((byte_index * 8 + bit) as u16);
-                }
-            }
-        }
-        if let Some(peer) = self.peers.get_mut(&from) {
-            peer.voice_recipients = Some(recipients);
-        }
+        let bits = match r.get_bytes_with_length() {
+            Ok(bits) if !bits.is_empty() => bits,
+            _ => return Ok(()),
+        };
+        let recipients = self
+            .peers
+            .values()
+            .filter(|peer| peer.authenticated && peer.endpoint != from)
+            .map(|peer| peer.id)
+            .filter(|id| {
+                bits.get(usize::from(id / 8))
+                    .is_some_and(|byte| byte & (1 << (id % 8)) != 0)
+            })
+            .collect();
+        self.set_voice_recipients(from, recipients);
         Ok(())
+    }
+
+    fn set_voice_recipients(&mut self, from: SocketAddr, recipients: Vec<u16>) {
+        if let Some(peer) = self.peers.get_mut(&from) {
+            peer.voice_recipients = recipients;
+        }
+    }
+
+    /// C# `IsVoiceBlockedFor`: muted, or the voice lock is on and the player cannot bypass it.
+    fn is_voice_blocked(&self, from: SocketAddr) -> bool {
+        let Some(peer) = self.peers.get(&from) else {
+            return true;
+        };
+        self.mutes.is_voice_muted(&peer.did)
+            || self.locks.voice_chat
+                && !self
+                    .permissions
+                    .effective(&peer.did)
+                    .has(basis_permissions::NODE_VOICE_LOCK_BYPASS)
     }
 
     fn handle_announce_voice(&mut self, from: SocketAddr, payload: &[u8]) -> Result<(), String> {
-        let (sender, did) = {
-            let peer = self.peers.get(&from).ok_or("peer vanished")?;
-            (peer.id, peer.did.clone())
-        };
-        if !self.announce_mode.contains(&sender) {
-            return Ok(());
-        }
-        if self.locks.voice_chat
-            && !self
-                .permissions
-                .effective(&did)
-                .has(basis_permissions::NODE_VOICE_LOCK_BYPASS)
-        {
-            return Ok(());
-        }
-        if self.mutes.is_voice_muted(&did) {
+        let sender = self.peers.get(&from).ok_or("peer vanished")?.id;
+        if !self.announce_mode.contains(&sender) || self.is_voice_blocked(from) {
             return Ok(());
         }
         let Ok((seq, silence, frame)) = parse_voice(payload) else {
             return Ok(());
         };
-        let relay = build_server_voice(sender, seq, silence, &frame);
+        let relay = build_announce_voice(sender, seq, silence, &frame);
         let targets: Vec<SocketAddr> = self
             .peers
             .values()
@@ -4786,22 +4689,22 @@ impl Server {
         silence: u8,
         frame: &[u8],
     ) -> Result<(), String> {
-        let sender = self.peers[&from].id;
-        let recipients = self.peers[&from].voice_recipients.clone();
+        if self.is_voice_blocked(from) {
+            return Ok(());
+        }
+        let speaker = self.peers.get(&from).ok_or("peer vanished")?;
+        let sender = speaker.id;
         let relay = build_server_voice(sender, seq, silence, frame);
         let targets: Vec<SocketAddr> = self
             .peers
             .values()
             .filter(|p| {
-                p.endpoint != from
-                    && p.authenticated
-                    && !self.p2p.is_offloaded(sender, p.id)
-                    && recipients.as_ref().is_none_or(|ids| ids.contains(&p.id))
+                speaker.voice_recipients.contains(&p.id) && !self.p2p.is_offloaded(sender, p.id)
             })
             .map(|p| p.endpoint)
             .collect();
         for target in targets {
-            self.send_unreliable(target, VOICE_CHANNEL, &relay)?;
+            self.send_unreliable(target, voice_channel(sender), &relay)?;
         }
         Ok(())
     }
@@ -5616,6 +5519,166 @@ mod tests {
         server.peers.get_mut(&addr).unwrap().authenticated = true;
         server.handle_datagram(&unreliable, addr).unwrap();
         assert!(server.locks.worlds);
+    }
+
+    /// Unreliable datagrams sent to `to` on `channel`, without the two header bytes.
+    fn unreliable_to(sent: &[(SocketAddr, Vec<u8>)], to: SocketAddr, channel: u8) -> Vec<Vec<u8>> {
+        sent.iter()
+            .filter(|(addr, p)| *addr == to && p[0] & 0x1F == PROP_UNRELIABLE && p[1] == channel)
+            .map(|(_, packet)| packet[2..].to_vec())
+            .collect()
+    }
+
+    fn speak(server: &mut Server, from: SocketAddr) -> Vec<(SocketAddr, Vec<u8>)> {
+        drain_outbox(server);
+        server
+            .handle_datagram(&[PROP_UNRELIABLE, VOICE_CHANNEL, 5, 2, 0xAA, 0xBB], from)
+            .unwrap();
+        drain_outbox(server)
+    }
+
+    #[test]
+    fn voice_reaches_only_the_players_the_speaker_listed() {
+        let (mut server, admin, alice, bob) = server_with_players();
+        assert!(speak(&mut server, alice).is_empty(), "nobody is listed yet");
+
+        let mut list = |channel: u8, body: &[u8]| {
+            let packet = [&[PROP_UNRELIABLE, channel], body].concat();
+            server.handle_datagram(&packet, alice).unwrap();
+            let sent = speak(&mut server, alice);
+            [admin, bob].map(|to| unreliable_to(&sent, to, VOICE_CHANNEL).len())
+        };
+        // Alice is 2, Bob 3 and the admin 1; 99 is nobody.
+        assert_eq!(list(AUDIO_RECIPIENTS_CHANNEL, &[2, 3, 0, 99, 0]), [0, 1]);
+        assert_eq!(
+            list(AUDIO_RECIPIENTS_CHANNEL, &[2, 1, 0]),
+            [0, 1],
+            "cut short: ignored"
+        );
+        assert_eq!(list(AUDIO_RECIPIENTS_LARGE_CHANNEL, &[1, 0, 1, 0]), [1, 0]);
+        assert_eq!(list(AUDIO_RECIPIENTS_INVERTED_CHANNEL, &[1, 3, 0]), [1, 0]);
+        assert_eq!(
+            list(AUDIO_RECIPIENTS_INVERTED_LARGE_CHANNEL, &[0, 0]),
+            [1, 1]
+        );
+        assert_eq!(
+            list(AUDIO_RECIPIENTS_BITFIELD_CHANNEL, &[1, 0, 0b1100]),
+            [0, 1]
+        );
+        assert_eq!(
+            list(AUDIO_RECIPIENTS_BITFIELD_CHANNEL, &[0, 0]),
+            [0, 1],
+            "empty: ignored"
+        );
+        assert_eq!(list(AUDIO_RECIPIENTS_CHANNEL, &[0]), [0, 0]);
+    }
+
+    #[test]
+    fn muted_and_locked_speakers_are_not_heard() {
+        let (mut server, _, alice, bob) = server_with_players();
+        server.set_voice_recipients(alice, vec![3]);
+        let heard = |server: &mut Server| {
+            !unreliable_to(&speak(server, alice), bob, VOICE_CHANNEL).is_empty()
+        };
+        assert!(heard(&mut server));
+        server.mutes.apply("did:key:alice", true, true);
+        assert!(!heard(&mut server));
+        server.mutes.apply("did:key:alice", true, false);
+        server.locks.voice_chat = true;
+        assert!(!heard(&mut server));
+    }
+
+    #[test]
+    fn ids_above_255_use_the_large_channels() {
+        let (mut server, _, _, bob) = server_with_players();
+        let far = add_peer(&mut server, 260, "did:key:far");
+        server.bundle_compression = false;
+        for peer in server.peers.values_mut() {
+            peer.position = Some([0.0; 3]);
+        }
+        server.set_voice_recipients(far, vec![3]);
+        let sent = speak(&mut server, far);
+        assert_eq!(
+            unreliable_to(&sent, bob, VOICE_CHANNEL),
+            Vec::<Vec<u8>>::new()
+        );
+        assert_eq!(
+            unreliable_to(&sent, bob, VOICE_LARGE_CHANNEL),
+            [[4, 1, 5, 2, 0xAA, 0xBB]]
+        );
+
+        server.relay_avatar(far, false, 9, &[0; 159], &[]).unwrap();
+        let sent = drain_outbox(&server);
+        let frames = unreliable_to(&sent, bob, LARGE_AVATAR_HIGH_CHANNEL);
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0][..2], [4, 1]);
+
+        server.relay_delta(far, &[3, 7, 6, 0]).unwrap();
+        let sent = drain_outbox(&server);
+        assert_eq!(
+            unreliable_to(&sent, bob, DELTA_AVATAR_CHANNEL),
+            [[3 | 8, 4, 1, 0, 7, 6, 0]]
+        );
+    }
+
+    #[test]
+    fn unproven_logins_cannot_keep_the_owner_out() {
+        let (mut server, _) = server_with_admin_peer();
+        let session = |server: &mut Server, id: u16| {
+            let addr = add_peer(server, id, "did:key:owner");
+            server.peers.get_mut(&addr).unwrap().authenticated = false;
+            addr
+        };
+        let squatters = [session(&mut server, 10), session(&mut server, 11)];
+        let first = session(&mut server, 12);
+        let second = session(&mut server, 13);
+        let third = session(&mut server, 14);
+        for addr in [first, second] {
+            server.complete_auth(addr).unwrap();
+            assert!(server.peers[&addr].authenticated);
+        }
+        // The limit is two proven sessions: the oldest one makes room.
+        server.complete_auth(third).unwrap();
+        assert!(!server.peers.contains_key(&first));
+        assert!(server.peers[&second].authenticated && server.peers[&third].authenticated);
+        assert!(squatters
+            .iter()
+            .all(|addr| !server.peers[addr].authenticated));
+    }
+
+    #[test]
+    fn a_reused_id_inherits_nothing() {
+        let (mut server, _, alice, bob) = server_with_players();
+        server.set_voice_recipients(alice, vec![3]);
+        server.opus_user_bitrates.insert(3, 6_000);
+        server.announce_mode.insert(3);
+        server.full_quality_bypass.insert(3);
+        server.remove_peer(bob);
+        add_peer(&mut server, 3, "did:key:newcomer");
+        assert!(server.peers[&alice].voice_recipients.is_empty());
+        assert!(!server.opus_user_bitrates.contains_key(&3));
+        assert!(!server.announce_mode.contains(&3) && !server.full_quality_bypass.contains(&3));
+    }
+
+    #[test]
+    fn logins_in_progress_are_capped_per_network_except_on_loopback() {
+        let (mut server, _) = server_with_admin_peer();
+        server.config.max_pending_logins_per_address = 2;
+        server.config.max_pending_logins = 3;
+        let mut pend = |server: &mut Server, id: u16, endpoint: &str| {
+            let addr: SocketAddr = endpoint.parse().unwrap();
+            server.peers.insert(addr, Peer::new(addr, id, 0, 0, -1));
+        };
+        let may = |server: &Server, ip: &str| server.may_start_login(ip.parse().unwrap());
+        pend(&mut server, 20, "[2001:db8::1]:1");
+        pend(&mut server, 21, "[2001:db8::ffff]:1");
+        assert!(!may(&server, "2001:db8::2"), "same /64");
+        assert!(may(&server, "2001:db8:0:1::2"));
+        pend(&mut server, 22, "192.0.2.1:1");
+        assert!(!may(&server, "198.51.100.1"), "total reached");
+        assert!(may(&server, "127.0.0.1") && may(&server, "::ffff:127.0.0.1"));
+        server.config.max_pending_logins = 0;
+        assert!(may(&server, "198.51.100.1"));
     }
 
     #[test]

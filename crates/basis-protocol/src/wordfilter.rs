@@ -1,14 +1,14 @@
 //! Port of BasisNetworkServer.BasisNetworkServer.BasisWordFilter.
 //!
-//! The C# implementation walks grapheme clusters and uses a homoglyph table plus a
-//! 3-gram false-positive guard. Chat text is overwhelmingly single-scalar elements, so
-//! this port operates on `char`s; the homoglyph table and trigram list are generated
-//! from the C# source in `wordfilter_data.rs`.
+//! Like the C# implementation it walks grapheme clusters (.NET text elements) and uses a
+//! homoglyph table plus a 3-gram false-positive guard. The homoglyph table and trigram list are
+//! generated from the C# source in `wordfilter_data.rs`.
 
 use crate::wordfilter_data::{HOMOGLYPHS, TRIGRAMS};
 use crate::wordfilter_words::DEFAULT_WORDS;
 use std::collections::HashSet;
 use std::sync::OnceLock;
+use unicode_segmentation::UnicodeSegmentation;
 
 static DEFAULT_WORDS_OWNED: OnceLock<Vec<String>> = OnceLock::new();
 static TRIGRAM_SET: OnceLock<HashSet<&'static str>> = OnceLock::new();
@@ -45,197 +45,132 @@ pub fn default_file_contents() -> String {
     out
 }
 
+/// `ToLowerInvariant` maps one character to one character.
 fn lower(c: char) -> char {
-    c.to_lowercase().next().unwrap_or(c)
+    let mut lowered = c.to_lowercase();
+    match (lowered.next(), lowered.next()) {
+        (Some(single), None) => single,
+        _ => c,
+    }
 }
 
-fn is_homoglyph(expected: char, element: char) -> bool {
-    if lower(expected) == lower(element) {
-        return true;
+fn lower_text(text: &str) -> String {
+    text.chars().map(lower).collect()
+}
+
+/// C# `string.Length`, which counts UTF-16 units.
+fn units(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+fn elements(text: &str) -> Vec<&str> {
+    text.graphemes(true).collect()
+}
+
+fn is_homoglyph(expected: char, element: &str) -> bool {
+    let mut chars = element.chars();
+    if let (Some(only), None) = (chars.next(), chars.next()) {
+        if lower(expected) == lower(only) {
+            return true;
+        }
     }
-    let expected = lower(expected);
     HOMOGLYPHS
         .iter()
         .find(|(key, _)| *key == expected)
-        .map(|(_, values)| values.contains(element))
-        .unwrap_or(false)
+        .is_some_and(|(_, look_alikes)| look_alikes.contains(element))
 }
 
 fn is_valid_trigram(trigram: &str, banned_word: &str) -> bool {
-    if trigram.chars().count() != 3 {
-        return false;
-    }
-    if banned_word.to_lowercase().contains(trigram) {
-        return false;
-    }
-    trigram_set().contains(trigram)
+    units(trigram) == 3
+        && !lower_text(banned_word).contains(trigram)
+        && trigram_set().contains(trigram)
 }
 
-fn check_trigram(elements: &[char], index: usize, banned_word: &str) -> bool {
-    let current = lower(elements[index]);
-    if index + 2 < elements.len() {
-        let tri: String = [
-            current,
-            lower(elements[index + 1]),
-            lower(elements[index + 2]),
-        ]
-        .iter()
-        .collect();
-        if is_valid_trigram(&tri, banned_word) {
+/// True when the element at `index` is part of an ordinary three-letter run.
+fn check_trigram(elements: &[&str], index: usize, banned_word: &str) -> bool {
+    [index.checked_sub(2), index.checked_sub(1), Some(index)]
+        .into_iter()
+        .flatten()
+        .filter_map(|start| elements.get(start..start + 3))
+        .any(|run| is_valid_trigram(&lower_text(&run.concat()), banned_word))
+}
+
+fn is_letter(element: &str) -> bool {
+    let mut chars = element.chars();
+    matches!((chars.next(), chars.next()), (Some(only), None) if only.is_alphabetic() && only.len_utf16() == 1)
+}
+
+/// True when the match continues into a longer ordinary word, as "ass" does in "assassinate".
+fn is_embedded_in_word(elements: &[&str], matched: &[usize]) -> bool {
+    let [first, second, ..] = *matched else {
+        return false;
+    };
+    let (before_last, last) = (matched[matched.len() - 2], matched[matched.len() - 1]);
+    let known = |a: &str, b: &str, c: &str| {
+        let trigram = lower_text(&[a, b, c].concat());
+        units(&trigram) == 3 && trigram_set().contains(trigram.as_str())
+    };
+    if let Some(next) = elements.get(last + 1).filter(|next| is_letter(next)) {
+        if known(elements[before_last], elements[last], next) {
             return true;
         }
     }
-    if index >= 2 {
-        let tri: String = [
-            lower(elements[index - 2]),
-            lower(elements[index - 1]),
-            current,
-        ]
-        .iter()
-        .collect();
-        if is_valid_trigram(&tri, banned_word) {
-            return true;
-        }
-    }
-    if index >= 1 && index + 1 < elements.len() {
-        let tri: String = [
-            lower(elements[index - 1]),
-            current,
-            lower(elements[index + 1]),
-        ]
-        .iter()
-        .collect();
-        if is_valid_trigram(&tri, banned_word) {
-            return true;
-        }
-    }
-    false
+    first > 0
+        && is_letter(elements[first - 1])
+        && known(elements[first - 1], elements[first], elements[second])
 }
 
-fn is_embedded_in_word(elements: &[char], matched: &[usize]) -> bool {
-    if matched.len() < 2 {
-        return false;
-    }
-    let first = matched[0];
-    let last = *matched.last().unwrap();
-
-    if last + 1 < elements.len() {
-        let next = elements[last + 1];
-        if next.is_alphabetic() {
-            let second_last = elements[matched[matched.len() - 2]];
-            let tri: String = [lower(second_last), lower(elements[last]), lower(next)]
-                .iter()
-                .collect();
-            if trigram_set().contains(tri.as_str()) {
-                return true;
-            }
+/// Indices of the elements that spell `word`, or `None` when it does not occur.
+fn find_word(elements: &[&str], word: &str) -> Option<Vec<usize>> {
+    let target: Vec<char> = word.chars().collect();
+    let mut matched = Vec::new();
+    for (index, element) in elements.iter().enumerate() {
+        let is_trigram = check_trigram(elements, index, word);
+        if is_homoglyph(*target.get(matched.len())?, element) && !is_trigram {
+            matched.push(index);
+        } else if is_trigram {
+            matched.pop();
         }
-    }
-    if first > 0 {
-        let previous = elements[first - 1];
-        if previous.is_alphabetic() {
-            let first_value = elements[matched[0]];
-            let second = elements[matched[1]];
-            let tri: String = [lower(previous), lower(first_value), lower(second)]
-                .iter()
-                .collect();
-            if trigram_set().contains(tri.as_str()) {
-                return true;
+        if matched.len() == target.len() {
+            if !is_embedded_in_word(elements, &matched) {
+                return Some(matched);
             }
-        }
-    }
-    false
-}
-
-/// True when `text` contains a banned word. This mirrors the C# scan and only
-/// returns an explicit match for callers that need the matched word.
-pub fn contains_banned_word(text: &str, words: &[String]) -> Option<String> {
-    if text.is_empty() || words.is_empty() {
-        return None;
-    }
-    let elements: Vec<char> = text.chars().collect();
-    for word in words {
-        if word.is_empty() {
-            continue;
-        }
-        let target: Vec<char> = word.chars().collect();
-        let mut state = 0usize;
-        let mut matched = Vec::new();
-        for (index, element) in elements.iter().enumerate() {
-            if state >= target.len() {
-                break;
-            }
-            let expected = target[state];
-            let is_homoglyph = is_homoglyph(expected, *element);
-            let is_trigram = check_trigram(&elements, index, word);
-            if is_homoglyph && !is_trigram {
-                matched.push(index);
-                state += 1;
-            } else if is_trigram && state > 0 {
-                matched.pop();
-                state -= 1;
-            }
-            if state == target.len() {
-                if !is_embedded_in_word(&elements, &matched) {
-                    return Some(word.clone());
-                }
-                state = 0;
-                matched.clear();
-            }
+            matched.clear();
         }
     }
     None
 }
 
+/// The first entry of `words` that occurs in `text`.
+pub fn contains_banned_word(text: &str, words: &[String]) -> Option<String> {
+    let elements = elements(text);
+    words
+        .iter()
+        .find(|word| !word.is_empty() && find_word(&elements, word).is_some())
+        .cloned()
+}
+
 /// Replaces banned-word characters with `*`, matching BasisWordFilter.Filter.
 pub fn filter(text: &str, words: &[String]) -> String {
-    if text.is_empty() || words.is_empty() {
-        return text.to_string();
-    }
-    let mut result: Vec<char> = text.chars().collect();
-    for word in words {
-        if word.is_empty() {
-            continue;
-        }
-        let target: Vec<char> = word.chars().collect();
+    let mut result = text.to_string();
+    for word in words.iter().filter(|word| !word.is_empty()) {
         loop {
-            let elements = result.clone();
-            let mut state = 0usize;
-            let mut matched = Vec::new();
-            let mut found = false;
-            for (index, element) in elements.iter().enumerate() {
-                if state >= target.len() {
-                    break;
-                }
-                let expected = target[state];
-                let is_homoglyph = is_homoglyph(expected, *element);
-                let is_trigram = check_trigram(&elements, index, word);
-                if is_homoglyph && !is_trigram {
-                    matched.push(index);
-                    state += 1;
-                } else if is_trigram && state > 0 {
-                    matched.pop();
-                    state -= 1;
-                }
-                if state == target.len() {
-                    if is_embedded_in_word(&elements, &matched) {
-                        state = 0;
-                        matched.clear();
-                        continue;
-                    }
-                    for position in &matched {
-                        result[*position] = '*';
-                    }
-                    found = true;
-                    break;
-                }
-            }
-            if !found {
+            let elements = elements(&result);
+            let Some(matched) = find_word(&elements, word) else {
                 break;
+            };
+            let mut masked = String::with_capacity(result.len());
+            for (index, element) in elements.iter().enumerate() {
+                if matched.contains(&index) {
+                    masked.extend(std::iter::repeat_n('*', units(element)));
+                } else {
+                    masked.push_str(element);
+                }
             }
+            result = masked;
         }
     }
-    result.into_iter().collect()
+    result
 }
 
 #[cfg(test)]
@@ -344,6 +279,16 @@ mod tests {
             "****"
         );
         assert_eq!(filter("d\u{00E2}mn", &words(&["damn"])), "d\u{00E2}mn");
+    }
+
+    #[test]
+    fn combining_marks_belong_to_the_letter_before_them() {
+        // .NET treats "n" plus a combining accent as one element that is not an "n".
+        assert_eq!(filter("damn\u{0301}", &words(&["damn"])), "damn\u{0301}");
+        assert_eq!(
+            filter("damn \u{1F600}\u{1F3FD}", &words(&["damn"])),
+            "**** \u{1F600}\u{1F3FD}"
+        );
     }
 
     #[test]

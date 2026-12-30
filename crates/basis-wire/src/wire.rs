@@ -162,8 +162,9 @@ impl<'a> Reader<'a> {
         Ok(v)
     }
 
+    /// C# `NetDataReader.GetBool`: only 1 is true.
     pub fn get_bool(&mut self) -> WireResult<bool> {
-        Ok(self.get_u8()? != 0)
+        Ok(self.get_u8()? == 1)
     }
 
     pub fn get_u16(&mut self) -> WireResult<u16> {

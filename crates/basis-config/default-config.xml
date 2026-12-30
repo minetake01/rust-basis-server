@@ -81,6 +81,10 @@
   <BasisUserRestrictionMode>Normal</BasisUserRestrictionMode>
   <!-- How many connections sharing the same auth identity may exist at once. int. -->
   <HowManyDuplicateAuthCanExist>2</HowManyDuplicateAuthCanExist>
+  <!-- Logins one address may have in progress at once (connected, not yet signed in). IPv6 addresses are counted per /64 network; loopback is not counted. Further attempts are told the server is busy. int; default 32; 0 or negative removes the limit. Editable live. -->
+  <MaxPendingLoginsPerAddress>32</MaxPendingLoginsPerAddress>
+  <!-- Logins the whole server may have in progress at once. Stops connections that never finish signing in from filling the server or its memory; players already signed in are unaffected. Loopback is not counted. int; default 4096; 0 or negative removes the limit. Editable live. -->
+  <MaxPendingLogins>4096</MaxPendingLogins>
   <!-- Time a client has to complete auth validation before being dropped. int (ms). -->
   <AuthValidationTimeOutMiliseconds>9000</AuthValidationTimeOutMiliseconds>
   <!-- ===== Console / persistence ===== -->

@@ -786,21 +786,22 @@ pub fn build_net_id(id: &str, value: u16) -> Vec<u8> {
     w.into_vec()
 }
 
+/// C# `ChatMessage.Deserialize`. The text is not sanitized yet: the word filter comes first.
 pub fn parse_chat(data: &[u8]) -> WireResult<(String, bool)> {
     let mut r = Reader::new(data);
-    let len = r.get_u16()? as usize;
-    let bytes = r.get_bytes(len.min(512))?;
-    let sound = if r.remaining() > 0 {
-        r.get_bool()?
-    } else {
-        true
-    };
-    // Skip any excess the sender declared beyond the hard cap.
-    if len > 512 && r.remaining() >= len - 512 {
-        let _ = r.get_bytes(len - 512);
+    let declared = r.get_u16()? as usize;
+    let size = declared.min(MAX_CHAT_BYTES);
+    if r.remaining() < size {
+        // A truncated body becomes an empty message that still plays the sound.
+        return Ok((String::new(), true));
     }
-    Ok((sanitize_chat(&String::from_utf8_lossy(bytes)), sound))
+    let text = String::from_utf8_lossy(r.get_bytes(size)?).into_owned();
+    r.get_bytes((declared - size).min(r.remaining()))?;
+    let sound = r.is_empty() || r.get_bool()?;
+    Ok((text, sound))
 }
+
+const MAX_CHAT_BYTES: usize = 512;
 
 pub fn sanitize_chat(text: &str) -> String {
     // C# clamps to 256 UTF-16 code units, then trims scalars until the UTF-8 length fits 512.
@@ -814,7 +815,7 @@ pub fn sanitize_chat(text: &str) -> String {
         units += width;
         out.push(ch);
     }
-    while out.len() > 512 {
+    while out.len() > MAX_CHAT_BYTES {
         if out.pop().is_none() {
             break;
         }
@@ -831,6 +832,14 @@ pub fn build_server_chat(sender: u16, text: &str, sound: bool) -> Vec<u8> {
     w.put_u16(len as u16);
     w.put_bytes(&bytes[..len]);
     w.put_bool(sound);
+    w.into_vec()
+}
+
+/// Admin message whose text was already validated by the REST API (up to 512 characters).
+pub fn build_admin_text(mode: u8, message: &str) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.put_u8(mode);
+    w.put_string(message);
     w.into_vec()
 }
 
@@ -873,7 +882,58 @@ pub fn parse_voice(data: &[u8]) -> WireResult<(u8, u8, Vec<u8>)> {
     Ok((seq, silence, body))
 }
 
+/// C# `VoiceReceiversMessage.Deserialize`: `None` when the list is cut short, which is not the
+/// same as an empty list.
+pub fn parse_voice_recipients(data: &[u8], large: bool) -> Option<Vec<u16>> {
+    let mut r = Reader::new(data);
+    if data.len() < if large { 2 } else { 1 } {
+        return Some(Vec::new());
+    }
+    let count = if large {
+        r.get_u16().ok()?
+    } else {
+        u16::from(r.get_u8().ok()?)
+    };
+    if r.remaining() < usize::from(count) * 2 {
+        return None;
+    }
+    (0..count).map(|_| r.get_u16().ok()).collect()
+}
+
+/// C# `PlayerIdMessage` with `largeId`: one byte up to 255, two above. The channel (or the delta
+/// header) tells the client which one it is.
+fn put_player_id(w: &mut Writer, id: u16) {
+    match u8::try_from(id) {
+        Ok(id) => w.put_u8(id),
+        Err(_) => w.put_u16(id),
+    }
+}
+
+/// True when messages about `id` go out on the large-id variant of their channel.
+pub fn is_large_id(id: u16) -> bool {
+    id > u16::from(u8::MAX)
+}
+
+pub fn voice_channel(sender: u16) -> u8 {
+    if is_large_id(sender) {
+        VOICE_LARGE_CHANNEL
+    } else {
+        VOICE_CHANNEL
+    }
+}
+
+/// Voice for [`voice_channel`].
 pub fn build_server_voice(sender: u16, seq: u8, silence: u8, frame: &[u8]) -> Vec<u8> {
+    let mut w = Writer::with_capacity(frame.len() + 4);
+    put_player_id(&mut w, sender);
+    w.put_u8(seq);
+    w.put_u8(silence);
+    w.put_bytes(frame);
+    w.into_vec()
+}
+
+/// Voice for `AnnounceVoiceChannel`, whose sender id always has two bytes.
+pub fn build_announce_voice(sender: u16, seq: u8, silence: u8, frame: &[u8]) -> Vec<u8> {
     let mut w = Writer::with_capacity(frame.len() + 4);
     w.put_u16(sender);
     w.put_u8(seq);
@@ -914,6 +974,16 @@ pub fn decode_avatar_interval(encoded: u8, base_ms: i32) -> i32 {
     }
 }
 
+/// Channel of an avatar keyframe about `sender`.
+pub fn avatar_channel(quality: AvatarQuality, has_additional: bool, sender: u16) -> u8 {
+    let first = if is_large_id(sender) {
+        LARGE_AVATAR_VERY_LOW_CHANNEL
+    } else {
+        PLAYER_AVATAR_VERY_LOW_CHANNEL
+    };
+    first + quality as u8 * 2 + u8::from(has_additional)
+}
+
 pub fn build_avatar_relay(sender: u16, seq: u8, payload: &[u8], additional: &[u8]) -> Vec<u8> {
     build_avatar_relay_with_interval(sender, seq, payload, additional, 0)
 }
@@ -926,8 +996,8 @@ pub fn build_avatar_relay_with_interval(
     interval: u8,
 ) -> Vec<u8> {
     let mut w = Writer::with_capacity(payload.len() + additional.len() + 4);
-    // Small-id server keyframe frame: [playerId:1][interval:1][sequence:1][payload][additional?].
-    w.put_u8(sender as u8);
+    // [playerId:1 or 2][interval:1][sequence:1][payload][additional?]
+    put_player_id(&mut w, sender);
     w.put_u8(interval);
     w.put_u8(seq);
     w.put_bytes(payload);
@@ -940,7 +1010,7 @@ pub fn build_avatar_relay_with_interval(
 
 /// Builds the server-to-client delta frame from a client delta uplink.
 /// Uplink: [header][seq][baseSeq][body][additional?]
-/// Downlink: [header][playerId:1][interval:1][seq][baseSeq][body][additional?]
+/// Downlink: [header][playerId:1 or 2][interval:1][seq][baseSeq][body][additional?]
 pub fn build_delta_relay(sender: u16, uplink: &[u8]) -> Option<Vec<u8>> {
     if uplink.len() < 3 {
         return None;
@@ -950,8 +1020,9 @@ pub fn build_delta_relay(sender: u16, uplink: &[u8]) -> Option<Vec<u8>> {
         return None; // control frame, not a delta
     }
     let mut w = Writer::with_capacity(uplink.len() + 2);
-    w.put_u8(header & 0x0F); // preserve quality + additional, force small id
-    w.put_u8(sender as u8);
+    // Quality and additional-data bits of the client; bit 3 announces a two-byte id.
+    w.put_u8((header & 0x07) | if is_large_id(sender) { 0x08 } else { 0 });
+    put_player_id(&mut w, sender);
     w.put_u8(0); // interval
     w.put_bytes(&uplink[1..]);
     Some(w.into_vec())

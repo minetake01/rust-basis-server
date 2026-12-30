@@ -11,6 +11,7 @@ basis-wire = { path = "../basis-wire" }
 basis-crypto = { path = "../basis-crypto" }
 ed25519-dalek.workspace = true
 bs58.workspace = true
+unicode-segmentation = "1"
 zstd-sys = "2"
 
 

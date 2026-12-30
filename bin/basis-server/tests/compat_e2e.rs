@@ -35,6 +35,7 @@ const SERVER_INFO_PROTOCOL_VERSION: u16 = 1;
 const SERVER_INFO_REQUEST_BYTES: usize = 384;
 const LITENETLIB_PROTOCOL_ID: i32 = 14;
 const STRUCTURED_REJECT_MAGIC: u32 = 0xBA51_5CE1;
+const API_KEY: &str = "compat-key";
 const PROP_CONNECT_REQUEST: u8 = 5;
 const PROP_DISCONNECT: u8 = 7;
 
@@ -105,6 +106,7 @@ struct Launch {
     first_admin: Option<String>,
     config_xml: Option<String>,
     health: bool,
+    api: bool,
 }
 
 impl Launch {
@@ -115,6 +117,7 @@ impl Launch {
             first_admin: None,
             config_xml: None,
             health: true,
+            api: false,
         }
     }
 
@@ -140,6 +143,12 @@ impl Launch {
         self
     }
 
+    /// Turns the REST API on, on a free port.
+    fn api(mut self) -> Self {
+        self.api = true;
+        self
+    }
+
     fn start(self) -> Server {
         let mut last_failure = String::new();
         for attempt in 0..3 {
@@ -152,6 +161,7 @@ impl Launch {
 
             let udp_port = free_udp_port();
             let health_port = if self.health { free_tcp_port() } else { 0 };
+            let api_port = if self.api { free_tcp_port() } else { 0 };
             let stdout_path = dir.join("server.stdout.log");
             let stderr_path = dir.join("server.stderr.log");
             let logs_dir = dir.join("Logs");
@@ -171,6 +181,13 @@ impl Launch {
                 .stdin(Stdio::null())
                 .stdout(Stdio::from(fs::File::create(&stdout_path).unwrap()))
                 .stderr(Stdio::from(fs::File::create(&stderr_path).unwrap()));
+            if self.api {
+                command
+                    .env("ApiEnabled", "true")
+                    .env("ApiHost", "127.0.0.1")
+                    .env("ApiPort", api_port.to_string())
+                    .env("ApiKey", API_KEY);
+            }
             if let Some(admin) = &self.first_admin {
                 command.env("BasisFirstAdmin", admin);
             }
@@ -184,6 +201,7 @@ impl Launch {
                 logs_dir,
                 udp_port,
                 health_port,
+                api_port,
             };
 
             match server.wait_for_log("Listening on UDP port", Duration::from_secs(20)) {
@@ -215,6 +233,7 @@ struct Server {
     logs_dir: PathBuf,
     udp_port: u16,
     health_port: u16,
+    api_port: u16,
 }
 
 impl Server {
@@ -289,20 +308,42 @@ impl Server {
     }
 
     fn http(&self, method: &str, path: &str, body: Option<&str>) -> HttpResponse {
-        self.http_with_content_length(method, path, body, body.map(|b| b.len()))
+        self.request(
+            self.health_port,
+            None,
+            method,
+            path,
+            body,
+            body.map(str::len),
+        )
+    }
+
+    /// A REST API request with the right key.
+    fn rest(&self, method: &str, path: &str, body: Option<&str>) -> HttpResponse {
+        let authorization = format!("Bearer {API_KEY}");
+        self.request(
+            self.api_port,
+            Some(&authorization),
+            method,
+            path,
+            body,
+            body.map(str::len),
+        )
     }
 
     /// Sends a request with an explicit `Content-Length`, which lets the 413 test announce an
     /// oversized body without actually writing a megabyte over the socket.
-    fn http_with_content_length(
+    fn request(
         &self,
+        port: u16,
+        authorization: Option<&str>,
         method: &str,
         path: &str,
         body: Option<&str>,
         content_length: Option<usize>,
     ) -> HttpResponse {
-        let mut stream = TcpStream::connect(("127.0.0.1", self.health_port))
-            .unwrap_or_else(|e| panic!("connect to health endpoint: {e}\n{}", self.stdout()));
+        let mut stream = TcpStream::connect(("127.0.0.1", port))
+            .unwrap_or_else(|e| panic!("connect to port {port}: {e}\n{}", self.stdout()));
         stream
             .set_read_timeout(Some(Duration::from_secs(5)))
             .expect("set HTTP read timeout");
@@ -312,6 +353,9 @@ impl Server {
 
         let mut request =
             format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n");
+        if let Some(authorization) = authorization {
+            request.push_str(&format!("Authorization: {authorization}\r\n"));
+        }
         if let Some(length) = content_length {
             request.push_str(&format!("Content-Length: {length}\r\n"));
         }
@@ -742,39 +786,34 @@ fn health_endpoint_matches_the_csharp_contract() {
         health.body
     );
 
-    let players = server.http("GET", "/api/players", None);
-    assert_eq!(players.status, 200);
-    assert_eq!(players.body, "{\"players\":[]}");
-
-    let worlds = server.http("GET", "/api/worlds", None);
-    assert_eq!(worlds.status, 200);
-    assert_eq!(worlds.body, "{\"worlds\":[]}");
+    // C# serves the REST API on its own port and only when it is configured.
+    assert_eq!(server.http("GET", "/api/players", None).status, 404);
+    assert_eq!(server.http("GET", "/api/worlds", None).status, 404);
 }
 
 #[test]
 fn health_methods_and_errors_match_the_csharp_statuses() {
-    let server = Launch::new("health-errors").start();
+    let server = Launch::new("health-errors").api().start();
 
     let post_health = server.http("POST", "/health", None);
     assert_eq!(post_health.status, 405);
-    post_health.assert_header("allow", "GET");
     assert!(post_health.body.is_empty());
 
-    let post_players = server.http("POST", "/api/players", None);
+    let post_players = server.rest("POST", "/api/players", None);
     assert_eq!(post_players.status, 405);
     post_players.assert_header("allow", "GET");
 
     let missing = server.http("GET", "/nope", None);
     assert_eq!(missing.status, 404);
 
-    let missing_api = server.http("GET", "/api/nope", None);
+    let missing_api = server.rest("GET", "/api/nope", None);
     assert_eq!(missing_api.status, 404);
 
-    let invalid_json = server.http("POST", "/api/worlds", Some("{\"url\":"));
+    let invalid_json = server.rest("POST", "/api/worlds", Some("{\"url\":"));
     assert_eq!(invalid_json.status, 400);
     invalid_json.assert_contains("invalid JSON body");
 
-    let no_password = server.http(
+    let no_password = server.rest(
         "POST",
         "/api/worlds",
         Some("{\"url\":\"https://example.invalid/world.bee\"}"),
@@ -782,7 +821,7 @@ fn health_methods_and_errors_match_the_csharp_statuses() {
     assert_eq!(no_password.status, 400);
     no_password.assert_contains("password required");
 
-    let bad_strategy = server.http(
+    let bad_strategy = server.rest(
         "POST",
         "/api/worlds",
         Some("{\"url\":\"https://example.invalid/world.bee\",\"password\":\"compat\",\"strategy\":\"bogus\"}"),
@@ -790,28 +829,35 @@ fn health_methods_and_errors_match_the_csharp_statuses() {
     assert_eq!(bad_strategy.status, 400);
     bad_strategy.assert_contains("unknown strategy");
 
-    let missing_world = server.http("DELETE", "/api/worlds/missing", None);
+    let missing_world = server.rest("DELETE", "/api/worlds/missing", None);
     assert_eq!(missing_world.status, 404);
 
     // C# rejects a request whose declared body exceeds 1 MiB before reading it.
-    let oversize = server.http_with_content_length("POST", "/api/worlds", None, Some(1_048_600));
+    let oversize = server.request(
+        server.api_port,
+        Some(&format!("Bearer {API_KEY}")),
+        "POST",
+        "/api/worlds",
+        None,
+        Some(1_048_600),
+    );
     assert_eq!(oversize.status, 413);
     oversize.assert_contains("payload too large");
 
-    let announce_missing = server.http("POST", "/api/announce", Some("{}"));
+    let announce_missing = server.rest("POST", "/api/announce", Some("{}"));
     assert_eq!(announce_missing.status, 400);
     announce_missing.assert_contains("missing message");
 
-    let announce_empty = server.http("POST", "/api/announce", Some("{\"message\":\"\"}"));
+    let announce_empty = server.rest("POST", "/api/announce", Some("{\"message\":\"\"}"));
     assert_eq!(announce_empty.status, 400);
     announce_empty.assert_contains("message is empty");
 }
 
 #[test]
 fn world_rest_round_trip_matches_the_csharp_contract() {
-    let server = Launch::new("worlds").start();
+    let server = Launch::new("worlds").api().start();
 
-    let load = server.http(
+    let load = server.rest(
         "POST",
         "/api/worlds",
         Some("{\"url\":\"https://example.invalid/world.bee\",\"password\":\"compat\",\"persistent\":true}"),
@@ -819,12 +865,15 @@ fn world_rest_round_trip_matches_the_csharp_contract() {
     assert_eq!(load.status, 200, "{}", load.body);
     load.assert_contains("\"ok\":true");
     let net_id = json_string(&load.body, "netId").expect("netId in load response");
-    assert!(net_id.starts_with("world-"), "unexpected netId: {net_id}");
+    assert!(
+        net_id.len() == 32 && net_id.bytes().all(|b| b.is_ascii_hexdigit()),
+        "unexpected netId: {net_id}"
+    );
 
     // The transport drains the command queue asynchronously; C#'s harness waits the same way.
     let mut listed = String::new();
     for _ in 0..40 {
-        listed = server.http("GET", "/api/worlds", None).body;
+        listed = server.rest("GET", "/api/worlds", None).body;
         if listed.contains(&net_id) {
             break;
         }
@@ -835,11 +884,11 @@ fn world_rest_round_trip_matches_the_csharp_contract() {
         "loaded world {net_id} never appeared in /api/worlds: {listed}"
     );
 
-    let announce = server.http("POST", "/api/announce", Some("{\"message\":\"compat\"}"));
+    let announce = server.rest("POST", "/api/announce", Some("{\"message\":\"compat\"}"));
     assert_eq!(announce.status, 200);
     assert_eq!(announce.body, "{\"ok\":true}");
 
-    let switch = server.http(
+    let switch = server.rest(
         "POST",
         "/api/worlds/switch",
         Some("{\"url\":\"https://example.invalid/next.bee\",\"password\":\"compat\",\"announceMessage\":\"moving\",\"delay\":10}"),
@@ -847,13 +896,13 @@ fn world_rest_round_trip_matches_the_csharp_contract() {
     assert_eq!(switch.status, 200, "{}", switch.body);
     switch.assert_contains("\"ok\":true");
 
-    let unload = server.http("DELETE", &format!("/api/worlds/{net_id}"), None);
+    let unload = server.rest("DELETE", &format!("/api/worlds/{net_id}"), None);
     assert_eq!(unload.status, 200);
     assert_eq!(unload.body, "{\"ok\":true}");
 
     let mut after = String::new();
     for _ in 0..40 {
-        after = server.http("GET", "/api/worlds", None).body;
+        after = server.rest("GET", "/api/worlds", None).body;
         if !after.contains(&net_id) {
             break;
         }
@@ -868,9 +917,42 @@ fn world_rest_round_trip_matches_the_csharp_contract() {
         "{{\"url\":\"https://example.invalid/next.bee\",\"password\":\"compat\",\"announceMessage\":\"{}\"}}",
         "a".repeat(513)
     );
-    let rejected = server.http("POST", "/api/worlds/switch", Some(&oversized_announce));
+    let rejected = server.rest("POST", "/api/worlds/switch", Some(&oversized_announce));
     assert_eq!(rejected.status, 400);
     rejected.assert_contains("announceMessage exceeds 512 characters");
+}
+
+#[test]
+fn rest_api_needs_the_configured_key() {
+    let server = Launch::new("rest-auth").api().start();
+    for authorization in [
+        None,
+        Some("Bearer wrong"),
+        Some("Basic compat-key"),
+        Some("compat-key"),
+    ] {
+        for (method, path) in [
+            ("GET", "/api/players"),
+            ("GET", "/api/worlds"),
+            ("POST", "/api/worlds"),
+            ("DELETE", "/api/worlds"),
+            ("POST", "/api/worlds/switch"),
+            ("POST", "/api/announce"),
+            ("GET", "/nope"),
+        ] {
+            let refused = server.request(server.api_port, authorization, method, path, None, None);
+            assert_eq!(
+                refused.status, 401,
+                "{method} {path} with {authorization:?}"
+            );
+            refused.assert_header("www-authenticate", "Bearer realm=\"basis-server\"");
+            assert!(refused.body.is_empty());
+        }
+    }
+    assert_eq!(
+        server.rest("GET", "/api/players", None).body,
+        "{\"players\":[]}"
+    );
 }
 
 #[test]
