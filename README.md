@@ -65,6 +65,9 @@ The scenarios below include one server taking over the folder of the other, in b
   do nothing. `/health` and the periodic log lines report figures of this process instead.
 - Unreliable packets are sent at once: they are neither merged nor queued. A bad network cannot be
   simulated.
+- Two faults of the official server are not copied: when a player stops, others can be left with a
+  slightly older pose, and on Linux an unreadable packet can take others with it that arrive at the
+  same moment.
 
 `NOT_USED` in `crates/basis-config/src/config.rs` lists every setting without effect and why, and the
 server says so at the start if you change one. A test fails if a setting of the official files is
@@ -94,7 +97,8 @@ Any difference fails unless `gaps.txt` gives a reason; the list is empty at the 
 
 What is left out of the comparison on purpose: random ids, the time in file names, the order in which
 independent objects are listed, and how an avatar pose is packed (the pose the client ends up with is
-compared instead).
+compared instead). On Linux the official server now and then never answers a new client; there, and only
+for the official server, the client may try again.
 
 Needs the .NET 10 SDK and `Basis Server/` of the official repository at the commit in
 `parity/upstream.txt`, either in `parity/upstream/` or wherever `BASIS_SERVER_DIR` points. Add

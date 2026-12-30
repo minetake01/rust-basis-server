@@ -42,6 +42,8 @@ public sealed class Client
     public readonly NetPeer Peer;
     public bool LoggedIn { get; private set; }
     public bool Disconnected { get; private set; }
+    /// Gave up because the server did not react to any request to connect.
+    public bool Unanswered { get; private set; }
 
     /// What arrived since the last <see cref="Take"/>.
     private readonly List<(int Channel, string Text)> _received = new();
@@ -77,6 +79,7 @@ public sealed class Client
                 listener.PeerDisconnectedEvent += (_, info) =>
                 {
                     Disconnected = true;
+                    Unanswered = $"{info.Reason}" == "ConnectionFailed" && !LoggedIn;
                     var reason = info.AdditionalData is { IsNull: false } data ? data.GetRemainingBytes() : [];
                     _received.Add((-1, $"disconnected {info.Reason} {Text.Bytes(reason)}"));
                 };

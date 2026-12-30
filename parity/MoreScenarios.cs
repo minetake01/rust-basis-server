@@ -435,6 +435,9 @@ public static partial class Scenarios
                         var packet = new byte[length];
                         packet[0] = (byte)(Convert.ToByte(kind) | (fragmented ? 0x80 : 0));
                         stranger.Send(packet, length, new IPEndPoint(IPAddress.Loopback, w.Port));
+                        // On Linux the official server reads many packets at once. One of these that it
+                        // cannot read makes it drop the others.
+                        if ($"{kind}" == "NatMessage") w.PumpFor(50);
                         sent.Add(($"{kind}, {length} bytes{(fragmented ? ", fragmented" : "")}", stranger));
                     }
             w.PumpFor(1000);

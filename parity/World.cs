@@ -120,8 +120,17 @@ public sealed partial class World : IDisposable
     {
         var client = new Client(name, identity, port ?? Port, password, Coverage, platform, host);
         _clients.Add(client);
-        if (wait && !PumpUntil(() => client.LoggedIn, 15_000)) throw new InvalidOperationException($"{name} could not log in to the {Kind} server:\n{ServerLog}");
-        return client;
+        if (wait && !PumpUntil(() => client.LoggedIn || client.Unanswered, 15_000) || wait && client.Unanswered && !MayRetry(client)) throw new InvalidOperationException($"{name} could not log in to the {Kind} server:\n{ServerLog}");
+        return wait && client.Unanswered ? Join(name, identity, wait, password, platform, host, port) : client;
+    }
+
+    /// On Linux the official server now and then never reacts to a new client, which then has to try
+    /// again. This server has no such excuse.
+    public bool MayRetry(Client client)
+    {
+        bool may = client.Unanswered && Kind == Kind.CSharp;
+        if (may) _clients.Remove(client);
+        return may;
     }
 
     /// Somebody who may or may not be let in, given the time to find out.
@@ -169,10 +178,11 @@ public sealed partial class World : IDisposable
 
     public void Record(string name, IEnumerable<string> seen) => Transcript.Add((name, seen.ToList()));
 
-    /// Like <see cref="Step"/>, for movement: records the pose each client ends up with.
+    /// Like <see cref="Step"/>, for movement: records the pose each client ends up with. The official
+    /// server measures distances every 125 ticks, 1.5 seconds if it keeps up, so moving takes longer.
     public void Move(string name, Action act)
     {
-        for (int i = 0; i < 12; i++)
+        for (int i = 0; i < _quiet / 5; i++)
         {
             act();
             PumpFor(60);

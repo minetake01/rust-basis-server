@@ -136,8 +136,14 @@ public static partial class Scenarios
             // Ids above 255 change the format of voice and avatar messages.
             for (int round = 0; round < 14; round++)
             {
-                var guests = Enumerable.Range(0, 20).Select(i => w.Join($"g{round}-{i}", new Identity(b(20 + i)), wait: false)).ToList();
-                if (!w.PumpUntil(() => guests.All(g => g.LoggedIn), 20_000)) throw new InvalidOperationException($"round {round}: {guests.Count(g => g.LoggedIn)} of 20 logged in");
+                Client Guest(int i) => w.Join($"g{round}-{i}", new Identity(b(20 + i)), wait: false);
+                var guests = Enumerable.Range(0, 20).Select(Guest).ToList();
+                bool Complete()
+                {
+                    for (int i = 0; i < guests.Count; i++) if (w.MayRetry(guests[i])) guests[i] = Guest(i);
+                    return guests.All(g => g.LoggedIn);
+                }
+                if (!w.PumpUntil(Complete, 30_000)) throw new InvalidOperationException($"round {round}: {guests.Count(g => g.LoggedIn)} of 20 logged in");
                 foreach (var guest in guests) guest.Leave();
                 w.PumpFor(50);
             }
@@ -223,7 +229,7 @@ public static partial class Scenarios
                 w.Move($"alice at {meters} m", () => { alice.Send(N.PlayerAvatarHighChannel, Sequenced, ++seq, Pose.At(meters, 5)); bob.Send(N.PlayerAvatarHighChannel, Sequenced, seq, Pose.At(0)); });
             byte[] extra = [1, 0, 2, 1, 0xAA, 0xBB];
             foreach (float meters in new[] { 101f, 31f, 16f })
-                w.Move($"with additional data at {meters} m", () => { alice.Send(N.PlayerAvatarHighAdditionalChannel, Sequenced, ++seq, Pose.At(meters, 5), extra); w.PumpFor(250); });
+                w.Move($"with additional data at {meters} m", () => { alice.Send(N.PlayerAvatarHighAdditionalChannel, Sequenced, ++seq, Pose.At(meters, 5), extra); w.PumpFor(100); });
             // Far away updates are seconds apart; the last one must not run into the next step.
             w.PumpFor(3000);
             w.Move("with additional data", () => alice.Send(N.PlayerAvatarHighAdditionalChannel, Sequenced, ++seq, Pose.At(2, 6), extra));
@@ -237,6 +243,10 @@ public static partial class Scenarios
                 w.PumpFor(40);
                 alice.Send(N.DeltaAvatarChannel, Sequenced, b(3), b(seq + 1), seq, delta[..length]);
                 seq++;
+                // The official server can take an older pose for the newest one and then keep the newest
+                // to itself until the player moves again. Clients never stop sending, so neither does this.
+                w.PumpFor(100);
+                alice.Send(N.DeltaAvatarChannel, Sequenced, b(3), ++seq, b(seq - 2), delta[..length]);
             });
             w.Move("delta without its keyframe", () => alice.Send(N.DeltaAvatarChannel, Sequenced, b(3), ++seq, b(seq + 100), delta[..length]));
         });
