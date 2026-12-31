@@ -26,6 +26,15 @@ const SHARE_ASK_VERSION: u16 = 59;
 /// Packets waiting for a player before a stream to them pauses.
 const MAX_QUEUED: usize = 512;
 
+#[derive(Default)]
+pub(super) struct Hosting {
+    pub ledger: hosting::Hosting,
+    /// Players who can hand over avatars directly.
+    pub direct: HashSet<u16>,
+    /// Open requests for an avatar: who asks, whom, and for which one.
+    pub asks: HashMap<(u16, u16, String), Instant>,
+}
+
 fn read_id(r: &mut Reader<'_>) -> Result<Id, String> {
     let mut id = Id::default();
     id.copy_from_slice(r.get_bytes(16)?);
@@ -61,13 +70,13 @@ impl Server {
                 let (id, length) = (read_id(&mut r)?, r.get_i64()?);
                 limits.enabled &= self.may_host(me);
                 if r.get_u8().is_ok_and(|flags| flags & FLAG_DIRECT != 0) {
-                    self.direct_hosts.insert(me);
+                    self.hosting.direct.insert(me);
                 }
-                self.hosting.offer(me, id, length, &limits);
+                self.hosting.ledger.offer(me, id, length, &limits);
             }
             WITHDRAW => {
                 let id = read_id(&mut r)?;
-                self.hosting.withdraw(me, &id, hosting::OWNER_LEFT);
+                self.hosting.ledger.withdraw(me, &id, hosting::OWNER_LEFT);
             }
             REQUEST => {
                 let request_id = r.get_u32()?;
@@ -75,30 +84,32 @@ impl Server {
                 let direct = r.get_u8().is_ok_and(|flags| flags & FLAG_DIRECT != 0);
                 let sized = limits.enabled && i64::from(range.2) <= limits.range_bytes;
                 let reachable = |owner: u16| {
-                    self.direct_hosts.contains(&owner) && self.p2p.is_offloaded(me, owner)
+                    self.hosting.direct.contains(&owner) && self.p2p.is_offloaded(me, owner)
                 };
-                let owner = self.hosting.direct_owner(me, range, reachable);
+                let owner = self.hosting.ledger.direct_owner(me, range, reachable);
                 if let Some(owner) = owner.filter(|_| direct && sized) {
                     let mut w = hosting::message(USE_DIRECT);
                     w.put_u32(request_id);
                     w.put_u16(owner);
                     self.send_plugin(me, w.as_slice());
                 } else {
-                    self.hosting.request(me, request_id, range, &limits);
+                    self.hosting.ledger.request(me, request_id, range, &limits);
                 }
             }
             OWNER_CHUNK => {
                 let (fetch, offset, count) = (r.get_u32()?, r.get_i32()?, r.get_i32()?);
                 let count = usize::try_from(count).unwrap_or(0);
                 if count == 0 || count > CHUNK_BYTES || count > r.remaining() {
-                    self.hosting.owner_failed(me, fetch);
+                    self.hosting.ledger.owner_failed(me, fetch);
                 } else {
                     let data = r.get_bytes(count)?;
                     let cache = limits.cache_bytes;
-                    self.hosting.owner_chunk(me, fetch, offset, data, cache);
+                    self.hosting
+                        .ledger
+                        .owner_chunk(me, fetch, offset, data, cache);
                 }
             }
-            OWNER_FAILED => self.hosting.owner_failed(me, r.get_u32()?),
+            OWNER_FAILED => self.hosting.ledger.owner_failed(me, r.get_u32()?),
             ASK_SHARE => {
                 let (owner, url) = (r.get_u16()?, r.get_string()?);
                 let length = url.encode_utf16().count();
@@ -125,9 +136,10 @@ impl Server {
                 } else {
                     None
                 };
-                let asked = self.share_asks.remove(&(requester, me, url.clone()));
+                let asked = self.hosting.asks.remove(&(requester, me, url.clone()));
                 if asked.is_some_and(|at| at.elapsed() <= ASK_TIMEOUT) {
-                    let offered = avatar.filter(|(id, _)| self.hosting.is_offered_by(me, id));
+                    let offered =
+                        avatar.filter(|(id, _)| self.hosting.ledger.is_offered_by(me, id));
                     self.answer_share(requester, me, &url, offered);
                 }
             }
@@ -138,13 +150,15 @@ impl Server {
 
     /// `false` if the player has too many open questions, or asks this again.
     fn remember_ask(&mut self, requester: u16, owner: u16, url: &str) -> bool {
-        self.share_asks.retain(|_, at| at.elapsed() <= ASK_TIMEOUT);
+        self.hosting
+            .asks
+            .retain(|_, at| at.elapsed() <= ASK_TIMEOUT);
         let key = (requester, owner, url.to_string());
-        let open = self.share_asks.keys().filter(|ask| ask.0 == requester);
-        if open.count() >= MAX_ASKS || self.share_asks.contains_key(&key) {
+        let open = self.hosting.asks.keys().filter(|ask| ask.0 == requester);
+        if open.count() >= MAX_ASKS || self.hosting.asks.contains_key(&key) {
             return false;
         }
-        self.share_asks.insert(key, Instant::now());
+        self.hosting.asks.insert(key, Instant::now());
         true
     }
 
@@ -164,26 +178,27 @@ impl Server {
     /// Takes back what may no longer be offered after a setting changed.
     pub(super) fn apply_hosting_limits(&mut self) {
         let limits = self.hosting_limits();
-        for owner in self.hosting.owners() {
+        for owner in self.hosting.ledger.owners() {
             if !limits.enabled || !self.may_host(owner) {
-                self.hosting.withdraw_all(owner, hosting::DISABLED);
+                self.hosting.ledger.withdraw_all(owner, hosting::DISABLED);
             }
         }
-        self.hosting.trim(limits.cache_bytes);
+        self.hosting.ledger.trim(limits.cache_bytes);
         self.flush_hosting();
     }
 
     pub(super) fn leave_hosting(&mut self, player: u16) {
-        self.direct_hosts.remove(&player);
-        self.hosting.remove_peer(player);
-        self.share_asks
+        self.hosting.direct.remove(&player);
+        self.hosting.ledger.remove_peer(player);
+        self.hosting
+            .asks
             .retain(|(requester, owner, _), _| *requester != player && *owner != player);
         self.flush_hosting();
     }
 
     /// Sends what is ready, as fast as each player takes it.
     pub(super) fn flush_hosting(&mut self) {
-        for (player, message) in self.hosting.take_out() {
+        for (player, message) in self.hosting.ledger.take_out() {
             self.send_plugin(player, &message);
         }
         loop {
@@ -193,7 +208,7 @@ impl Server {
                     .waiting(id, PLUGIN_RELIABLE_CHANNEL, RELIABLE_ORDERED)
             };
             let free: HashSet<u16> = players.filter(|id| waiting(*id) < MAX_QUEUED).collect();
-            let pieces = self.hosting.pump(|player| free.contains(&player));
+            let pieces = self.hosting.ledger.pump(|player| free.contains(&player));
             if pieces.is_empty() {
                 return;
             }
@@ -237,7 +252,7 @@ mod tests {
         assert!(offer(&mut server, alice));
         server.config.avatar_hosting_locked = true;
         server.apply_hosting_limits();
-        assert!(!server.hosting.is_offered_by(2, &ID));
+        assert!(!server.hosting.ledger.is_offered_by(2, &ID));
         assert!(!offer(&mut server, alice));
         assert!(offer(&mut server, admin));
     }

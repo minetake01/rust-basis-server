@@ -466,18 +466,18 @@ mod tests {
     fn listeners() -> (Server, u16, u16, u16) {
         let (mut server, admin, alice, bob) = server_with_players();
         server.config.worlds_locked = false;
-        for addr in [admin, alice] {
-            subscribe(&mut server, addr);
+        for id in [admin, alice] {
+            subscribe(&mut server, id);
         }
         (server, admin, alice, bob)
     }
 
-    fn subscribe(server: &mut Server, addr: u16) {
+    fn subscribe(server: &mut Server, id: u16) {
         let mut w = Writer::new();
         w.put_u8(REGISTRY_SUB_SUBSCRIBE);
         w.put_u16(1);
         w.put_u16(MESSAGE_ID);
-        server.handle_registry(addr, w.as_slice());
+        server.handle_registry(id, w.as_slice());
     }
 
     fn say(server: &mut Server, from: u16, op: u8, id: &str, ready: Option<bool>) {

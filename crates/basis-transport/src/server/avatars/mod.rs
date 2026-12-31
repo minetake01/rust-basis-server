@@ -5,6 +5,24 @@ pub(super) mod bundles;
 
 use super::*;
 use basis_avatar::delta;
+use bundles::{BundleQueue, Bundling};
+
+/// The poses of everybody.
+pub(super) struct Avatars {
+    pub movements: HashMap<u16, Movement>,
+    next_poses: Instant,
+    pub queue: BundleQueue,
+}
+
+impl Default for Avatars {
+    fn default() -> Self {
+        Self {
+            movements: HashMap::new(),
+            next_poses: Instant::now(),
+            queue: BundleQueue::default(),
+        }
+    }
+}
 
 /// While a player barely moves, keyframes become rarer.
 const SMALL_DELTA_BYTES: usize = 40;
@@ -213,7 +231,7 @@ impl Server {
             return;
         };
         let id = from;
-        if let Some(movement) = self.movements.get_mut(&id) {
+        if let Some(movement) = self.avatars.movements.get_mut(&id) {
             movement.uplink = Some((sequence, pose.payload.clone()));
         }
         self.move_player(from, sequence, pose);
@@ -229,7 +247,7 @@ impl Server {
         if header & DELTA_CONTROL != 0 {
             if header == DELTA_KEYFRAME_REQUEST {
                 if let Ok(sender) = r.get_u16() {
-                    if let Some(movement) = self.movements.get_mut(&sender) {
+                    if let Some(movement) = self.avatars.movements.get_mut(&sender) {
                         if let Some(delivery) = movement.deliveries.get_mut(&id) {
                             let measured = delivery.measured;
                             *delivery = Delivery {
@@ -246,7 +264,7 @@ impl Server {
         let (Ok(sequence), Ok(keyframe)) = (r.get_u8(), r.get_u8()) else {
             return Ok(());
         };
-        let Some(movement) = self.movements.get_mut(&id) else {
+        let Some(movement) = self.avatars.movements.get_mut(&id) else {
             return Ok(());
         };
         if header & 3 != AvatarQuality::High as u8 {
@@ -289,7 +307,7 @@ impl Server {
             return;
         };
         let full = self.full_quality.contains(&peer.id);
-        let Some(movement) = self.movements.get_mut(&peer.id) else {
+        let Some(movement) = self.avatars.movements.get_mut(&peer.id) else {
             return;
         };
         if !movement.update(sequence, pose, full, &self.config) {
@@ -304,17 +322,17 @@ impl Server {
 
     /// Sends every receiver the poses it is due for.
     pub(super) fn update_avatars(&mut self, now: Instant) {
-        if now < self.next_poses {
+        if now < self.avatars.next_poses {
             return;
         }
-        self.next_poses = now + TICK;
+        self.avatars.next_poses = now + TICK;
         let receivers: Vec<(u16, Option<[f32; 3]>)> = self
             .peers
             .values()
             .filter(|peer| peer.authenticated)
             .map(|peer| (peer.id, peer.position))
             .collect();
-        let mut movements = std::mem::take(&mut self.movements);
+        let mut movements = std::mem::take(&mut self.avatars.movements);
         for (sender, origin) in &receivers {
             let Some(movement) = movements.get_mut(sender) else {
                 continue;
@@ -364,10 +382,10 @@ impl Server {
                 if seen < movement.generation {
                     movement.due = next(now + wait, movement.due);
                 }
-                self.bundle_queue.push(*receiver, channel, message);
+                self.avatars.queue.push(*receiver, channel, message);
             }
         }
-        self.movements = movements;
+        self.avatars.movements = movements;
         self.flush_poses();
     }
 
@@ -384,12 +402,12 @@ impl Server {
             max_bytes: 0,
             zstd,
         });
-        for target in self.bundle_queue.targets() {
+        for target in self.avatars.queue.targets() {
             if let (Some(b), Some(largest)) = (&mut bundling, self.net.largest_packet(target)) {
                 // An unreliable packet cannot be split.
                 b.max_bytes = largest - BUNDLE_HEADROOM;
             }
-            for (channel, message) in self.bundle_queue.take(target, bundling.as_ref()) {
+            for (channel, message) in self.avatars.queue.take(target, bundling.as_ref()) {
                 self.send_unreliable(target, channel, &message);
             }
         }
@@ -453,12 +471,12 @@ mod tests {
     /// Channel and message of every pose that goes out to `to` at `now`.
     fn poses(server: &mut Server, to: u16, now: Instant) -> Vec<(u8, Vec<u8>)> {
         server.config.bundle_compression = false;
-        server.next_poses = now;
+        server.avatars.next_poses = now;
         drain_outbox(server);
         server.update_avatars(now);
         drain_outbox(server)
             .into_iter()
-            .filter(|(addr, p)| *addr == to && p[0] & 0x1F == packet::UNRELIABLE)
+            .filter(|(id, p)| *id == to && p[0] & 0x1F == packet::UNRELIABLE)
             .map(|(_, packet)| (packet[1], packet[2..].to_vec()))
             .collect()
     }
@@ -466,7 +484,7 @@ mod tests {
     /// Two players who have seen each other, at some distance from the first message.
     fn crowd() -> (Server, u16, u16) {
         let (mut server, alice, bob) = strangers();
-        for movement in server.movements.values_mut() {
+        for movement in server.avatars.movements.values_mut() {
             for other in [2, 3] {
                 movement.deliveries.entry(other).or_default().measured = true;
             }
@@ -477,14 +495,13 @@ mod tests {
     fn strangers() -> (Server, u16, u16) {
         let (mut server, admin, alice, bob) = server_with_players();
         leave(&mut server, admin);
-        for addr in [alice, bob] {
-            let id = server.peers[&addr].id;
+        for id in [alice, bob] {
             let still = Pose {
                 payload: at(0.0),
                 additional: Vec::new(),
             };
-            server.peers.get_mut(&addr).unwrap().position = Some([0.0; 3]);
-            server.movements.insert(id, Movement::new(still));
+            server.peers.get_mut(&id).unwrap().position = Some([0.0; 3]);
+            server.avatars.movements.insert(id, Movement::new(still));
         }
         (server, alice, bob)
     }
@@ -516,7 +533,7 @@ mod tests {
         let start = Instant::now();
         let first = poses(&mut server, bob, start);
         assert_eq!(first[0].0, PLAYER_AVATAR_VERY_LOW_CHANNEL);
-        let movement = server.movements.get_mut(&2).unwrap();
+        let movement = server.avatars.movements.get_mut(&2).unwrap();
         movement.forget(3);
         movement.show_to_newcomer();
         let again = poses(&mut server, bob, start + TICK);
@@ -593,7 +610,7 @@ mod tests {
             let message = [&pose(sequence, meters)[..], &extra].concat();
             server.handle_pose(alice, &message, true);
             // Far enough apart for a new keyframe.
-            server.movements.get_mut(&2).unwrap().keyframe_at -= Duration::from_secs(3);
+            server.avatars.movements.get_mut(&2).unwrap().keyframe_at -= Duration::from_secs(3);
             let message = [&pose(sequence + 1, meters)[..], &extra].concat();
             server.handle_pose(alice, &message, true);
             let now = start + Duration::from_secs(delay);
@@ -605,7 +622,7 @@ mod tests {
         server.config.additional_avatar_data_lock = true;
         let message = [&pose(9, 1.0)[..], &extra].concat();
         server.handle_pose(alice, &message, true);
-        assert!(server.movements[&2].pose.additional.is_empty());
+        assert!(server.avatars.movements[&2].pose.additional.is_empty());
     }
 
     #[test]

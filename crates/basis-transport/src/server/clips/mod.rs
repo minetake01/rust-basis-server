@@ -1,186 +1,14 @@
 //! Shared video clips, kept in files so their sharer uploads them once: a port of C#
 //! `BasisNetworkClipCache`.
 
+pub(super) mod cache;
+
 use super::*;
-use std::collections::VecDeque;
+use cache::*;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::Write;
 
 pub(super) const SHARE_ID: &str = "BasisMediaClipShare";
-
-const OFFER: u8 = 1;
-const CHUNK: u8 = 2;
-const REMOVE: u8 = 3;
-const POSE: u8 = 4;
-const NEED: u8 = 5;
-const CACHE_STATE: u8 = 6;
-const CACHE_OFFER: u8 = 7;
-const CACHE_REQUEST: u8 = 8;
-const CACHE_CATALOG: u8 = 9;
-const HANDOVER: u8 = 10;
-const PERSISTENCE: u8 = 11;
-
-const NOT_HELD: u8 = 0;
-const UPLOAD: u8 = 1;
-const HELD: u8 = 2;
-
-const HEADER: usize = 17;
-const CHUNK_HEADER: usize = HEADER + 4;
-const CHUNK_BYTES: usize = 16 * 1024;
-const POSE_BYTES: usize = 32;
-/// [header][size:4][kind][flags][pose][name length:2][name]
-const POSE_AT: usize = HEADER + 6;
-const NAME_AT: usize = POSE_AT + POSE_BYTES + 2;
-const MAX_NAME: usize = 160;
-const FLAG_PROTECTED: u8 = 1;
-const KNOWN_FLAGS: u8 = 3;
-const MAX_CLIP: i64 = 1024 * 1024 * 1024;
-const MAX_NEEDED: usize = 512;
-const MAX_QUEUED: usize = 256;
-const MEGABYTE: i64 = 1024 * 1024;
-
-type Id = [u8; 16];
-
-struct Clip {
-    owner: u16,
-    sequence: u64,
-    bytes: usize,
-    protected: bool,
-    offer: Vec<u8>,
-    held: Vec<bool>,
-    file: File,
-    path: PathBuf,
-}
-
-impl Clip {
-    fn is_complete(&self) -> bool {
-        self.held.iter().all(|held| *held)
-    }
-
-    fn chunk_length(&self, index: usize) -> usize {
-        self.bytes
-            .saturating_sub(index * CHUNK_BYTES)
-            .min(CHUNK_BYTES)
-    }
-
-    fn seek(&mut self, index: usize) -> io::Result<()> {
-        let at = SeekFrom::Start((index * CHUNK_BYTES) as u64);
-        self.file.seek(at).map(|_| ())
-    }
-
-    /// A chunk as clients get it.
-    fn read(&mut self, id: &Id, index: usize) -> io::Result<Vec<u8>> {
-        let mut message = [&[CHUNK][..], id, &(index as i32).to_le_bytes()].concat();
-        message.resize(CHUNK_HEADER + self.chunk_length(index), 0);
-        self.seek(index)?;
-        self.file.read_exact(&mut message[CHUNK_HEADER..])?;
-        Ok(message)
-    }
-
-    fn announcement(&self) -> Vec<u8> {
-        let mut offer = self.offer.clone();
-        offer[0] = CACHE_OFFER;
-        offer
-    }
-}
-
-impl Drop for Clip {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
-    }
-}
-
-/// Chunks on their way to a player.
-struct Delivery {
-    player: u16,
-    clip: Id,
-    /// The whole clip from here on, if there is any left.
-    next: usize,
-    asked: VecDeque<usize>,
-}
-
-#[derive(Default)]
-pub(super) struct Clips {
-    clips: HashMap<Id, Clip>,
-    sequence: u64,
-    deliveries: VecDeque<Delivery>,
-    /// Players who have asked what there is.
-    ready: HashSet<u16>,
-    folder: Option<PathBuf>,
-    allowance: Option<Bucket>,
-}
-
-impl Clips {
-    /// Our own folder, after removing those of servers that no longer run.
-    fn folder(&mut self, configured: &str) -> io::Result<PathBuf> {
-        if let Some(folder) = self.folder.as_ref().filter(|folder| folder.is_dir()) {
-            return Ok(folder.clone());
-        }
-        let root = match configured.trim() {
-            "" => std::env::temp_dir().join("BasisClipCache"),
-            root => PathBuf::from(root),
-        };
-        std::fs::create_dir_all(&root)?;
-        let own = std::process::id();
-        for entry in std::fs::read_dir(&root)?.flatten() {
-            let name = entry.file_name();
-            let owner = name.to_str().and_then(|name| name.parse::<u32>().ok());
-            if owner.is_some_and(|owner| owner != own && !basis_process::is_running(owner)) {
-                let _ = std::fs::remove_dir_all(entry.path());
-            }
-        }
-        let mut folder = root.join(own.to_string());
-        // Several servers in one process only happen in tests. One must not remove the folder just
-        // when another is about to use it.
-        if cfg!(test) {
-            folder.push(rand::random::<u64>().to_string());
-        }
-        std::fs::create_dir_all(&folder)?;
-        self.folder = Some(folder.clone());
-        Ok(folder)
-    }
-
-    fn bytes(&self) -> i64 {
-        self.clips.values().map(|clip| clip.bytes as i64).sum()
-    }
-
-    /// The oldest clip of whoever takes most room.
-    fn victim(&self) -> Option<Id> {
-        let mut used: HashMap<u16, usize> = HashMap::new();
-        for clip in self.clips.values() {
-            *used.entry(clip.owner).or_default() += clip.bytes;
-        }
-        let (heaviest, _) = used.into_iter().max_by_key(|(_, bytes)| *bytes)?;
-        let own = self.clips.iter().filter(|(_, c)| c.owner == heaviest);
-        own.min_by_key(|(_, clip)| clip.sequence).map(|(id, _)| *id)
-    }
-
-    fn delivery(&mut self, player: u16, clip: Id) -> &mut Delivery {
-        let known = self.deliveries.iter();
-        let known = known
-            .into_iter()
-            .position(|d| d.player == player && d.clip == clip);
-        let index = known.unwrap_or_else(|| {
-            self.deliveries.push_back(Delivery {
-                player,
-                clip,
-                next: usize::MAX,
-                asked: VecDeque::new(),
-            });
-            self.deliveries.len() - 1
-        });
-        &mut self.deliveries[index]
-    }
-}
-
-impl Drop for Clips {
-    fn drop(&mut self) {
-        self.clips.clear();
-        if let Some(folder) = &self.folder {
-            let _ = std::fs::remove_dir(folder);
-        }
-    }
-}
 
 /// Whether a player sent something only to themselves, which means to the server.
 pub(super) fn is_for_server(sender: u16, recipients: &[u16]) -> bool {
@@ -479,7 +307,7 @@ impl Server {
         self.announce_heir(SHARE_ID, HANDOVER, player, heir);
         let ready: Vec<u16> = self.clips.ready.iter().copied().collect();
         for id in handed {
-            self.report_clip(heir.unwrap_or(images::NOBODY), &id, HELD);
+            self.report_clip(heir.unwrap_or(media::NOBODY), &id, HELD);
             self.offer_clip(&id, &ready);
         }
     }

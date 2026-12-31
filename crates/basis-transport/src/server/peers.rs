@@ -234,13 +234,14 @@ impl Server {
         self.leave_images(id, heir);
         self.leave_clips(id, heir);
         self.leave_hosting(id);
-        self.content_keys.remove_peer(id);
+        self.keys.ledger.remove_peer(id);
         self.flush_keys();
         self.leave_screens(id);
         if let Some(storage) = self.storage.as_ref().filter(|_| peer.verified) {
             storage.forget(&peer.did);
         }
-        self.release_player_relays(id);
+        self.leave_cameras(id);
+        self.leave_spheres(id);
         self.release_player_objects(&peer.did, id);
         self.broadcast_reliable_all(DISCONNECTION_CHANNEL, &id.to_le_bytes());
         info!("Player {id} removed and cleaned up.");
@@ -254,9 +255,9 @@ impl Server {
         self.announce_mode.remove(&id);
         self.shout_mode.remove(&id);
         self.full_quality.remove(&id);
-        self.opus_user_bitrates.remove(&id);
-        self.movements.remove(&id);
-        for movement in self.movements.values_mut() {
+        self.opus.own_bitrates.remove(&id);
+        self.avatars.movements.remove(&id);
+        for movement in self.avatars.movements.values_mut() {
             movement.forget(id);
         }
         for other in self.peers.values_mut() {
@@ -276,10 +277,10 @@ impl Server {
     }
 
     pub(super) fn reap_stale_peers(&mut self, now: Instant) {
-        for id in self.players() {
-            if self.net.is_stale(id, now, &self.config) {
-                self.remove_peer(id);
-            }
+        let mut stale = self.players();
+        stale.retain(|id| self.net.is_stale(*id, now, &self.config));
+        for id in stale {
+            self.remove_peer(id);
         }
     }
 

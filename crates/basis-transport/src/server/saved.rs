@@ -25,6 +25,21 @@ const TRANSFORM: [&str; 10] = [
     "ScaleZ",
 ];
 
+/// Where objects that outlive a restart are, and the file of each.
+pub(super) struct Saved {
+    pub folder: Option<PathBuf>,
+    pub files: HashMap<String, PathBuf>,
+}
+
+impl Default for Saved {
+    fn default() -> Self {
+        Self {
+            folder: Some(program_folder().join(FOLDER)),
+            files: HashMap::new(),
+        }
+    }
+}
+
 /// Why the server asks the players for keys.
 pub(super) enum KeyFetch {
     /// To open this address for those who join after its loader has left.
@@ -112,7 +127,7 @@ fn unique_id() -> String {
 impl Server {
     /// Loads what is saved, at startup.
     pub(super) fn load_saved_resources(&mut self) {
-        let Some(folder) = self.saved_folder.clone() else {
+        let Some(folder) = self.saved.folder.clone() else {
             return;
         };
         for former in FORMER_FOLDERS {
@@ -145,7 +160,7 @@ impl Server {
             let id = resource.id.clone();
             info!("Loading saved content {}", resource.url);
             self.load_resource(resource, SERVER);
-            self.saved_files.insert(id, file);
+            self.saved.files.insert(id, file);
         }
     }
 
@@ -198,7 +213,7 @@ impl Server {
     fn save_resource(&mut self, request: ModifyResource) -> String {
         const NO_FILES: &str =
             "This server does not write files, so content cannot be saved to it.";
-        let folder = self.saved_folder.clone();
+        let folder = self.saved.folder.clone();
         let Some(folder) = folder.filter(|_| self.config.has_file_support) else {
             return NO_FILES.into();
         };
@@ -220,12 +235,12 @@ impl Server {
             );
         }
         (resource.persistent, resource.admin_locked) = (true, true);
-        let file = self.saved_files.get(&id).cloned();
+        let file = self.saved.files.get(&id).cloned();
         let file = file.unwrap_or_else(|| folder.join(file_name(&id)));
         if let Err(e) = replace_file(&file, &write(&resource, self.secret_of(&resource))) {
             return format!("Could not save {url}: {e}");
         }
-        self.saved_files.insert(id.clone(), file);
+        self.saved.files.insert(id.clone(), file);
         let state = saved_state(&resource, true);
         self.resources.insert(id, resource);
         self.publish_worlds();
@@ -235,7 +250,7 @@ impl Server {
 
     /// Rewrites the file of an object that changed.
     fn update_saved(&self, id: &str) {
-        let Some((file, resource)) = self.saved_files.get(id).zip(self.resources.get(id)) else {
+        let Some((file, resource)) = self.saved.files.get(id).zip(self.resources.get(id)) else {
             return;
         };
         if let Err(e) = replace_file(file, &write(resource, self.secret_of(resource))) {
@@ -246,7 +261,7 @@ impl Server {
 
     /// The object itself stays until it is removed or the server restarts.
     fn remove_saved(&mut self, id: &str) -> String {
-        let Some(file) = self.saved_files.get(id) else {
+        let Some(file) = self.saved.files.get(id) else {
             return "That item is not saved to the server.".into();
         };
         if let Err(e) = std::fs::remove_file(file) {
@@ -254,7 +269,7 @@ impl Server {
                 return format!("Could not remove the saved file: {e}");
             }
         }
-        self.saved_files.remove(id);
+        self.saved.files.remove(id);
         if let Some(resource) = self.resources.get(id) {
             let state = saved_state(resource, false);
             self.broadcast_reliable_all(MODIFY_RESOURCE_CHANNEL, &state);
@@ -264,8 +279,8 @@ impl Server {
 
     /// Somebody removed an object: without its file it would be back after a restart.
     pub(super) fn forget_saved(&mut self, id: &str) {
-        self.custody.remove(id);
-        let Some(file) = self.saved_files.remove(id) else {
+        self.keys.custody.remove(id);
+        let Some(file) = self.saved.files.remove(id) else {
             return;
         };
         let file = file.as_path();
@@ -278,7 +293,7 @@ impl Server {
 
     /// Tells a joiner that an object is saved, if it is.
     pub(super) fn saved_state_of(&self, resource: &Resource) -> Option<Vec<u8>> {
-        let saved = self.saved_files.contains_key(&resource.id);
+        let saved = self.saved.files.contains_key(&resource.id);
         saved.then(|| saved_state(resource, true))
     }
 
@@ -296,7 +311,7 @@ impl Server {
         let marker = self.serve_keys(&resource.url, &resource.password);
         let password = std::mem::replace(&mut resource.password, marker);
         if !resource.id.is_empty() {
-            self.custody.insert(resource.id.clone(), password);
+            self.keys.custody.insert(resource.id.clone(), password);
         }
     }
 
@@ -306,12 +321,12 @@ impl Server {
             return password.to_string();
         }
         let content = content_keys::content_id(url);
-        if self.content_keys.held(&content).is_none() {
+        if self.keys.ledger.held(&content).is_none() {
             if let Some(grant) = content_keys::grant_from_token(password) {
-                self.content_keys.hold(content, grant);
+                self.keys.ledger.hold(content, grant);
                 self.flush_keys();
             } else {
-                self.key_maker.prepare(content, url, password);
+                self.keys.maker.prepare(content, url, password);
             }
         }
         content_keys::server_marker(&content)
@@ -323,17 +338,17 @@ impl Server {
             return;
         };
         let content = content.unwrap_or_else(|| content_keys::content_id(&resource.url));
-        if origin == SERVER || self.content_keys.held(&content).is_some() {
+        if origin == SERVER || self.keys.ledger.held(&content).is_some() {
             return;
         }
-        let ticket = self.content_keys.fetch(origin, content);
+        let ticket = self.keys.ledger.fetch(origin, content);
         let purpose = KeyFetch::Keep(resource.url.clone());
-        self.key_fetches.insert(ticket, purpose);
+        self.keys.fetches.insert(ticket, purpose);
         self.flush_keys();
     }
 
     fn secret_of<'a>(&'a self, resource: &'a Resource) -> &'a str {
-        let kept = self.custody.get(&resource.id);
+        let kept = self.keys.custody.get(&resource.id);
         kept.unwrap_or(&resource.password)
     }
 
@@ -343,12 +358,12 @@ impl Server {
             return;
         };
         let content = content.unwrap_or_else(|| content_keys::content_id(&resource.url));
-        if let Some(grant) = self.content_keys.held(&content).map(<[u8]>::to_vec) {
+        if let Some(grant) = self.keys.ledger.held(&content).map(<[u8]>::to_vec) {
             self.save_with_keys(request, Some(&grant));
             return;
         }
-        let ticket = self.content_keys.fetch(origin, content);
-        self.key_fetches.insert(ticket, KeyFetch::Save(request));
+        let ticket = self.keys.ledger.fetch(origin, content);
+        self.keys.fetches.insert(ticket, KeyFetch::Save(request));
         self.flush_keys();
     }
 
@@ -359,18 +374,18 @@ impl Server {
             return;
         };
         let token = content_keys::token(grant);
-        self.custody.insert(request.id.clone(), token);
+        self.keys.custody.insert(request.id.clone(), token);
         let result = self.save_resource(request);
         info!("{result}");
     }
 
     /// Sends what the ledger has to say and uses the keys that arrived.
     pub(super) fn flush_keys(&mut self) {
-        for (player, message) in self.content_keys.take_out() {
+        for (player, message) in self.keys.ledger.take_out() {
             self.send_plugin(player, &message);
         }
-        for (ticket, grant) in self.content_keys.take_fetched() {
-            match self.key_fetches.remove(&ticket) {
+        for (ticket, grant) in self.keys.ledger.take_fetched() {
+            match self.keys.fetches.remove(&ticket) {
                 Some(KeyFetch::Save(request)) => self.save_with_keys(request, grant.as_deref()),
                 Some(KeyFetch::Keep(url)) if grant.is_none() => {
                     warn!("Could not keep the keys for {url}: players joining after its loader leaves will not be able to open it.");
@@ -381,13 +396,13 @@ impl Server {
     }
 
     pub(super) fn update_keys(&mut self, now: Instant) {
-        while let Some(prepared) = self.key_maker.finished() {
+        while let Some(prepared) = self.keys.maker.finished() {
             match prepared.grant {
-                Ok(grant) => self.content_keys.hold(prepared.content, grant),
+                Ok(grant) => self.keys.ledger.hold(prepared.content, grant),
                 Err(e) => warn!("Could not prepare the keys for {}: {e}", prepared.url),
             }
         }
-        self.content_keys.tick(now);
+        self.keys.ledger.tick(now);
         self.flush_keys();
     }
 }
@@ -404,10 +419,6 @@ fn saved_state(resource: &Resource, saved: bool) -> Vec<u8> {
         transform: Vec::new(),
     };
     state.build()
-}
-
-pub(super) fn default_folder() -> PathBuf {
-    program_folder().join(FOLDER)
 }
 
 #[cfg(test)]
@@ -434,7 +445,7 @@ mod tests {
         let sent = drain_outbox(server);
         let on = |channel: u8| {
             sent.iter()
-                .filter(move |(addr, p)| *addr == to && p[3] / 4 == channel)
+                .filter(move |(id, p)| *id == to && p[3] / 4 == channel)
                 .map(|(_, p)| &p[CHANNELED_HEADER..])
         };
         let reply = on(ADMIN_CHANNEL).next().unwrap_or_default();
@@ -480,7 +491,7 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("basis-saved-{}", rand::random::<u32>()));
         let (mut server, admin, alice, bob) = server_with_players();
         server.config.has_file_support = true;
-        server.saved_folder = Some(folder.clone());
+        server.saved.folder = Some(folder.clone());
         let mut load = Resource::parse(&client_load(0, "p", [false; 4], 0)).unwrap();
         load.password = "secret & more".into();
         load.url = "file:///x".into();
@@ -512,11 +523,11 @@ mod tests {
 
         let (mut later, admin, _, _) = server_with_players();
         later.config.has_file_support = true;
-        later.saved_folder = Some(folder.clone());
+        later.saved.folder = Some(folder.clone());
         later.load_saved_resources();
         let back = &later.resources["p"];
         assert_eq!((back.transform, back.is_static), (moved, true));
-        assert_eq!(later.custody["p"], "secret & more");
+        assert_eq!(later.keys.custody["p"], "secret & more");
         assert_eq!(later.resources_for_joiner(9).len(), 2, "with its state");
         drain_outbox(&later);
         modify(&mut later, admin, request(MODIFY_REMOVE_FROM_DISK));
@@ -538,24 +549,24 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("basis-saved-{}", rand::random::<u32>()));
         let (mut server, admin, alice, _) = server_with_players();
         server.config.has_file_support = true;
-        server.saved_folder = Some(folder.clone());
+        server.saved.folder = Some(folder.clone());
         let mut load = Resource::parse(&client_load(0, "p", [false; 4], 0)).unwrap();
         load.password = "\u{1}basis-keyreq-v1:".into();
         server.handle_load_resource(alice, &load.build()).unwrap();
         assert_eq!(server.resources["p"].password, "\u{1}basis-keyreq-v1:2");
         modify(&mut server, admin, request(MODIFY_SAVE_TO_DISK));
         assert!(told(&server, admin).0.starts_with("Getting the keys"));
-        assert!(server.saved_files.is_empty());
+        assert!(server.saved.files.is_empty());
         let grant = [&[1, 0][..], &[7; 48]].concat();
         let content = content_keys::content_id(&server.resources["p"].url);
-        server.content_keys.hold(content, grant);
+        server.keys.ledger.hold(content, grant);
         modify(&mut server, admin, request(MODIFY_SAVE_TO_DISK));
-        assert!(server.custody["p"].contains("basis-keys-v1"));
+        assert!(server.keys.custody["p"].contains("basis-keys-v1"));
         drain_outbox(&server);
         // C# fails here too: the text for the keys begins with a character XML cannot hold.
         modify(&mut server, admin, request(MODIFY_SAVE_TO_DISK));
         assert!(told(&server, admin).0.starts_with("Could not save"));
-        assert!(server.saved_files.is_empty() && !folder.exists());
+        assert!(server.saved.files.is_empty() && !folder.exists());
     }
 
     #[test]

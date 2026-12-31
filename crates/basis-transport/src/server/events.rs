@@ -1,6 +1,5 @@
-//! Short messages between players: the events channel, voice, chat, direct connections and plugin
-//! messages. Ports of C# `BasisServerEventsRouter`, the `Handlers/*` classes, the voice half of
-//! `BasisServerHandleEvents`, `BasisNetworkChat` and `BasisServerMessageRegistry`.
+//! Short messages between players: the events channel, chat, direct connections and traffic figures.
+//! Ports of C# `BasisServerEventsRouter`, the `Handlers/*` classes and `BasisNetworkChat`.
 
 use super::*;
 
@@ -170,97 +169,6 @@ impl Server {
             warn!("errorReport.write" => "Error report from {} not saved: {e}", peer.did);
         }
     }
-
-    // ---- voice
-
-    /// C# `UpdateVoiceReceivers` and `UpdateVoiceReceiversInverted`. The list is resolved to the
-    /// players present now; later arrivals are heard by nobody until the client sends it again.
-    pub(super) fn handle_voice_recipients(
-        &mut self,
-        from: u16,
-        payload: &[u8],
-        large: bool,
-        inverted: bool,
-    ) {
-        let listed = parse_voice_recipients(payload, large);
-        // An unreadable list leaves the previous one in place, or excludes nobody.
-        if listed.is_none() && !inverted {
-            return;
-        }
-        let listed = listed.unwrap_or_default();
-        self.set_voice_recipients(from, |id, own| {
-            if inverted {
-                !own && !listed.contains(&id)
-            } else {
-                listed.contains(&id)
-            }
-        });
-    }
-
-    /// C# `UpdateVoiceReceiversBitfield`: bit N stands for player N.
-    pub(super) fn handle_voice_bitfield(&mut self, from: u16, payload: &[u8]) {
-        let Ok(bits) = Reader::new(payload).get_bytes_with_length() else {
-            return;
-        };
-        if bits.is_empty() {
-            return;
-        }
-        self.set_voice_recipients(from, |id, own| {
-            let byte = bits.get(usize::from(id / 8)).copied().unwrap_or(0);
-            !own && byte >> (id % 8) & 1 == 1
-        });
-    }
-
-    /// `hears` gets the id of each player and whether it is the speaker's own.
-    fn set_voice_recipients(&mut self, from: u16, hears: impl Fn(u16, bool) -> bool) {
-        let recipients = self
-            .players()
-            .into_iter()
-            .filter(|id| hears(*id, *id == from))
-            .collect();
-        if let Some(peer) = self.peers.get_mut(&from) {
-            peer.voice_recipients = recipients;
-        }
-    }
-
-    /// C# `IsVoiceBlockedFor`: muted, or the voice lock is on and the player cannot bypass it.
-    fn is_voice_blocked(&self, from: u16) -> bool {
-        self.is_verified(from) && self.mutes.is_voice_muted(&self.peers[&from].did)
-            || self.is_locked_for(
-                self.config.voice_chat_locked,
-                from,
-                nodes::BYPASS_VOICE_LOCK,
-            )
-    }
-
-    pub(super) fn handle_voice(&mut self, from: u16, payload: &[u8]) -> Result<(), String> {
-        if self.is_voice_blocked(from) {
-            return Ok(());
-        }
-        let (sequence, silence, frame) = parse_voice(payload)?;
-        let speaker = &self.peers[&from];
-        let id = speaker.id;
-        let message = build_server_voice(id, sequence, silence, &frame);
-        let hearers = self.players().into_iter().filter(|hearer| {
-            speaker.voice_recipients.contains(hearer) && !self.p2p.is_offloaded(id, *hearer)
-        });
-        for to in hearers.collect::<Vec<_>>() {
-            self.send_unreliable(to, voice_channel(id), &message);
-        }
-        Ok(())
-    }
-
-    pub(super) fn handle_announcement(&mut self, from: u16, payload: &[u8]) -> Result<(), String> {
-        let id = from;
-        if !self.announce_mode.contains(&id) || self.is_voice_blocked(from) {
-            return Ok(());
-        }
-        let (sequence, silence, frame) = parse_voice(payload)?;
-        let message = build_announce_voice(id, sequence, silence, &frame);
-        self.broadcast_as(from, ANNOUNCE_VOICE_CHANNEL, &message, UNRELIABLE);
-        Ok(())
-    }
-
     // ---- chat
 
     fn is_chat_blocked(&self, from: u16) -> bool {
@@ -300,84 +208,6 @@ impl Server {
             }
         }
     }
-
-    // ---- plugin messages
-
-    pub(super) fn handle_registry(&mut self, from: u16, payload: &[u8]) {
-        let mut r = Reader::new(payload);
-        if r.get_u8() == Ok(REGISTRY_SUB_SUBSCRIBE) {
-            let ids = parse_subscription(&mut r);
-            let wants = |id| ids.contains(&id);
-            let (keys, downloads) = (wants(content_keys::MESSAGE_ID), wants(preloads::MESSAGE_ID));
-            let Some(peer) = self.peers.get_mut(&from) else {
-                return;
-            };
-            let id = peer.id;
-            peer.subscribed = Some(ids);
-            self.content_keys.subscribe(id, keys);
-            self.flush_keys();
-            self.show_screens(id);
-            if downloads {
-                self.welcome_to_downloads(id);
-            }
-        }
-    }
-
-    pub(super) fn handle_plugin_message(
-        &mut self,
-        from: u16,
-        payload: &[u8],
-    ) -> Result<(), String> {
-        let (id, body) = payload.split_first_chunk::<2>().ok_or("no message id")?;
-        match u16::from_le_bytes(*id) {
-            avatar_hosting::MESSAGE_ID => self.handle_hosting(from, body),
-            content_keys::MESSAGE_ID => {
-                self.content_keys.handle(from, body);
-                self.flush_keys();
-            }
-            screens::CONTROL_ID => self.handle_screen_control(from, body),
-            screens::MEDIA_ID => self.handle_screen_media(from, body),
-            preloads::MESSAGE_ID => self.handle_predownload(from, body),
-            _ => return Err("unknown plugin message".into()),
-        }
-        Ok(())
-    }
-
-    /// The plugin messages this server knows, in the order C# registers them.
-    pub(super) fn plugin_messages() -> [(u16, u8, &'static str); 5] {
-        [
-            (avatar_hosting::MESSAGE_ID, avatar_hosting::MESSAGE_NAME),
-            (content_keys::MESSAGE_ID, content_keys::MESSAGE_NAME),
-            (screens::CONTROL_ID, screens::CONTROL_NAME),
-            (screens::MEDIA_ID, screens::MEDIA_NAME),
-            (preloads::MESSAGE_ID, preloads::MESSAGE_NAME),
-        ]
-        .map(|(id, name)| (id, PLUGIN_RELIABLE_CHANNEL, name))
-    }
-
-    /// Whether a player takes a plugin message. Until they have said what they take, that is all.
-    pub(super) fn is_subscribed(&self, player: u16, id: u16) -> bool {
-        self.player(player).is_some_and(|peer| {
-            let wanted = peer.subscribed.as_ref();
-            wanted.is_none_or(|ids| ids.contains(&id))
-        })
-    }
-
-    /// Players who have asked for a plugin message by name.
-    pub(super) fn players_subscribed_to(&self, id: u16) -> Vec<u16> {
-        let asked = |peer: &&Peer| peer.subscribed.as_ref().is_some_and(|s| s.contains(&id));
-        let peers = self.peers.values().filter(|peer| peer.authenticated);
-        peers.filter(asked).map(|peer| peer.id).collect()
-    }
-
-    /// Sends a plugin message, which starts with its id, to a player who takes it.
-    pub(super) fn send_plugin(&mut self, player: u16, message: &[u8]) {
-        let id = u16::from_le_bytes([message[0], message[1]]);
-        if self.is_subscribed(player, id) {
-            self.send_reliable(player, PLUGIN_RELIABLE_CHANNEL, message);
-        }
-    }
-
     // ---- traffic figures
 
     pub(super) fn handle_statistics(&mut self, from: u16, payload: &[u8]) -> Result<(), String> {
@@ -407,7 +237,7 @@ mod tests {
 
     /// Delivery method and body of the one message `to` got.
     fn heard(sent: &[(u16, Vec<u8>)], to: u16) -> Option<(u8, Vec<u8>)> {
-        let mut own = sent.iter().filter(|(addr, _)| *addr == to);
+        let mut own = sent.iter().filter(|(id, _)| *id == to);
         let (_, packet) = own.next()?;
         assert!(own.next().is_none());
         Some((packet[3] % 4, packet[CHANNELED_HEADER..].to_vec()))
@@ -461,8 +291,8 @@ mod tests {
     #[test]
     fn grabs_reach_the_grabbed_and_those_near_them() {
         let (mut server, admin, alice, bob) = server_with_players();
-        for (addr, x) in [(admin, 0.0), (alice, 0.0), (bob, 100.0)] {
-            server.peers.get_mut(&addr).unwrap().position = Some([x, 0.0, 0.0]);
+        for (id, x) in [(admin, 0.0), (alice, 0.0), (bob, 100.0)] {
+            server.peers.get_mut(&id).unwrap().position = Some([x, 0.0, 0.0]);
         }
         let grab = [&[JIGGLE_GRAB, 0, 3, 0][..], &[1; 14]].concat();
         let out = say(&mut server, alice, &grab);

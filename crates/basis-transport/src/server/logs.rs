@@ -1,10 +1,11 @@
 //! Log files and client error reports on disk: C# `BasisServerLogBundleService` and the writing
 //! half of `BasisNetworkHandleErrorReport`.
 
-use basis_config::ServerConfig;
+use super::*;
+use admin::Mode;
 use basis_files::program_folder;
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 fn crash_reports() -> PathBuf {
     program_folder().join("CrashReports")
@@ -29,7 +30,7 @@ fn files_in(folder: &Path) -> Vec<(PathBuf, String)> {
 }
 
 /// `[count: i32]` and per file `[name][length: i32][bytes]`, the name as `BinaryWriter` has it.
-pub fn archive(config: &ServerConfig) -> (Vec<u8>, usize) {
+fn archive(config: &ServerConfig) -> (Vec<u8>, usize) {
     let mut out = vec![0; 4];
     let mut count = 0;
     let folders = [
@@ -58,7 +59,7 @@ pub fn archive(config: &ServerConfig) -> (Vec<u8>, usize) {
     (out, count)
 }
 
-pub fn delete_all(config: &ServerConfig) -> usize {
+fn delete_all(config: &ServerConfig) -> usize {
     [PathBuf::from(&config.log_dir), crash_reports()]
         .iter()
         .flat_map(|folder| files_in(folder))
@@ -67,7 +68,7 @@ pub fn delete_all(config: &ServerConfig) -> usize {
 }
 
 /// `name` usable as part of a file name.
-pub fn file_name(name: &str) -> String {
+fn file_name(name: &str) -> String {
     let safe: String = name
         .chars()
         .map(|c| match c {
@@ -85,7 +86,7 @@ pub fn file_name(name: &str) -> String {
 }
 
 /// Appends a report to the player's file unless the player or the folder has used up its space.
-pub fn save_report(config: &ServerConfig, uuid: &str, line: &str) -> std::io::Result<()> {
+pub(super) fn save_report(config: &ServerConfig, uuid: &str, line: &str) -> std::io::Result<()> {
     let folder = crash_reports();
     std::fs::create_dir_all(&folder)?;
     let file = folder.join(format!("{}.jsonl", file_name(uuid)));
@@ -103,4 +104,59 @@ pub fn save_report(config: &ServerConfig, uuid: &str, line: &str) -> std::io::Re
         .append(true)
         .open(file)?;
     file.write_all(line.as_bytes())
+}
+
+impl Server {
+    pub(super) fn send_logs(&mut self, to: u16) {
+        const CHUNK: usize = 32 * 1024;
+        const MAX_MEGABYTES: usize = 256;
+        if !self.config.has_file_support {
+            let reply = "File support is disabled on this server; there are no logs to pull.";
+            self.send_back(to, reply);
+            return;
+        }
+        let (archive, files) = archive(&self.config);
+        if files == 0 {
+            self.send_back(to, "No log files were found to send.");
+            return;
+        }
+        let megabytes = archive.len() / (1024 * 1024);
+        if megabytes > MAX_MEGABYTES {
+            let reply = format!(
+                "Log bundle is too large to send ({megabytes} MB, limit {MAX_MEGABYTES} MB)."
+            );
+            self.send_back(to, &reply);
+            return;
+        }
+        let mut begin = admin::message(Mode::LogBundleBegin);
+        begin.put_string(&file_name(&self.config.server_name));
+        begin.put_string("logs");
+        begin.put_bool(false); // not compressed
+        begin.put_i32(archive.len() as i32);
+        begin.put_i32(archive.len() as i32);
+        begin.put_i32(archive.len().div_ceil(CHUNK) as i32);
+        self.send_reliable(to, ADMIN_CHANNEL, begin.as_slice());
+        for (index, chunk) in archive.chunks(CHUNK).enumerate() {
+            let mut w = admin::message(Mode::LogBundleChunk);
+            w.put_i32(index as i32);
+            w.put_bytes_with_length(chunk);
+            self.send_reliable(to, ADMIN_CHANNEL, w.as_slice());
+        }
+        let mut end = admin::message(Mode::LogBundleEnd);
+        end.put_bool(true);
+        let kilobytes = archive.len() / 1024;
+        end.put_string(&format!(
+            "Sent {files} log file(s), {kilobytes} KB compressed."
+        ));
+        self.send_reliable(to, ADMIN_CHANNEL, end.as_slice());
+    }
+
+    pub(super) fn delete_logs(&mut self) -> String {
+        if !self.config.has_file_support {
+            return "File support is disabled on this server; there are no logs to delete.".into();
+        }
+        let deleted = delete_all(&self.config);
+        self.crash_seen.clear();
+        format!("Deleted {deleted} log/crash file(s) from logs/ and CrashReports/.")
+    }
 }

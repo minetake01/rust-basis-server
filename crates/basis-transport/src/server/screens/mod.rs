@@ -1,167 +1,15 @@
 //! Shared screens: a port of C# `BasisNetworkScreenShare`. The server decides who may share, tells
 //! everybody where the screens are and passes frames on to those who watch.
 
+pub(super) mod session;
+
 use super::*;
-use basis_protocol::dotnet;
+use session::*;
 
 pub(super) const CONTROL_ID: u16 = 66;
 pub(super) const CONTROL_NAME: &str = "basis.screenshare.control";
 pub(super) const MEDIA_ID: u16 = 67;
 pub(super) const MEDIA_NAME: &str = "basis.screenshare.media";
-
-const START: u8 = 0;
-const STOP: u8 = 1;
-const POSE: u8 = 2;
-const WATCH: u8 = 3;
-const KEYFRAME: u8 = 4;
-const INFO: u8 = 5;
-const LOCK: u8 = 6;
-const MOVE: u8 = 7;
-const ACCEPTED: u8 = 10;
-const REFUSED: u8 = 11;
-const ANNOUNCE: u8 = 12;
-const ENDED: u8 = 13;
-const VIEWERS: u8 = 16;
-const POLICY: u8 = 17;
-const CONGESTION: u8 = 18;
-
-const NO_PERMISSION: u8 = 1;
-const TOO_MANY: u8 = 2;
-const INVALID: u8 = 3;
-const LOCKED: u8 = 4;
-
-const POSE_BYTES: usize = 32;
-const MAX_TITLE: usize = 64;
-const MAX_DIMENSION: u16 = 4096;
-const MAX_CHUNK: usize = 1100;
-const MAX_FRAME: usize = 4 * 1024 * 1024;
-const REORDER_FRAMES: u32 = 64;
-/// Packets waiting for one viewer before they miss frames.
-const VIEWER_QUEUE: usize = 400;
-const KEY_REQUEST_INTERVAL: Duration = Duration::from_millis(500);
-const CONGESTION_INTERVAL: Duration = Duration::from_millis(250);
-/// The pieces of a frame are spread over these, so one lost packet does not hold up the others.
-const VIDEO_LANES: [u8; 3] = [61, 62, 63];
-const AUDIO_LANE: u8 = 63;
-
-/// Bytes a stream may use: two seconds' worth of the allowed rate.
-#[derive(Default)]
-struct Budget(Option<Bucket>);
-
-impl Budget {
-    /// `rate` in bytes per second; zero or less means no limit.
-    fn take(&mut self, rate: f64, bytes: usize, now: Instant) -> bool {
-        if rate <= 0.0 {
-            return true;
-        }
-        let burst = rate * 2.0;
-        let bucket = self.0.get_or_insert(Bucket::new(burst, now));
-        let bucket = bucket.refill(burst, now, |seconds| seconds * rate);
-        bucket.take(bytes as f64)
-    }
-}
-
-/// Who gets the pieces of a frame, decided when its first one arrives.
-#[derive(Default)]
-struct Route {
-    sequence: u32,
-    cancelled: bool,
-    targets: Vec<u16>,
-}
-
-pub(super) struct Session {
-    /// Size, frame rate and title as clients read them, and where the screen is.
-    info: Vec<u8>,
-    pose: Vec<u8>,
-    /// Viewers, and whether each has to wait for a whole picture.
-    viewers: HashMap<u16, bool>,
-    ingress: Budget,
-    egress: Budget,
-    key_requested: Option<Instant>,
-    dropping: bool,
-    routes: HashMap<u32, Route>,
-    newest: Option<u32>,
-    congestion: Option<(Instant, u16)>,
-}
-
-struct Chunk {
-    sequence: u32,
-    audio: bool,
-    is_key: bool,
-    index: u16,
-}
-
-impl Chunk {
-    fn read(data: &[u8]) -> Option<Self> {
-        let mut r = Reader::new(data);
-        let sequence = r.get_u32().ok()?;
-        let (kind, flags) = (r.get_u8().ok()?, r.get_u8().ok()?);
-        let (index, count) = (r.get_u16().ok()?, r.get_u16().ok()?);
-        let most = MAX_FRAME.div_ceil(MAX_CHUNK);
-        if kind > 1 || usize::from(count) > most || index >= count {
-            return None;
-        }
-        if index == 0 {
-            let _time = r.get_i64().ok()?;
-            let total = usize::try_from(r.get_i32().ok()?).ok()?;
-            let pieces = total.div_ceil(MAX_CHUNK);
-            if total == 0 || total > MAX_FRAME || pieces != usize::from(count) {
-                return None;
-            }
-        }
-        (1..=MAX_CHUNK).contains(&r.remaining()).then_some(Self {
-            sequence,
-            audio: kind == 1,
-            is_key: flags & 1 != 0,
-            index,
-        })
-    }
-}
-
-/// `[width:2][height:2][fps][audio][title]`, as the others are told it.
-fn read_info(r: &mut Reader<'_>) -> Option<Vec<u8>> {
-    let (width, height) = (r.get_u16().ok()?, r.get_u16().ok()?);
-    let (fps, audio) = (r.get_u8().ok()?, r.get_bool().ok()?);
-    let title = r.get_string().ok()?;
-    let sizes = 16..=MAX_DIMENSION;
-    if !sizes.contains(&width) || !sizes.contains(&height) || !(1..=120).contains(&fps) {
-        return None;
-    }
-    let mut w = Writer::new();
-    w.put_u16(width);
-    w.put_u16(height);
-    w.put_u8(fps);
-    w.put_bool(audio);
-    w.put_string(&dotnet::truncate(&title, MAX_TITLE));
-    Some(w.into_vec())
-}
-
-/// Position, rotation and scale, if they make sense.
-fn read_pose(r: &mut Reader<'_>) -> Option<Vec<u8>> {
-    let bytes = r.get_bytes(POSE_BYTES).ok()?;
-    let mut values = [0.0f32; 8];
-    let mut fields = Reader::new(bytes);
-    for value in &mut values {
-        *value = fields.get_f32().ok().filter(|value| value.is_finite())?;
-    }
-    let [x, y, z, rotation @ .., scale] = values;
-    let near = [x, y, z].iter().all(|at| at.abs() <= 100_000.0);
-    let length: f32 = rotation.iter().map(|part| part * part).sum();
-    let sensible = near && length > 0.5 && length < 1.5 && (0.05..=20.0).contains(&scale);
-    sensible.then(|| bytes.to_vec())
-}
-
-fn control(op: u8, body: &[u8]) -> Vec<u8> {
-    [&CONTROL_ID.to_le_bytes()[..], &[op], body].concat()
-}
-
-fn announcement(sharer: u16, session: &Session) -> Vec<u8> {
-    let sharer = sharer.to_le_bytes();
-    control(
-        ANNOUNCE,
-        &[&sharer[..], &session.info, &session.pose].concat(),
-    )
-}
 
 impl Server {
     pub(super) fn handle_screen_control(&mut self, from: u16, body: &[u8]) {
@@ -519,21 +367,6 @@ impl Server {
     }
 }
 
-/// Gives up on the frame a chunk belongs to. Whether its viewers need a whole picture now.
-fn drop_chunk(session: &mut Session, chunk: &Chunk) -> bool {
-    let slot = chunk.sequence % REORDER_FRAMES;
-    let Some(route) = session.routes.get_mut(&slot).filter(|_| !chunk.audio) else {
-        return false;
-    };
-    route.cancelled = true;
-    for target in std::mem::take(&mut route.targets) {
-        if let Some(needs_key) = session.viewers.get_mut(&target) {
-            *needs_key = true;
-        }
-    }
-    !std::mem::replace(&mut session.dropping, true)
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::tests::*;
@@ -568,7 +401,7 @@ mod tests {
 
     fn heard(server: &Server, to: u16) -> Vec<Vec<u8>> {
         let sent = drain_outbox(server).into_iter();
-        let own = sent.filter(|(addr, p)| *addr == to && p[0] & 0x1F == packet::CHANNELED);
+        let own = sent.filter(|(id, p)| *id == to && p[0] & 0x1F == packet::CHANNELED);
         own.map(|(_, p)| p[CHANNELED_HEADER..].to_vec()).collect()
     }
 
@@ -594,8 +427,8 @@ mod tests {
         start(&mut server, alice);
         let sent = drain_outbox(&server);
         assert_eq!(sent.len(), 3);
-        let to = |addr| {
-            let (_, packet) = sent.iter().find(|(to, _)| *to == addr).unwrap();
+        let to = |id| {
+            let (_, packet) = sent.iter().find(|(to, _)| *to == id).unwrap();
             packet[CHANNELED_HEADER..].to_vec()
         };
         assert_eq!(to(alice), control(ACCEPTED, &[224, 46, 0, 0, 0, 0]));

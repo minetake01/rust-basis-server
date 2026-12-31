@@ -5,7 +5,6 @@ use crate::files::mutes::MuteStore;
 use crate::files::Files;
 use crate::net::reliable::delivery::*;
 use crate::net::transport::{Arrival, Connection, Transport};
-use avatars::bundles::{BundleQueue, Bundling};
 use basis_avatar::repack;
 use basis_clock::Instant;
 use basis_config::ServerConfig;
@@ -16,8 +15,6 @@ use basis_protocol::*;
 use basis_status::Status;
 use basis_wire::{Reader, Writer};
 use ed25519_dalek::{Signature, Verifier};
-use hosting::ledger::{self as avatar_hosting, Hosting};
-use keys::bee::KeyMaker;
 use keys::ledger as content_keys;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -31,6 +28,7 @@ use storage::store::Storage;
 
 mod admin;
 mod avatars;
+mod cameras;
 mod clips;
 mod events;
 mod hosting;
@@ -40,13 +38,17 @@ mod keys;
 mod library;
 mod login;
 mod logs;
+mod media;
 mod objects;
 mod peers;
+mod plugins;
 mod preloads;
 mod relays;
 mod saved;
 mod screens;
+mod shares;
 mod storage;
+mod voice;
 
 use info::InfoQueries;
 use login::HEADLESS_DISALLOWED;
@@ -88,6 +90,25 @@ fn limit_repeated_lines(config: &ServerConfig) {
     basis_logging::set_repeat_interval(Duration::from_secs(seconds));
 }
 
+/// Who may come in.
+struct Access {
+    allowlist: AllowList,
+    ban_list: HashSet<String>,
+    /// Who may come back while the server is closed to everybody else.
+    rejoin: Option<HashSet<String>>,
+    bans: BanStore,
+}
+
+/// How clients are to encode voice.
+struct Opus {
+    packet_loss: u8,
+    frame_duration: u8,
+    /// Zero means that they decide.
+    bitrate: i32,
+    /// Of players for whom an admin has chosen another one.
+    own_bitrates: HashMap<u16, i32>,
+}
+
 pub struct Server {
     /// Also holds the current state of every lock and limit an admin can change.
     config: ServerConfig,
@@ -96,59 +117,38 @@ pub struct Server {
     admissions: u64,
     // Rights and moderation.
     permissions: basis_permissions::PermissionStore,
-    allowlist: AllowList,
-    ban_list: HashSet<String>,
-    /// Who may come back while the server is closed to everybody else.
-    rejoin: Option<HashSet<String>>,
-    bans: BanStore,
+    access: Access,
     mutes: MuteStore,
     blocked_words: Vec<String>,
     crash_seen: HashMap<String, HashSet<u64>>,
     // Settings that last until the server stops.
     headless_audio_off: bool,
-    opus_packet_loss: u8,
-    opus_frame_duration: u8,
-    opus_global_bitrate: i32,
-    opus_user_bitrates: HashMap<u16, i32>,
+    opus: Opus,
     announce_mode: HashSet<u16>,
     shout_mode: HashSet<u16>,
     /// Players everybody sees in full quality.
     full_quality: HashSet<u16>,
     // What is in the instance.
-    movements: HashMap<u16, avatars::Movement>,
-    next_poses: Instant,
-    bundle_queue: BundleQueue,
-    cameras: HashMap<u16, relays::Camera>,
-    spheres: HashMap<String, relays::Sphere>,
+    avatars: avatars::Avatars,
+    cameras: HashMap<u16, cameras::Camera>,
+    spheres: HashMap<String, shares::Sphere>,
     resources: HashMap<String, Resource>,
     sync_loads: HashMap<String, preloads::SyncLoad>,
     predownloads: preloads::Predownloads,
-    /// Where objects that outlive a restart are, and the file of each.
-    saved_folder: Option<PathBuf>,
-    saved_files: HashMap<String, PathBuf>,
+    saved: saved::Saved,
     /// World switches waiting for their delay.
     delayed_worlds: Vec<(Instant, Resource)>,
     ownership: HashMap<String, u16>,
     net_ids: HashMap<String, u16>,
     net_id_counts: HashMap<String, usize>,
-    library: Vec<ServerLibraryItem>,
-    /// The library as clients get it, once somebody has asked.
-    library_message: Option<Vec<u8>>,
-    screens: HashMap<u16, screens::Session>,
-    images: images::Images,
-    clips: clips::Clips,
-    hosting: Hosting,
-    /// Players who can hand over avatars directly.
-    direct_hosts: HashSet<u16>,
-    /// Open requests for an avatar: who asks, whom, and for which one.
-    share_asks: HashMap<(u16, u16, String), Instant>,
+    library: library::Library,
+    screens: HashMap<u16, screens::session::Session>,
+    images: images::cache::Images,
+    clips: clips::cache::Clips,
+    hosting: hosting::Hosting,
     storage: Option<Storage>,
     p2p: basis_p2p::Broker,
-    content_keys: content_keys::ContentKeys,
-    key_maker: KeyMaker,
-    key_fetches: HashMap<u32, saved::KeyFetch>,
-    /// What objects were loaded with. Clients only learn that the server has the keys.
-    custody: HashMap<String, String>,
+    keys: keys::Keys,
     /// Shared with the health endpoint, the REST API and basisctl.
     status: Arc<Status>,
     telemetry: basis_telemetry::Telemetry,
@@ -195,8 +195,11 @@ impl Server {
         info!("  IPv4 bind: {}", config.bind);
         info!("[P2P] Broker initialised.");
         info!("Server Worker Threads Booted");
-        let library = library::load();
-        info!("Default library loaded with {} item(s).", library.len());
+        let library = library::Library::load();
+        info!(
+            "Default library loaded with {} item(s).",
+            library.items.len()
+        );
         let control = if config.control_socket {
             basis_control::default_path().and_then(|path| {
                 basis_control::ControlServer::start(basis_control::ControlConfig {
@@ -217,49 +220,44 @@ impl Server {
             net,
             admissions: 0,
             permissions,
-            allowlist: files.allowlist(),
-            ban_list: files.ban_list(),
-            rejoin: None,
-            bans: files.bans(),
+            access: Access {
+                allowlist: files.allowlist(),
+                ban_list: files.ban_list(),
+                rejoin: None,
+                bans: files.bans(),
+            },
             mutes: files.mutes(),
             blocked_words: files.blocked_words(),
             crash_seen: HashMap::new(),
             headless_audio_off: false,
-            opus_packet_loss: 10,
-            opus_frame_duration: Self::initial_frame_duration(&config),
-            opus_global_bitrate: 0,
-            opus_user_bitrates: HashMap::new(),
+            opus: Opus {
+                packet_loss: 10,
+                frame_duration: Self::initial_frame_duration(&config),
+                bitrate: 0,
+                own_bitrates: HashMap::new(),
+            },
             announce_mode: HashSet::new(),
             shout_mode: HashSet::new(),
             full_quality: HashSet::new(),
-            movements: HashMap::new(),
-            next_poses: now,
-            bundle_queue: BundleQueue::default(),
+            avatars: Default::default(),
             cameras: HashMap::new(),
             spheres: HashMap::new(),
             resources: HashMap::new(),
             sync_loads: HashMap::new(),
             predownloads: Default::default(),
-            saved_folder: Some(saved::default_folder()),
-            saved_files: HashMap::new(),
+            saved: Default::default(),
             delayed_worlds: Vec::new(),
             ownership: HashMap::new(),
             net_ids: HashMap::new(),
             net_id_counts: HashMap::new(),
             library,
-            library_message: None,
             screens: HashMap::new(),
             images: Default::default(),
             clips: Default::default(),
-            hosting: Hosting::default(),
-            direct_hosts: HashSet::new(),
-            share_asks: HashMap::new(),
+            hosting: Default::default(),
             storage: storage::open(&config),
             p2p: basis_p2p::Broker::default(),
-            content_keys: Default::default(),
-            key_maker: KeyMaker::default(),
-            key_fetches: HashMap::new(),
-            custody: HashMap::new(),
+            keys: Default::default(),
             status,
             telemetry,
             control,
@@ -356,7 +354,7 @@ impl Server {
     fn report_telemetry(&mut self) {
         let online = self.players().len();
         let reliable_queue = self.net.unacknowledged();
-        let sent = std::mem::take(&mut self.bundle_queue.totals);
+        let sent = std::mem::take(&mut self.avatars.queue.totals);
         self.telemetry.record_bundles(
             sent.bundles,
             sent.bundled_messages,
@@ -573,7 +571,7 @@ mod tests {
         peer.admitted = u64::from(id);
         peer.did = did.into();
         server.peers.insert(id, peer);
-        server.content_keys.arrive(id);
+        server.keys.ledger.arrive(id);
         id
     }
 
@@ -804,7 +802,10 @@ mod tests {
             payload: vec![0; 159],
             additional: Vec::new(),
         };
-        server.movements.insert(260, avatars::Movement::new(still));
+        server
+            .avatars
+            .movements
+            .insert(260, avatars::Movement::new(still));
         let start = Instant::now();
         server.update_avatars(start);
         let frames = unreliable_to(&drain_outbox(&server), bob, LARGE_AVATAR_VERY_LOW_CHANNEL);
@@ -853,13 +854,13 @@ mod tests {
     fn a_reused_id_inherits_nothing() {
         let (mut server, _, alice, bob) = server_with_players();
         server.peers.get_mut(&alice).unwrap().voice_recipients = vec![3];
-        server.opus_user_bitrates.insert(3, 6_000);
+        server.opus.own_bitrates.insert(3, 6_000);
         server.announce_mode.insert(3);
         server.full_quality.insert(3);
         server.remove_peer(bob);
         add_peer(&mut server, 3, "did:key:newcomer");
         assert!(server.peers[&alice].voice_recipients.is_empty());
-        assert!(!server.opus_user_bitrates.contains_key(&3));
+        assert!(!server.opus.own_bitrates.contains_key(&3));
         assert!(!server.announce_mode.contains(&3) && !server.full_quality.contains(&3));
     }
 
@@ -900,9 +901,9 @@ mod tests {
             server.remove_peer(addr);
             entered
         };
-        server.allowlist.add("did:key:friend");
-        server.ban_list.insert("did:key:foe".into());
-        server.rejoin = Some(["did:key:here".to_string()].into());
+        server.access.allowlist.add("did:key:friend");
+        server.access.ban_list.insert("did:key:foe".into());
+        server.access.rejoin = Some(["did:key:here".to_string()].into());
         for (mode, did, name, expected) in [
             (Normal, "did:key:foe", "x", true),
             (Normal, "did:key:any", " \u{200B}", false),
@@ -931,6 +932,25 @@ mod tests {
         }
         server.dispatch(alice, CHAT_CHANNEL, &[], RELIABLE_ORDERED);
         assert!(!server.peers.contains_key(&alice));
+    }
+
+    /// `(delivery, payload)` of the messages sent to `to` on `channel`.
+    pub(super) fn received(server: &Server, to: u16, channel: u8) -> Vec<(u8, Vec<u8>)> {
+        drain_outbox(server)
+            .into_iter()
+            .filter(|(addr, _)| *addr == to)
+            .filter_map(|(_, p)| match p[0] & 0x1F {
+                packet::UNRELIABLE if p[1] == channel => Some((UNRELIABLE, p[2..].to_vec())),
+                packet::CHANNELED if p[3] / 4 == channel => {
+                    Some((p[3] % 4, p[CHANNELED_HEADER..].to_vec()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub(super) fn send(server: &mut Server, from: u16, channel: u8, payload: &[u8]) {
+        server.dispatch(from, channel, payload, RELIABLE_ORDERED);
     }
 
     /// A client LoadResource; `flags` are persist, static, static-admin and modify-scale.

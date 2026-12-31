@@ -191,8 +191,8 @@ impl Server {
     pub(super) fn replace_resource(&mut self, id: &str) {
         if let Some(mode) = self.resources.get(id).map(|loaded| loaded.mode) {
             self.remove_resource(id, mode);
-            if !self.saved_files.contains_key(id) {
-                self.custody.remove(id);
+            if !self.saved.files.contains_key(id) {
+                self.keys.custody.remove(id);
             }
         }
     }
@@ -710,8 +710,8 @@ mod tests {
         load(&mut server, admin, "w", 0);
         let pending = add_peer(&mut server, 9, "did:key:test");
         server.peers.get_mut(&pending).unwrap().authenticated = false;
-        for addr in [alice, bob, admin] {
-            leave(&mut server, addr);
+        for id in [alice, bob, admin] {
+            leave(&mut server, id);
         }
         assert!(loaded(&server).is_empty());
     }
@@ -732,8 +732,8 @@ mod tests {
     #[test]
     fn owned_objects_pass_to_the_longest_connected_player() {
         let (mut server, admin, alice, bob) = players();
-        for (addr, order) in [(admin, 1), (alice, 3), (bob, 2)] {
-            server.peers.get_mut(&addr).unwrap().admitted = order;
+        for (id, order) in [(admin, 1), (alice, 3), (bob, 2)] {
+            server.peers.get_mut(&id).unwrap().admitted = order;
         }
         server.ownership.insert("ball".into(), 1);
         server.ownership.insert("hat".into(), 2);

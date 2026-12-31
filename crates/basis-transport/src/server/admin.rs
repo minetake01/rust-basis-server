@@ -511,7 +511,7 @@ fn bitrate(bps: i32) -> i32 {
     }
 }
 
-fn message(mode: Mode) -> Writer {
+pub(super) fn message(mode: Mode) -> Writer {
     let mut w = Writer::new();
     w.put_u8(mode as u8);
     w
@@ -631,9 +631,9 @@ impl Server {
             }
             Mode::GlobalGetHeadlessAudioState => w.put_bool(self.headless_audio_off),
             Mode::GlobalGetHeadlessDisallowState => w.put_bool(c.disallow_headless),
-            Mode::GlobalGetOpusPacketLossState => w.put_u8(self.opus_packet_loss),
-            Mode::GlobalGetOpusFrameDurationState => w.put_u8(self.opus_frame_duration),
-            Mode::GlobalGetOpusBitrateState => w.put_i32(self.opus_global_bitrate),
+            Mode::GlobalGetOpusPacketLossState => w.put_u8(self.opus.packet_loss),
+            Mode::GlobalGetOpusFrameDurationState => w.put_u8(self.opus.frame_duration),
+            Mode::GlobalGetOpusBitrateState => w.put_i32(self.opus.bitrate),
             Mode::GlobalGetCrashReportState => w.put_bool(c.crash_reporting_enabled),
             Mode::GlobalGetAudioRangeLimits => {
                 w.put_f32(c.max_microphone_range_meters);
@@ -704,9 +704,9 @@ impl Server {
     }
 
     fn bitrate_override(&self, player: u16) -> Vec<u8> {
-        let own = self.opus_user_bitrates.get(&player).copied();
+        let own = self.opus.own_bitrates.get(&player).copied();
         let mut w = message(Mode::UserOpusBitrateOverride);
-        w.put_i32(own.unwrap_or(self.opus_global_bitrate));
+        w.put_i32(own.unwrap_or(self.opus.bitrate));
         w.into_vec()
     }
 
@@ -718,9 +718,9 @@ impl Server {
         w.into_vec()
     }
 
-    fn is_protection_editor(&self, addr: u16) -> bool {
+    fn is_protection_editor(&self, id: u16) -> bool {
         let capable = |peer: &Peer| peer.capabilities & capability::PROTECTION_SETTINGS != 0;
-        self.peers.get(&addr).is_some_and(capable) && self.may(addr, nodes::CONFIGURATION)
+        self.peers.get(&id).is_some_and(capable) && self.may(id, nodes::CONFIGURATION)
     }
 
     /// C# `BasisRejoinLockManager.IsStaff`: these players get in however the server is locked.
@@ -791,9 +791,9 @@ impl Server {
             Mode::UnBan | Mode::UnBanIP => {
                 let who = r.get_string()?;
                 let lifted = if mode == Mode::UnBan {
-                    self.bans.unban(&who)
+                    self.access.bans.unban(&who)
                 } else {
-                    self.bans.unban_ip(&who)
+                    self.access.bans.unban_ip(&who)
                 };
                 if lifted {
                     self.save_bans();
@@ -1049,9 +1049,9 @@ impl Server {
                 let state = if disallow { "DISALLOWED" } else { "ALLOWED" };
                 self.send_back(from, &format!("Headless clients {were} {state}."));
                 if disallow {
-                    for addr in self.players() {
-                        if self.peers[&addr].metadata.is_headless() {
-                            self.disconnect_peer(addr, HEADLESS_DISALLOWED);
+                    for id in self.players() {
+                        if self.peers[&id].metadata.is_headless() {
+                            self.disconnect_peer(id, HEADLESS_DISALLOWED);
                         }
                     }
                 }
@@ -1065,7 +1065,7 @@ impl Server {
                     return Ok(());
                 };
                 let percent = percent.min(100);
-                let changed = std::mem::replace(&mut self.opus_packet_loss, percent) != percent;
+                let changed = std::mem::replace(&mut self.opus.packet_loss, percent) != percent;
                 let reply = format!("Opus FEC packet-loss % {} {percent}.", now(changed));
                 reply_first(self, reply, Mode::GlobalGetOpusPacketLossState);
             }
@@ -1073,7 +1073,7 @@ impl Server {
                 let refusal = match r.get_u8() {
                     Err(_) => missing("Opus frame duration") + "value byte.",
                     Ok(ms @ (20 | 40)) => {
-                        let changed = std::mem::replace(&mut self.opus_frame_duration, ms) != ms;
+                        let changed = std::mem::replace(&mut self.opus.frame_duration, ms) != ms;
                         let reply = format!("Opus frame duration {} {ms} ms.", now(changed));
                         reply_first(self, reply, Mode::GlobalGetOpusFrameDurationState);
                         return Ok(());
@@ -1091,7 +1091,7 @@ impl Server {
                     return Ok(());
                 };
                 let bps = bitrate(requested);
-                self.opus_global_bitrate = bps;
+                self.opus.bitrate = bps;
                 self.send_back(from, &if bps == 0 {
                     "Cleared the global Opus bitrate; clients use their default (or their per-user override).".to_string()
                 } else {
@@ -1111,10 +1111,10 @@ impl Server {
                 };
                 let bps = bitrate(requested);
                 let reply = if bps == 0 {
-                    self.opus_user_bitrates.remove(&target);
+                    self.opus.own_bitrates.remove(&target);
                     format!("Cleared Opus bitrate override for player {target}.")
                 } else {
-                    self.opus_user_bitrates.insert(target, bps);
+                    self.opus.own_bitrates.insert(target, bps);
                     format!("Opus bitrate override for player {target} is now {bps} bps.")
                 };
                 if self.is_here(target) {
@@ -1373,8 +1373,8 @@ impl Server {
     /// C# `InitializePulseSettings` puts the configured frame duration back.
     fn reset_frame_duration(&mut self) {
         let configured = frame_duration(self.config.voice_frame_duration_ms);
-        if self.opus_frame_duration != configured {
-            self.opus_frame_duration = configured;
+        if self.opus.frame_duration != configured {
+            self.opus.frame_duration = configured;
             self.broadcast_state(Mode::GlobalGetOpusFrameDurationState);
         }
     }
@@ -1436,9 +1436,9 @@ impl Server {
             }
         }
         let settings = self.state(Mode::GlobalGetProtectionSettings);
-        for addr in self.players() {
-            if self.is_protection_editor(addr) {
-                self.send_reliable(addr, ADMIN_CHANNEL, &settings);
+        for id in self.players() {
+            if self.is_protection_editor(id) {
+                self.send_reliable(id, ADMIN_CHANNEL, &settings);
             }
         }
         let count = applied.len();
@@ -1472,7 +1472,7 @@ impl Server {
         self.remove_peer(id);
         let with_ip = mode == Mode::IpAndBan;
         if mode != Mode::Kick {
-            self.bans.ban(uuid, reason, with_ip.then_some(ip));
+            self.access.bans.ban(uuid, reason, with_ip.then_some(ip));
             self.save_bans();
         }
         match mode {
@@ -1483,7 +1483,7 @@ impl Server {
     }
 
     fn save_bans(&self) {
-        Files(&self.config).save_bans(&self.bans);
+        Files(&self.config).save_bans(&self.access.bans);
     }
 
     fn mute(&mut self, uuid: &str, voice: bool, muted: bool) -> String {
@@ -1565,14 +1565,14 @@ impl Server {
     /// Sends `order` to everyone else who is not protected and says how many that were.
     fn apply_to_others(&mut self, from: u16, order: &[u8]) -> String {
         let (mut sent, mut skipped) = (0, 0);
-        for addr in self.players() {
-            if addr == from {
+        for id in self.players() {
+            if id == from {
                 continue;
             }
-            if self.is_protected(&self.peers[&addr].did) {
+            if self.is_protected(&self.peers[&id].did) {
                 skipped += 1;
             } else {
-                self.send_reliable(addr, ADMIN_CHANNEL, order);
+                self.send_reliable(id, ADMIN_CHANNEL, order);
                 sent += 1;
             }
         }
@@ -1697,13 +1697,13 @@ impl Server {
         Files(&self.config).save_permissions(&self.permissions);
         if changed {
             let mut told = HashSet::new();
-            for addr in self.players() {
-                let peer = &self.peers[&addr];
+            for id in self.players() {
+                let peer = &self.peers[&id];
                 let affected = changed_user
                     .as_ref()
                     .is_none_or(|uuid| uuid.eq_ignore_ascii_case(&peer.did));
                 if affected && peer.verified && told.insert(peer.did.clone()) {
-                    self.send_metadata(addr);
+                    self.send_metadata(id);
                 }
             }
         }
@@ -1718,24 +1718,24 @@ impl Server {
         };
         self.config.restriction_mode = mode;
         if mode != RestrictionMode::RejoinOnly {
-            self.rejoin = None;
-        } else if self.rejoin.is_none() {
+            self.access.rejoin = None;
+        } else if self.access.rejoin.is_none() {
             let here = self
                 .peers
                 .values()
                 .filter(|p| p.authenticated && p.verified);
-            self.rejoin = Some(here.map(|peer| peer.did.clone()).collect());
+            self.access.rejoin = Some(here.map(|peer| peer.did.clone()).collect());
         }
         self.save_settings(&["BasisUserRestrictionMode"]);
         self.broadcast_state(Mode::GlobalGetLockState);
         match mode {
             RestrictionMode::AllowList => {
-                let listed = self.allowlist.len();
+                let listed = self.access.allowlist.len();
                 let outside = self
                     .peers
                     .values()
                     .filter(|p| p.authenticated && p.verified)
-                    .filter(|p| !self.allowlist.is_allowed(&p.did) && !self.is_staff(&p.did))
+                    .filter(|p| !self.access.allowlist.is_allowed(&p.did) && !self.is_staff(&p.did))
                     .count();
                 let consequence = match outside {
                     0 => "Staff can always join.".to_string(),
@@ -1744,7 +1744,7 @@ impl Server {
                 format!("Restriction mode set to AllowList ({listed} on the list). {consequence}")
             }
             RestrictionMode::RejoinOnly => {
-                let count = self.rejoin.as_ref().map_or(0, HashSet::len);
+                let count = self.access.rejoin.as_ref().map_or(0, HashSet::len);
                 format!("Restriction mode set to RejoinOnly. {count} player(s) here now may rejoin; staff can always join.")
             }
             _ => format!("Restriction mode set to {mode:?}."),
@@ -1763,10 +1763,11 @@ impl Server {
             };
         };
         let let_through = self
+            .access
             .rejoin
             .as_mut()
             .is_some_and(|allowed| allowed.insert(id.clone()));
-        let added = self.allowlist.add(&id);
+        let added = self.access.allowlist.add(&id);
         if added {
             self.save_allowlist();
         }
@@ -1786,7 +1787,7 @@ impl Server {
         let Some(id) = AllowList::sanitize(uuid) else {
             return "UUID was empty.".into();
         };
-        if !self.allowlist.remove(&id) {
+        if !self.access.allowlist.remove(&id) {
             return format!("{id} is not on the allowlist.");
         }
         self.save_allowlist();
@@ -1799,26 +1800,26 @@ impl Server {
 
     fn allow_everyone(&mut self) -> String {
         let mut added = 0;
-        for addr in self.players() {
-            let peer = &self.peers[&addr];
-            if peer.verified && self.allowlist.add(&peer.did) {
+        for id in self.players() {
+            let peer = &self.peers[&id];
+            if peer.verified && self.access.allowlist.add(&peer.did) {
                 added += 1;
             }
         }
         if added > 0 {
             self.save_allowlist();
         }
-        let total = self.allowlist.len();
+        let total = self.access.allowlist.len();
         format!("Added {added} connected player(s) to the allowlist ({total} total).")
     }
 
     fn save_allowlist(&self) {
-        Files(&self.config).save_allowlist(&self.allowlist);
+        Files(&self.config).save_allowlist(&self.access.allowlist);
     }
 
     fn send_allowlist(&mut self, to: u16) {
         const PAGE: usize = 32;
-        let entries = self.allowlist.entries().to_vec();
+        let entries = self.access.allowlist.entries().to_vec();
         let pages = entries.len().div_ceil(PAGE).max(1);
         for page in 0..pages {
             let offset = page * PAGE;
@@ -1836,126 +1837,7 @@ impl Server {
             self.send_reliable(to, ADMIN_CHANNEL, w.as_slice());
         }
     }
-
-    // ---- default library
-
-    fn add_library_item(&mut self, mode: u8, url: &str, password: String) -> String {
-        if url.trim().is_empty() {
-            return "URL was empty.".into();
-        }
-        if mode > 2 {
-            return format!("Unknown library mode {mode} (expected 0=Avatar, 1=World, 2=Prop).");
-        }
-        // A copied share link carries the password behind the '#'.
-        let (url, fragment) = url.split_once('#').unwrap_or((url, ""));
-        let password = match dotnet::from_base64(fragment) {
-            Some(bytes) if password.is_empty() => String::from_utf8_lossy(&bytes).into_owned(),
-            _ => password,
-        };
-        let item = ServerLibraryItem {
-            mode,
-            url: url.to_string(),
-            password,
-        };
-        let file = match library::save(&item) {
-            Ok(file) => file,
-            Err(e) => {
-                error!("Failed to save default library entry: {e}");
-                return "Failed to persist default library entry \u{2014} see server log.".into();
-            }
-        };
-        self.library.push(item);
-        self.broadcast_library();
-        format!("Default library entry added ({file}).")
-    }
-
-    fn remove_library_item(&mut self, url: &str) -> String {
-        if url.trim().is_empty() {
-            return "URL was empty.".into();
-        }
-        let same = |other: &str| other.to_uppercase() == url.to_uppercase();
-        let removed = library::remove(same);
-        self.library.retain(|item| !same(&item.url));
-        if removed == 0 {
-            return format!("No default library entry matched URL '{url}'.");
-        }
-        self.broadcast_library();
-        format!("Removed {removed} default library entry(ies) for URL '{url}'.")
-    }
-
-    /// The library with the keys of its items at the server instead of passwords.
-    pub(super) fn library_message(&mut self) -> Option<Vec<u8>> {
-        if self.library_message.is_none() {
-            let mut items = self.library.clone();
-            for item in &mut items {
-                item.password = self.serve_keys(&item.url, &item.password);
-            }
-            self.library_message = build_server_library(&items);
-        }
-        self.library_message.clone()
-    }
-
-    fn broadcast_library(&mut self) {
-        self.library_message = None;
-        if let Some(library) = self.library_message() {
-            self.broadcast_reliable_all(SERVER_LIBRARY_CHANNEL, &library);
-        }
-    }
-
     // ---- logs
-
-    fn send_logs(&mut self, to: u16) {
-        const CHUNK: usize = 32 * 1024;
-        const MAX_MEGABYTES: usize = 256;
-        if !self.config.has_file_support {
-            let reply = "File support is disabled on this server; there are no logs to pull.";
-            self.send_back(to, reply);
-            return;
-        }
-        let (archive, files) = logs::archive(&self.config);
-        if files == 0 {
-            self.send_back(to, "No log files were found to send.");
-            return;
-        }
-        let megabytes = archive.len() / (1024 * 1024);
-        if megabytes > MAX_MEGABYTES {
-            let reply = format!(
-                "Log bundle is too large to send ({megabytes} MB, limit {MAX_MEGABYTES} MB)."
-            );
-            self.send_back(to, &reply);
-            return;
-        }
-        let mut begin = message(Mode::LogBundleBegin);
-        begin.put_string(&logs::file_name(&self.config.server_name));
-        begin.put_string("logs");
-        begin.put_bool(false); // not compressed
-        begin.put_i32(archive.len() as i32);
-        begin.put_i32(archive.len() as i32);
-        begin.put_i32(archive.len().div_ceil(CHUNK) as i32);
-        self.send_reliable(to, ADMIN_CHANNEL, begin.as_slice());
-        for (index, chunk) in archive.chunks(CHUNK).enumerate() {
-            let mut w = message(Mode::LogBundleChunk);
-            w.put_i32(index as i32);
-            w.put_bytes_with_length(chunk);
-            self.send_reliable(to, ADMIN_CHANNEL, w.as_slice());
-        }
-        let mut end = message(Mode::LogBundleEnd);
-        end.put_bool(true);
-        let kilobytes = archive.len() / 1024;
-        end.put_string(&format!(
-            "Sent {files} log file(s), {kilobytes} KB compressed."
-        ));
-        self.send_reliable(to, ADMIN_CHANNEL, end.as_slice());
-    }
-
-    fn delete_logs(&mut self) -> String {
-        if !self.config.has_file_support {
-            return "File support is disabled on this server; there are no logs to delete.".into();
-        }
-        let deleted = logs::delete_all(&self.config);
-        self.crash_seen.clear();
-        format!("Deleted {deleted} log/crash file(s) from logs/ and CrashReports/.")
-    }
 }
 
 #[cfg(test)]
@@ -2050,10 +1932,13 @@ mod tests {
         assert_eq!(say(Mode::IpAndBan, &["did:key:alice", "x"]), [banned]);
         assert_eq!(say(Mode::UnBan, &["did:key:bob"]), ["Failed"]);
         assert!(!server.peers.contains_key(&alice) && !server.peers.contains_key(&bob));
-        assert!(server.bans.is_ip_banned("127.0.0.1".parse().unwrap()));
+        assert!(server
+            .access
+            .bans
+            .is_ip_banned("127.0.0.1".parse().unwrap()));
         let lifted = ask(&mut server, admin, Mode::UnBanIP, &strings(&["127.0.0.1"]));
         assert_eq!(said(&lifted), ["Unbanned"]);
-        assert_eq!(server.bans.reason("did:key:alice"), None);
+        assert_eq!(server.access.bans.reason("did:key:alice"), None);
     }
 
     #[test]
@@ -2088,7 +1973,7 @@ mod tests {
             Mode::SetGlobalOpusBitrate,
             &1i32.to_le_bytes(),
         );
-        assert_eq!(server.opus_global_bitrate, 6000);
+        assert_eq!(server.opus.bitrate, 6000);
         let nothing = ask(&mut server, admin, Mode::SetGlobalOpusPacketLoss, &[]);
         assert_eq!(
             said(&nothing),

@@ -66,7 +66,7 @@ impl Server {
     /// What C# decides before it accepts a connection.
     fn check_request(&self, r: &mut Reader<'_>, ip: IpAddr) -> Result<u16, Refusal> {
         let invalid = |_| Refusal::plain("Invalid client data.".into());
-        if self.bans.is_ip_banned(ip) {
+        if self.access.bans.is_ip_banned(ip) {
             return Err(Refusal::plain("Banned IP".into()));
         }
         let (count, limit) = (self.peers.len(), self.config.peer_limit);
@@ -146,7 +146,7 @@ impl Server {
             login.metadata.uuid.clone()
         };
         if identity {
-            if let Some(reason) = self.bans.reason(&uuid) {
+            if let Some(reason) = self.access.bans.reason(&uuid) {
                 let reason = format!("Banned User!  Reason {reason}");
                 self.disconnect_peer(id, &reason);
                 return Ok(());
@@ -158,7 +158,8 @@ impl Server {
         peer.avatar_change = login.avatar_change;
         peer.position = repack::decode_position(&login.pose.payload);
         peer.metadata = login.metadata;
-        self.movements
+        self.avatars
+            .movements
             .insert(id, avatars::Movement::new(login.pose));
         if !identity {
             self.admit(id);
@@ -266,14 +267,16 @@ impl Server {
         }
         let closed = match self.config.restriction_mode {
             RestrictionMode::Normal => None,
-            RestrictionMode::AllowList => (!self.allowlist.is_allowed(&uuid)
+            RestrictionMode::AllowList => (!self.access.allowlist.is_allowed(&uuid)
                 && !self.is_staff(&uuid))
             .then_some("You are not on the allowlist."),
             RestrictionMode::BanList => self
+                .access
                 .ban_list
                 .contains(&uuid)
                 .then_some("You are not permitted on this server."),
             RestrictionMode::RejoinOnly => (!self
+                .access
                 .rejoin
                 .as_ref()
                 .is_some_and(|allowed| allowed.contains(&uuid))
@@ -302,8 +305,8 @@ impl Server {
         let platform = peer.metadata.platform.clone();
         let position = peer.position.unwrap_or_default();
         info!("Peer connected: {id}");
-        self.content_keys.arrive(id);
-        for movement in self.movements.values_mut() {
+        self.keys.ledger.arrive(id);
+        for movement in self.avatars.movements.values_mut() {
             movement.show_to_newcomer();
         }
         self.status.players().push(basis_status::Player {
@@ -355,7 +358,8 @@ impl Server {
         for batch in batches.iter().filter(|batch| !batch.is_empty()) {
             self.send_reliable(id, CHANGE_CURRENT_OWNER_CHANNEL, batch);
         }
-        self.send_relay_state(id);
+        self.send_cameras(id);
+        self.send_spheres(id);
         self.offer_all_images(id);
         self.send_admin_state(id);
     }
@@ -404,7 +408,7 @@ impl Server {
         } else {
             self.quality_at(meters)
         };
-        let (payload, additional) = match self.movements.get(&peer.id) {
+        let (payload, additional) = match self.avatars.movements.get(&peer.id) {
             Some(movement) => movement.snapshot(quality, &self.config),
             None => (vec![0; quality.payload_size()], Vec::new()),
         };
