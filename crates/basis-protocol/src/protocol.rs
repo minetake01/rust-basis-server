@@ -10,7 +10,6 @@ pub const SERVER_INFO_PROTOCOL_VERSION: u16 = 1;
 pub const SERVER_INFO_MIN_REQUEST_BYTES: usize = 384;
 pub const SERVER_INFO_NAME_MAX: usize = 64;
 pub const SERVER_INFO_MOTD_MAX: usize = 256;
-pub const MAX_PEER_ID_SMALL: u16 = 255;
 
 pub const AUTH_IDENTITY_CHANNEL: u8 = 0;
 pub const METADATA_CHANNEL: u8 = 1;
@@ -26,11 +25,7 @@ pub const AUDIO_RECIPIENTS_INVERTED_CHANNEL: u8 = 49;
 pub const AUDIO_RECIPIENTS_INVERTED_LARGE_CHANNEL: u8 = 50;
 pub const AUDIO_RECIPIENTS_BITFIELD_CHANNEL: u8 = 51;
 pub const PLAYER_AVATAR_VERY_LOW_CHANNEL: u8 = 6;
-pub const PLAYER_AVATAR_VERY_LOW_ADDITIONAL_CHANNEL: u8 = 7;
 pub const PLAYER_AVATAR_LOW_CHANNEL: u8 = 8;
-pub const PLAYER_AVATAR_LOW_ADDITIONAL_CHANNEL: u8 = 9;
-pub const PLAYER_AVATAR_MEDIUM_CHANNEL: u8 = 10;
-pub const PLAYER_AVATAR_MEDIUM_ADDITIONAL_CHANNEL: u8 = 11;
 pub const PLAYER_AVATAR_HIGH_CHANNEL: u8 = 12;
 pub const PLAYER_AVATAR_HIGH_ADDITIONAL_CHANNEL: u8 = 13;
 pub const AVATAR_CHANGE_CHANNEL: u8 = 14;
@@ -59,15 +54,11 @@ pub const LOAD_RESOURCE_CHANNEL: u8 = 25;
 pub const UNLOAD_RESOURCE_CHANNEL: u8 = 26;
 pub const PRELOAD_READY_CHANNEL: u8 = 27;
 pub const SPAWN_PRELOADED_CHANNEL: u8 = 28;
-pub const CREATE_REMOTE_PLAYER_CHANNEL: u8 = 16;
 pub const CREATE_REMOTE_PLAYERS_FOR_NEW_PEER_CHANNEL: u8 = 17;
 pub const CHAT_CHANNEL: u8 = 18;
 pub const DELTA_AVATAR_CHANNEL: u8 = 30;
 pub const LARGE_AVATAR_VERY_LOW_CHANNEL: u8 = 41;
-pub const LARGE_AVATAR_LOW_CHANNEL: u8 = 43;
-pub const LARGE_AVATAR_MEDIUM_CHANNEL: u8 = 45;
 pub const LARGE_AVATAR_HIGH_CHANNEL: u8 = 47;
-pub const LARGE_AVATAR_HIGH_ADDITIONAL_CHANNEL: u8 = 48;
 pub const VOICE_LARGE_CHANNEL: u8 = 40;
 pub const COMPRESSED_AVATAR_BUNDLE_CHANNEL: u8 = 52;
 pub const REGISTRY_CONTROL_CHANNEL: u8 = 60;
@@ -91,16 +82,6 @@ pub enum AvatarQuality {
 }
 
 impl AvatarQuality {
-    pub fn from_u8(v: u8) -> Option<Self> {
-        match v {
-            0 => Some(Self::VeryLow),
-            1 => Some(Self::Low),
-            2 => Some(Self::Medium),
-            3 => Some(Self::High),
-            _ => None,
-        }
-    }
-
     pub fn payload_size(self) -> usize {
         match self {
             Self::VeryLow => 74,
@@ -447,14 +428,6 @@ pub fn build_challenge_v2(nonce: &[u8], server_public: &[u8; 32], server_uuid: &
     w.put_bytes_with_length(server_public);
     w.put_bytes_with_length(server_uuid.as_bytes());
     w.into_vec()
-}
-
-pub fn parse_auth_response(data: &[u8]) -> WireResult<(Vec<u8>, String)> {
-    let mut r = Reader::new(data);
-    let sig = r.get_bytes_with_length()?.to_vec();
-    let frag = r.get_bytes_with_length()?;
-    let frag = String::from_utf8_lossy(frag).into_owned();
-    Ok((sig, frag))
 }
 
 /// C# `ServerMetaDataMessage`. Zero counts as unset for the first four numbers.

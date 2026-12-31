@@ -120,7 +120,7 @@ Needs Python 3, the .NET 10 SDK and, for the first build, `Basis Server/` of the
 
 | Tool | What it shows |
 |---|---|
-| Kani | reading any value from a message cannot crash or leave the message, the unchecked reads agree with checked ones, and the sequence numbers and acknowledgements of the transport are those of LiteNetLib; on the code itself |
+| Kani | reading any value from a message cannot crash or leave the message, and the sequence numbers and acknowledgements of the transport are those of LiteNetLib; on the code itself |
 | Dafny | a compressed (LZ4) block of any length is unpacked within its limits and comes back as it was; on a transcript of `lz4.rs` whose hash is checked |
 | TLA+ | in whatever order logins happen, nobody gets in without the key and nobody without it can keep the owner out; on a model with three owners' sessions and two attackers |
 
@@ -162,5 +162,5 @@ parity/                  comparison with the official server
 verification/            proofs
 ```
 
-`unsafe` is limited to three files: `basis-wire/src/fast.rs`, `basis-protocol/src/zstd_dict.rs` and
+`unsafe` is limited to two files: `basis-protocol/src/zstd_dict.rs` and
 `basis-transport/src/path_mtu.rs`.

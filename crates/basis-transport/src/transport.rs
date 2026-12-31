@@ -1795,6 +1795,7 @@ mod tests {
             server_name: "Basis Server".into(),
             server_motd: "hello".into(),
             control_socket: false,
+            has_file_support: false,
             ..ServerConfig::default()
         };
         let mut server = Server::bind(config).unwrap();

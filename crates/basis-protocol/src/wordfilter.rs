@@ -21,11 +21,6 @@ fn default_words() -> &'static [String] {
     DEFAULT_WORDS_OWNED.get_or_init(|| DEFAULT_WORDS.iter().map(|word| word.to_string()).collect())
 }
 
-/// Filters with the C# server's default `chat_word_filter.txt` contents.
-pub fn filter_default(text: &str) -> String {
-    filter(text, default_words())
-}
-
 /// Owned copy of the default word list for callers that load a custom file.
 pub fn default_words_vec() -> Vec<String> {
     default_words().to_vec()
@@ -148,16 +143,6 @@ fn find_word(elements: &[&str], trigrams: &[Option<String>], word: &str) -> Opti
     None
 }
 
-/// The first entry of `words` that occurs in `text`.
-pub fn contains_banned_word(text: &str, words: &[String]) -> Option<String> {
-    let elements = elements(text);
-    let trigrams = trigrams(&elements);
-    words
-        .iter()
-        .find(|word| !word.is_empty() && find_word(&elements, &trigrams, word).is_some())
-        .cloned()
-}
-
 /// Replaces banned-word characters with `*`, matching BasisWordFilter.Filter.
 pub fn filter(text: &str, words: &[String]) -> String {
     let mut result = text.to_string();
@@ -213,19 +198,6 @@ mod tests {
     }
 
     #[test]
-    fn contains_reports_first_list_entry_that_matches() {
-        assert_eq!(
-            contains_banned_word("you damn fool", &words(&["damn"])),
-            Some("damn".to_string())
-        );
-        assert_eq!(
-            contains_banned_word("crap damn", &words(&["damn", "crap"])),
-            Some("damn".to_string())
-        );
-        assert_eq!(contains_banned_word("assignment", &words(&["ass"])), None);
-    }
-
-    #[test]
     fn filter_is_idempotent() {
         let list = words(&["damn", "crap", "ass"]);
         for input in [
@@ -238,12 +210,6 @@ mod tests {
             let once = filter(input, &list);
             assert_eq!(filter(&once, &list), once, "{input}");
         }
-    }
-
-    #[test]
-    fn default_filter_masks_a_default_word() {
-        assert_eq!(filter_default("damn"), "****");
-        assert_eq!(filter_default("hello"), "hello");
     }
 
     #[test]

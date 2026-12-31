@@ -130,10 +130,6 @@ pub fn init(config: LogConfig) -> Result<(), String> {
         .map_err(|_| "logger already initialized".to_string())
 }
 
-pub fn is_initialized() -> bool {
-    LOGGER.get().is_some()
-}
-
 pub fn current_log_file() -> Option<PathBuf> {
     let logger = LOGGER.get()?;
     if !logger.use_logging {

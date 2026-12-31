@@ -133,18 +133,15 @@ fn main() -> anyhow::Result<()> {
         .unwrap_or_else(|| PathBuf::from("permissions.xml"));
     let mut seeded_admins = 0;
     if config_created {
-        if let Ok(admins) = std::env::var("BasisFirstAdmin") {
+        if let Ok(list) = std::env::var("BasisFirstAdmin") {
+            let admins = basis_permissions::split_admins(&list);
             match basis_permissions::seed_first_admins(&permissions, &admins) {
                 Ok(0) => basis_logging::warn!(
                     "[Setup] $BasisFirstAdmin was set but contained no usable UUIDs."
                 ),
                 Ok(count) => {
                     seeded_admins = count;
-                    for uuid in admins
-                        .split([',', ';', ' ', '\t', '\r', '\n'])
-                        .map(str::trim)
-                        .filter(|value| !value.is_empty())
-                    {
+                    for uuid in &admins {
                         basis_logging::info!("[Setup] Added admin: {uuid}");
                     }
                     basis_logging::info!(
@@ -157,7 +154,7 @@ fn main() -> anyhow::Result<()> {
     }
 
     if config_created && interactive && seeded_admins == 0 {
-        basis_setup::run(&config_path, &mut config, &permissions)?;
+        basis_setup::run(&mut config, &permissions)?;
     }
 
     if config_created && !interactive && seeded_admins == 0 {
