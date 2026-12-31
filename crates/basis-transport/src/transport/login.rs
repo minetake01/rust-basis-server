@@ -80,9 +80,9 @@ impl Server {
                 reason,
             } = refusal;
             if kind == 0 {
-                error!("Rejected for reason: {reason}");
+                error!("connect.reject" => "Rejected for reason: {reason}");
             } else {
-                error!("Rejected (kind {kind}): {reason}");
+                error!("connect.rejectKind" => "Rejected (kind {kind}): {reason}");
                 w.put_u32(0xBA51_5CE1);
                 w.put_u8(kind);
                 w.put_u16(versions.0);
@@ -95,7 +95,7 @@ impl Server {
         let identity = self.config.use_auth_identity;
         let login = Login::read(&mut r, identity);
         if let (false, Err(reason)) = (identity, &login) {
-            error!("Rejected for reason: {reason}");
+            error!("connect.reject" => "Rejected for reason: {reason}");
             self.send_disconnect(addr, conn, connect_time, reason);
             return Ok(());
         }

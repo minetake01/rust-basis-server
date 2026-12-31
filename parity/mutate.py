@@ -28,7 +28,7 @@ FAULTS = [
     ('passwords are passed on', PARTS + 'saved.rs', 'let password = std::mem::replace(&mut resource.password, marker);', 'let _ = marker;\n        let password = resource.password.clone();', ['objects']),
     ('a frozen object can be thawed by its creator', PARTS + 'saved.rs', 'own(&current.creator) && !admin && !current.static_admin', 'own(&current.creator) && !admin', ['static objects']),
     ('saved files are not removed', PARTS + 'saved.rs', 'match std::fs::remove_file(file) {\n            Ok(()) => info!("Deleted', 'match Ok::<(), io::Error>(()) {\n            Ok(()) => info!("Deleted', ['restart']),
-    ('storage is shared between players', PARTS + 'storing.rs', 'storage.submit(ticket, &peer.did, request, limits)', 'storage.submit(ticket, "all", request, limits)', ['storage']),
+    ('storage is shared between players', PARTS + 'storing.rs', 'storage.submit(ticket, address, &peer.did, request, limits)', 'storage.submit(ticket, address, "all", request, limits)', ['storage']),
     ('pictures are sent twice', PARTS + 'images.rs', 'if !ready || !image.delivered.insert(player) {', 'image.delivered.insert(player);\n        if !ready {', ['pictures']),
     ('screens start in the middle', PARTS + 'screen_share.rs', 'else if *needs_key && !is_key {', 'else if false && *needs_key && !is_key {', ['screen share']),
     ('players cannot change their address', TRANSPORT, 'known.filter(|_| changed == 1', 'known.filter(|_| false && changed == 1', ['change of address']),
@@ -37,6 +37,12 @@ FAULTS = [
     ('introductions name the wrong address', 'crates/basis-p2p/src/introduction.rs', 'build(other.internal, other.external, token, predicted)', 'build(other.external, other.internal, token, predicted)', ['addresses told']),
     ('far players keep attached data', PARTS + 'avatars.rs', 'if far && c.strip_additional_at_low_quality', 'if false && far && c.strip_additional_at_low_quality', ['movement']),
     ('chat is not filtered', PARTS + 'events.rs', 'let text = basis_protocol::wordfilter::filter(&text, &self.blocked_words);', '', ['chat']),
+    ('answers are lost when a player moves', TRANSPORT, 'peer.endpoint = addr;', 'peer.endpoint = addr;\n                peer.admitted += 1000;', ['while storing']),
+    ('names of groups change in the file', 'crates/basis-permissions/src/store.rs', 'unescape(&rest[..end])', 'rest[..end].to_string()', ['restart']),
+    ('operators see the settings of the start', PARTS + 'admin.rs', 'self.shown_peer_limit.store(limit, Ordering::Relaxed);', 'let _ = limit;', ['what is shown']),
+    ('repeated log lines are all written', 'crates/basis-logging/src/lib.rs', 'if now < *next {', 'if false && now < *next {', ['repeated log']),
+    ('files are overwritten in place', 'crates/basis-config/src/config.rs', 'std::fs::rename(&temporary, path)', 'std::fs::remove_file(&temporary).and_then(|()| std::fs::write(path, content))', ['how files']),
+    ('players are not told that the server stops', TRANSPORT, 'self.say_goodbye();', '', ['control']),
     ('a default differs', 'crates/basis-config/default-config.xml', '<WorldsLocked>true<', '<WorldsLocked>false<', ['files of']),
 ]
 

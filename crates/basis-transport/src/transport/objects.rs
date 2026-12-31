@@ -30,7 +30,7 @@ impl Server {
             || too_long(&request.password, c.max_resource_password_length)
             || too_long(&request.url, c.max_resource_url_length)
         {
-            warn!("Dropped a load request from {uuid} with an id, password or URL over the length limit.");
+            warn!("resources.tooLong" => "Dropped a load request from {uuid} with an id, password or URL over the length limit.");
             return Ok(());
         }
         let (kind, locked, bypass, node) = match request.mode {
@@ -101,7 +101,7 @@ impl Server {
         }
         let known = self.resources.contains_key(&id);
         if self.sync_loads.contains_key(&id) || known && swap.is_none() {
-            error!("Already have Object Loaded With {id}");
+            error!("resources.214" => "Already have Object Loaded With {id}");
             return;
         }
         if swap.is_some() {
@@ -154,7 +154,7 @@ impl Server {
 
     fn may_unload(&self, from: SocketAddr, id: &str) -> bool {
         let Some(target) = self.resources.get(id) else {
-            debug!("Nothing to unload, already gone: [{id}]");
+            info!("resources.unload.gone" => "Nothing to unload, already gone: [{id}]");
             return false;
         };
         let node = match target.mode {
@@ -351,7 +351,7 @@ impl Server {
                 *owner
             }
             None if full => {
-                warn!("Ownership table is full ({most} objects); refusing new object {object}.");
+                warn!("ownership.full" => "Ownership table is full ({most} objects); refusing new object {object}.");
                 0
             }
             None => {
@@ -408,11 +408,16 @@ impl Server {
         let uuid = self.peers[&from].did.clone();
         let own = self.net_id_counts.entry(uuid).or_default();
         let Ok(id) = u16::try_from(self.net_ids.len()) else {
-            error!("NetID space exhausted; dropping request for {name}.");
+            error!("netid.86" => "NetID space exhausted (65535 ids assigned since the server was last empty); dropping request for {name}.");
             return Ok(());
         };
         if *own >= most {
-            error!("{from} reached the per-player network-id limit ({most}); dropping {name}.");
+            // Said once: the count then is above the limit.
+            if *own == most {
+                *own += 1;
+                let id = self.peers[&from].id;
+                error!("netid.66" => "Peer {id} reached the per-player network-id limit ({most}); dropping registration for {name} and further ids this session.");
+            }
             return Ok(());
         }
         *own += 1;

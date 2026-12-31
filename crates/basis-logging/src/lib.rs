@@ -5,13 +5,15 @@
 //! external shape, including the control-character sanitisation and the two boot lines.
 
 use chrono::{Local, Utc};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
@@ -193,6 +195,48 @@ pub fn log(level: Level, args: fmt::Arguments<'_>) {
     }
 }
 
+/// C# `BNLThrottle`: of the lines a client can cause over and over, one per key and interval is
+/// written. The next one says how many were left out.
+#[derive(Default)]
+struct Repeats(BTreeMap<&'static str, (Instant, u64)>);
+
+impl Repeats {
+    /// How many lines were left out before this one, or `None` if it is left out too.
+    fn admit(&mut self, key: &'static str, interval: Duration, now: Instant) -> Option<u64> {
+        let (next, skipped) = self.0.entry(key).or_insert((now, 0));
+        if now < *next {
+            *skipped += 1;
+            return None;
+        }
+        *next = now + interval;
+        Some(std::mem::take(skipped))
+    }
+}
+
+static REPEATS: Mutex<Repeats> = Mutex::new(Repeats(BTreeMap::new()));
+static REPEAT_INTERVAL_MS: AtomicU64 = AtomicU64::new(5000);
+
+/// How long a line with a key keeps others with the same key away; zero writes all of them.
+pub fn set_repeat_interval(interval: Duration) {
+    REPEAT_INTERVAL_MS.store(interval.as_millis() as u64, Ordering::Relaxed);
+}
+
+/// What the macros do when given a key: `warn!("resources.tooLong" => "Dropped {what}")`.
+pub fn log_repeated(level: Level, key: &'static str, args: fmt::Arguments<'_>) {
+    let interval = Duration::from_millis(REPEAT_INTERVAL_MS.load(Ordering::Relaxed));
+    let mut repeats = REPEATS.lock().unwrap_or_else(|e| e.into_inner());
+    let skipped = repeats.admit(key, interval, Instant::now());
+    drop(repeats);
+    match skipped {
+        None => {}
+        Some(0) => log(level, args),
+        Some(skipped) => log(
+            level,
+            format_args!("{args} ({skipped} similar messages suppressed)"),
+        ),
+    }
+}
+
 pub fn info(args: fmt::Arguments<'_>) {
     log(Level::Info, args);
 }
@@ -215,16 +259,19 @@ pub fn debug(args: fmt::Arguments<'_>) {
 
 #[macro_export]
 macro_rules! info {
+    ($key:literal => $($arg:tt)*) => { $crate::log_repeated($crate::Level::Info, $key, format_args!($($arg)*)) };
     ($($arg:tt)*) => { $crate::info(format_args!($($arg)*)) };
 }
 
 #[macro_export]
 macro_rules! warn {
+    ($key:literal => $($arg:tt)*) => { $crate::log_repeated($crate::Level::Warning, $key, format_args!($($arg)*)) };
     ($($arg:tt)*) => { $crate::warning(format_args!($($arg)*)) };
 }
 
 #[macro_export]
 macro_rules! error {
+    ($key:literal => $($arg:tt)*) => { $crate::log_repeated($crate::Level::Error, $key, format_args!($($arg)*)) };
     ($($arg:tt)*) => { $crate::error(format_args!($($arg)*)) };
 }
 
@@ -254,6 +301,24 @@ mod tests {
     fn sanitize_matches_csharp_rules() {
         assert_eq!(sanitize("a\nb\rc\td\u{1}"), "a b c\td?");
         assert_eq!(sanitize("plain"), "plain");
+    }
+
+    #[test]
+    fn repeated_lines_are_counted_until_the_interval_is_over() {
+        let (mut repeats, start) = (Repeats::default(), Instant::now());
+        let interval = Duration::from_secs(5);
+        let mut at = |key, seconds| {
+            let now = start + Duration::from_secs(seconds);
+            repeats.admit(key, interval, now)
+        };
+        assert_eq!(at("a", 0), Some(0));
+        assert_eq!((at("a", 1), at("a", 4)), (None, None));
+        assert_eq!(at("b", 4), Some(0), "keys are apart");
+        assert_eq!(at("a", 5), Some(2));
+        assert_eq!((at("a", 9), at("a", 10)), (None, Some(1)));
+        for _ in 0..3 {
+            assert_eq!(repeats.admit("c", Duration::ZERO, start), Some(0));
+        }
     }
 
     #[test]

@@ -80,7 +80,7 @@ impl Server {
             JIGGLE_GRAB => return self.handle_grab(from, &mut r),
             CAMERA_PUCK => return self.handle_puck_share(from, payload),
             ERROR_REPORT => self.handle_error_report(from, &mut r),
-            _ => error!("Unknown EventsChannel event type: {kind}"),
+            _ => error!("events.57" => "Unknown EventsChannel event type: {kind}"),
         }
         Ok(())
     }
@@ -168,7 +168,7 @@ impl Server {
         }
         line.push_str("}\n");
         if let Err(e) = logs::save_report(&self.config, &peer.did, &line) {
-            warn!("Error report from {} not saved: {e}", peer.did);
+            warn!("errorReport.write" => "Error report from {} not saved: {e}", peer.did);
         }
     }
 

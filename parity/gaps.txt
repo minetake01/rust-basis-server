@@ -1,1 +1,2 @@
-# none yet
+# side | regex for "scenario/step: message" | reason
+C# | ^control/'run /help': I /(restart|clear|packages|perm|storage|config)( |$) | these basisctl commands are not implemented

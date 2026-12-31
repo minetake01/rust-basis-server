@@ -59,7 +59,8 @@ The scenarios below include one server taking over the folder of the other, in b
 
 - No port mapping on routers (UPnP). Open the port by hand.
 - Player storage is kept in files or in memory, not in a database (`StorageBackend` `sqlite` and others).
-- No commands typed into the server window; use `basisctl`.
+- No commands typed into the server window; use `basisctl`. It knows `status`, `players`, `help` and
+  `shutdown`, but not `config`, `perm`, `storage`, `restart`, `packages` and `clear`.
 - LiteNetLib is the only transport.
 - Distances are not computed on a GPU, and settings that tune the .NET runtime or the C# scheduler
   do nothing. `/health` and the periodic log lines report figures of this process instead.
@@ -71,7 +72,8 @@ The scenarios below include one server taking over the folder of the other, in b
 
 `NOT_USED` in `crates/basis-config/src/config.rs` lists every setting without effect and why, and the
 server says so at the start if you change one. A test fails if a setting of the official files is
-neither used nor listed.
+not listed although no code reads it, or if it is only passed on to clients and not marked as such.
+That a setting does the same as in the official server is only certain where a scenario changes it.
 
 ## How this is checked
 
@@ -83,22 +85,25 @@ verification/run.sh         # proofs
 ```
 
 **Comparison (`parity/`).** Starts both servers, drives each through the same scenarios with the
-official C# network client, and compares what the clients receive, REST answers and settings files.
-Any difference fails unless `gaps.txt` gives a reason; the list is empty at the moment.
+official C# network client, and compares what the clients receive, REST answers, `basisctl`, the
+fields of `/health` that both have, settings files, and the log lines of which repeats are left out.
+Any difference fails unless `gaps.txt` gives a reason; the missing commands of `basisctl` are the only
+entry.
 
 - *Is everything covered?* The list of message kinds is read from the official assemblies, not
   written by hand: channels, admin requests, event types, plugin messages and operations on shared
   pictures and clips. The run fails if one of them is never sent, so an update of the official server
-  that adds one is noticed.
+  that adds one is noticed. This says nothing about unusual values in a message, or about two
+  features at work at the same time: those are only covered as far as a scenario tries them.
 - *Pure functions* (text filters, codecs, number formats, link checks and so on) are fed the same
   large set of generated inputs in both languages.
 - *Would it notice?* `mutate.py` puts faults into a copy of this server, one at a time. Each has to be
-  reported.
+  reported. It only shows that the scenarios there are work, not that none is missing.
 
-What is left out of the comparison on purpose: random ids, the time in file names, the order in which
-independent objects are listed, and how an avatar pose is packed (the pose the client ends up with is
-compared instead). On Linux the official server now and then never answers a new client; there, and only
-for the official server, the client may try again.
+What is left out of the comparison on purpose: random ids, the time in file names, the order in
+which independent objects are listed, and how an avatar pose is packed (the pose the client ends up
+with is compared instead), and all other log lines. On Linux the official server now and then never
+answers a new client; there, and only for the official server, the client may try again.
 
 Needs the .NET 10 SDK and `Basis Server/` of the official repository at the commit in
 `parity/upstream.txt`, either in `parity/upstream/` or wherever `BASIS_SERVER_DIR` points. Add

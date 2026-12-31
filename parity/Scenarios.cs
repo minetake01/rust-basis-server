@@ -39,6 +39,7 @@ public static partial class Scenarios
         Connections();
         Restarts();
         Http();
+        Operators();
     }
 
     // ------------------------------------------------------------------ login

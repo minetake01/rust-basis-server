@@ -100,16 +100,12 @@ fn file_name(id: &str) -> String {
     format!("saved-{hex}.xml")
 }
 
-/// Never leaves half a file behind.
 fn replace_file(file: &std::path::Path, content: &str) -> io::Result<()> {
     xml::check(content)?;
     if let Some(folder) = file.parent() {
         std::fs::create_dir_all(folder)?;
     }
-    let mut temporary = file.as_os_str().to_owned();
-    temporary.push(".tmp");
-    std::fs::write(&temporary, content)?;
-    std::fs::rename(&temporary, file)
+    basis_config::replace_file(file, content)
 }
 
 fn unique_id() -> String {

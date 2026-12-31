@@ -78,13 +78,12 @@ public sealed partial class World : IDisposable
         {
             start.FileName = Path.Combine(Directory, Path.GetFileName(_servers.Rust));
             if (!System.IO.File.Exists(start.FileName)) System.IO.File.Copy(_servers.Rust, start.FileName);
-            start.ArgumentList.Add("--no-control");
         }
         var environment = new Dictionary<string, string>
         {
             ["SetPort"] = $"{Port}", ["Password"] = Password, ["ServerUUID"] = ServerId, ["BasisFirstAdmin"] = Admin.Did,
             ["HealthCheckHost"] = "127.0.0.1", ["HealthCheckPort"] = $"{HealthPort}", ["PortMapping"] = "false", ["EnableConsole"] = "false",
-            ["ApiEnabled"] = "true", ["ApiHost"] = "127.0.0.1", ["ApiPort"] = $"{ApiPort}", ["ApiKey"] = ApiKey, ["BASIS_CONTROL_SOCKET"] = "off",
+            ["ApiEnabled"] = "true", ["ApiHost"] = "127.0.0.1", ["ApiPort"] = $"{ApiPort}", ["ApiKey"] = ApiKey, ["BASIS_CONTROL_SOCKET"] = ControlPath,
             ["VideoClipCacheDirectory"] = Path.Combine(Directory, "clips"),
         };
         foreach (var (name, value) in environment.Concat(_settings)) start.Environment[name] = value;
@@ -107,6 +106,43 @@ public sealed partial class World : IDisposable
         Thread.Sleep(300);
         return process;
     }
+
+    /// Not in the folder of the scenario: the system allows about a hundred characters.
+    private string ControlPath => Path.GetFullPath(Path.Combine(Directory, "..", "..", $"{Port}.sock"));
+
+    /// What the server answers to a line on its control socket, as `basisctl` would send it. The
+    /// port and the time since the start differ between servers.
+    public List<string> Control(string request)
+    {
+        using var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+        for (var clock = Stopwatch.StartNew(); !socket.Connected;)
+        {
+            try
+            {
+                socket.Connect(new UnixDomainSocketEndPoint(ControlPath));
+            }
+            catch (SocketException) when (clock.Elapsed < TimeSpan.FromSeconds(10))
+            {
+                Thread.Sleep(50);
+            }
+        }
+        using var stream = new NetworkStream(socket) { ReadTimeout = 10_000 };
+        using var reader = new StreamReader(stream);
+        stream.Write(Encoding.UTF8.GetBytes($"{request}\n"));
+        var answer = new List<string>();
+        while (answer.LastOrDefault()?.StartsWith("done ") != true && reader.ReadLine() is { } line) answer.Add(Status().Replace(line, "UDP port <port>, $1, up <time>"));
+        return answer;
+    }
+
+    [GeneratedRegex("UDP port [0-9]+, (protocol v[0-9]+), up [0-9]+d [0-9:]+")]
+    private static partial Regex Status();
+
+    /// Lines of the log, without their time, that contain one of `parts`.
+    public IEnumerable<string> Logged(params string[] parts) =>
+        ServerLog.Split('\n').Where(l => parts.Any(l.Contains)).Select(l => l[(l.IndexOf(']') + 2)..].Trim());
+
+    /// How the server ended by itself, or that it did not.
+    public string Ending() => _process.WaitForExit(15_000) ? $"exit code {_process.ExitCode}" : "still running";
 
     public string ServerLog { get { lock (_log) return _log.ToString(); } }
 
@@ -279,6 +315,7 @@ public sealed partial class World : IDisposable
     {
         if (!_process.HasExited) _process.Kill(true);
         _process.WaitForExit();
+        System.IO.File.Delete(ControlPath);
         foreach (var client in _clients) if (!client.Disconnected) client.Leave();
     }
 
