@@ -436,8 +436,8 @@ public static partial class Scenarios
             w.SetTransport("AllowPeerAddressChange", "false");
             w.Restart();
             using var road = w.Road();
-            w.Join("bob", World.Bob);
-            w.Join("alice", World.Alice, port: road.Port);
+            // What is still on its way when she moves is lost, so all of this has to arrive first.
+            w.Step("both arrive", () => { w.Join("bob", World.Bob); w.Join("alice", World.Alice, port: road.Port); });
             w.Step("alice moves", () => { road.Move(); w.PumpFor(3000); });
         });
         Add("server gone and back", w =>

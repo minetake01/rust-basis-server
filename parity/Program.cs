@@ -23,6 +23,7 @@ if (Directory.Exists(work)) Directory.Delete(work, true);
 World.PortsFrom(int.Parse(Option("ports", "20000")));
 
 BNL.LogOutput = BNL.LogWarningOutput = BNL.LogErrorOutput = _ => { };
+LiteNetLib.NetDebug.Logger = new TransportLog();
 BasisNetworkPackages.Initialize(typeof(BasisNetworkPackages).Assembly, typeof(NetworkClient).Assembly);
 
 // The output of the servers is read on threads of the pool, which otherwise only grows slowly.
@@ -33,8 +34,9 @@ var official = new ConcurrentDictionary<string, List<(string Step, List<string> 
 var coverage = new ConcurrentBag<string>();
 var used = new ConcurrentBag<Gap>();
 int steps = 0, lines = 0;
-// Waiting takes real time where the official server runs, but hardly any work.
-int jobs = int.Parse(Option("jobs", $"{Math.Max(1, live ? Environment.ProcessorCount / 4 : Environment.ProcessorCount)}"));
+// Where the official server runs, a scenario mostly waits, so four at once are fine even on a small
+// machine. With eight on four cores, answers come too late now and then and count as differences.
+int jobs = int.Parse(Option("jobs", $"{(live ? Math.Max(4, Environment.ProcessorCount / 4) : Environment.ProcessorCount)}"));
 
 if (faults != "") return CheckFaults();
 
@@ -101,9 +103,12 @@ List<string> Check(Scenario scenario, string fault = "")
     try
     {
         // A second, slower run separates real differences from messages that were still on the way.
+        // The official server also loses what it sends in the moment a player's address changes. In
+        // real time that can happen twice in a row, so there it gets two more chances.
         var differences = new List<Difference>();
-        foreach (int quiet in new[] { 200, 800 })
+        foreach (int quiet in live ? new[] { 200, 800, 801, 802 } : [200, 800])
         {
+            if (quiet > 200 && fault == "") Console.WriteLine($"again    {scenario.Name}: {differences.Count} steps differed");
             var (theirs, ours, sent) = Play(scenario, quiet, fault);
             foreach (var item in sent) coverage.Add(item);
             differences = Compare(scenario.Name, theirs, ours);
@@ -159,6 +164,16 @@ static List<Difference> Compare(string scenario, List<(string Step, List<string>
     if (!official.Select(s => s.Step).SequenceEqual(rust.Select(s => s.Step))) throw new InvalidOperationException("the servers led through different steps");
     return official.Zip(rust).Where(pair => !pair.First.Seen.SequenceEqual(pair.Second.Seen))
         .Select(pair => new Difference($"{scenario}/{pair.First.Step}", pair.First.Seen, pair.Second.Seen)).ToList();
+}
+
+/// What the transport of the clients has to say. For every socket it complains that Linux gives it
+/// smaller buffers than it wants. That matters with a thousand players, not with the few here.
+sealed class TransportLog : LiteNetLib.INetLogger
+{
+    public void WriteNet(LiteNetLib.NetLogLevel level, string str, params object[] args)
+    {
+        if (!str.Contains("clamped the socket buffers")) Console.WriteLine($"{level}: {str}");
+    }
 }
 
 /// The messages of one step that only one server sent, or all of them if just the order differs.

@@ -1,4 +1,4 @@
-6B0604CBE93EF13C1211A9F96345812CACD39781EB684B87AFB4E330D908C97A
+FD4DFE0B33B421BD4FC716910CF95D7196CD87649E1DE1201D647F246086B35B
 # addresses told on one machine
 = request
   alice <- P2PChannel/ReliableOrdered 0502000600746F6B656E00 ".....token."
@@ -3153,7 +3153,7 @@
   bob <- ChatChannel/ReliableOrdered 01000200746800 "....th."
   alice <- ChatChannel/ReliableOrdered 00000200666F00 "....fo."
 # change of address refused
-= alice moves
+= both arrive
   bob <- metaDataChannel/ReliableOrdered did:key:z6MkvRXNYcE7MMduynWTgeKbDaT1iijDSC8pZqXZc8rHPrf2 "bob" WindowsPlayer interval=50x1+0.005<2.55 limit=65535 delta=True images=200/64 server=0123456789abcdef0123456789abcdef bits=FC1F0000 left=0
   bob <- metaDataChannel/ReliableOrdered may basis.command.help
   bob <- metaDataChannel/ReliableOrdered may basis.contentshare.create
@@ -3251,7 +3251,6 @@
   bob <- RegistryControlChannel/ReliableOrdered offers basis.core.voice.recipients.large v1 channel=39 flags=0
   bob <- RegistryControlChannel/ReliableOrdered offers basis.screenshare.control v1 channel=61 flags=1
   bob <- RegistryControlChannel/ReliableOrdered offers basis.screenshare.media v1 channel=61 flags=1
-  alice <- disconnected PeerNotFound  ""
   alice <- metaDataChannel/ReliableOrdered did:key:z6Mko9hTggMwjSTEaJaPUfE6tqcy2xvU6BnNq3e3o8qVBiyH "alice" WindowsPlayer interval=50x1+0.005<2.55 limit=65535 delta=True images=200/64 server=0123456789abcdef0123456789abcdef bits=FC1F0000 left=0
   alice <- metaDataChannel/ReliableOrdered may basis.command.help
   alice <- metaDataChannel/ReliableOrdered may basis.contentshare.create
@@ -3349,6 +3348,8 @@
   alice <- RegistryControlChannel/ReliableOrdered offers basis.core.voice.recipients.large v1 channel=39 flags=0
   alice <- RegistryControlChannel/ReliableOrdered offers basis.screenshare.control v1 channel=61 flags=1
   alice <- RegistryControlChannel/ReliableOrdered offers basis.screenshare.media v1 channel=61 flags=1
+= alice moves
+  alice <- disconnected PeerNotFound  ""
 # change of address while storing
 = fill 0
   alice <- metaDataChannel/ReliableOrdered did:key:z6Mko9hTggMwjSTEaJaPUfE6tqcy2xvU6BnNq3e3o8qVBiyH "alice" WindowsPlayer interval=50x1+0.005<2.55 limit=65535 delta=True images=200/64 server=0123456789abcdef0123456789abcdef bits=FC1F0000 left=0
