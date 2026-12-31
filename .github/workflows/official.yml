@@ -11,7 +11,7 @@ on:
       - parity/**
       - "!parity/mutate.py"
       - crates/basis-clock/**
-      - crates/basis-transport/src/inbound.rs
+      - crates/basis-transport/src/net/inbound.rs
   pull_request:
     paths: *paths
   schedule:

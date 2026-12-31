@@ -344,8 +344,8 @@ impl Server {
                 self.content_keys.handle(self.peers[&from].id, body);
                 self.flush_keys();
             }
-            screen_share::CONTROL_ID => self.handle_screen_control(from, body),
-            screen_share::MEDIA_ID => self.handle_screen_media(from, body),
+            screens::CONTROL_ID => self.handle_screen_control(from, body),
+            screens::MEDIA_ID => self.handle_screen_media(from, body),
             preloads::MESSAGE_ID => self.handle_predownload(from, body),
             _ => return Err("unknown plugin message".into()),
         }
@@ -357,8 +357,8 @@ impl Server {
         [
             (avatar_hosting::MESSAGE_ID, avatar_hosting::MESSAGE_NAME),
             (content_keys::MESSAGE_ID, content_keys::MESSAGE_NAME),
-            (screen_share::CONTROL_ID, screen_share::CONTROL_NAME),
-            (screen_share::MEDIA_ID, screen_share::MEDIA_NAME),
+            (screens::CONTROL_ID, screens::CONTROL_NAME),
+            (screens::MEDIA_ID, screens::MEDIA_NAME),
             (preloads::MESSAGE_ID, preloads::MESSAGE_NAME),
         ]
         .map(|(id, name)| (id, PLUGIN_RELIABLE_CHANNEL, name))

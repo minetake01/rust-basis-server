@@ -1,8 +1,10 @@
 //! Requests to the storage of worlds and props: a port of C# `BasisServerStorage`.
 
+pub(super) mod store;
+
 use super::*;
-use crate::storage::{Limits, Request, Status};
 use basis_files::program_folder;
+use store::{Limits, Request, Status};
 
 const MAX_IN_FLIGHT: usize = 16;
 const FOLDER: &str = "storage";
@@ -77,7 +79,7 @@ impl Server {
                 Some(_) => limits.bytes_per_player,
                 None => 0,
             };
-            self.answer_storage(from, &storage::refusal(op, id, status, limit));
+            self.answer_storage(from, &store::refusal(op, id, status, limit));
         }
     }
 

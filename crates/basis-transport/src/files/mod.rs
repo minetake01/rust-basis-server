@@ -1,9 +1,14 @@
 //! The files next to config.xml. With `HasFileSupport` off they are neither read nor written; only
 //! bans and mutes are still read, as C# does.
 
-use crate::allowlist::AllowList;
-use crate::moderation::BanStore;
-use crate::mutes::MuteStore;
+pub mod allowlist;
+pub mod bans;
+pub mod mutes;
+
+use allowlist::AllowList;
+use bans::BanStore;
+use mutes::MuteStore;
+
 use basis_config::ServerConfig;
 use basis_files::xml;
 use basis_logging::{error, info, warn};

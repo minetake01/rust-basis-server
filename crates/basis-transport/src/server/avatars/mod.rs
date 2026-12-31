@@ -1,6 +1,8 @@
 //! Avatar poses and avatar changes. Players near each other get every pose in full quality, those
 //! further away fewer and smaller ones: a port of C# `BasisServerReductionSystemEvents`.
 
+pub(super) mod bundles;
+
 use super::*;
 use basis_avatar::delta;
 

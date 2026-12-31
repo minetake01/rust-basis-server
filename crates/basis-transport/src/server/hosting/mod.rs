@@ -1,7 +1,9 @@
 //! Requests about avatars from players' own disks: a port of C# `BasisAvatarHostRelay`.
 
+pub(super) mod ledger;
+
 use super::*;
-use crate::avatar_hosting::{self as hosting, Id, Limits, CHUNK_BYTES};
+use ledger::{self as hosting, Id, Limits, CHUNK_BYTES};
 
 const OFFER: u8 = 0;
 const WITHDRAW: u8 = 1;

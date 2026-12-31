@@ -4,7 +4,7 @@
 //! A file is `[connector length:8][connector][section]...`. Connector and sections each begin with
 //! the salt of their key; the connector is JSON that says how long the sections are.
 
-use crate::content_keys::{Id, KEY_BYTES, MAX_ENTRIES, SALT_BYTES};
+use crate::server::keys::ledger::{Id, KEY_BYTES, MAX_ENTRIES, SALT_BYTES};
 use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
 use basis_clock::Busy;
 use serde_json::Value;
@@ -270,7 +270,7 @@ mod tests {
     fn every_salt_in_a_file_gets_its_key() {
         for ranges in [true, false] {
             let grant = derive(&serve(file(), ranges), "pw").unwrap();
-            assert!(crate::content_keys::is_grant(&grant));
+            assert!(crate::server::keys::ledger::is_grant(&grant));
             let salts: Vec<u8> = grant[2..].chunks(48).map(|entry| entry[0]).collect();
             assert_eq!(salts, [1, 2, 3, 4]);
             assert_eq!(grant[2 + 48 + 16..2 + 96], key("pw", &[2; 16]));

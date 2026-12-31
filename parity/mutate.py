@@ -17,8 +17,8 @@ SOURCE = os.path.dirname(PARITY)
 WORK = os.path.join(PARITY, 'work', 'mutants')
 TREE = os.path.join(WORK, 'src')
 PROTOCOL = 'crates/basis-protocol/src/protocol.rs'
-TRANSPORT = 'crates/basis-transport/src/transport.rs'
-PARTS = 'crates/basis-transport/src/transport/'
+SERVER = 'crates/basis-transport/src/server/'
+TRANSPORT = SERVER + 'mod.rs'
 
 # What breaks, where, which text becomes which, and the scenarios that have to notice. `FAULT` is
 # true while this fault is to be there.
@@ -26,25 +26,25 @@ FAULTS = [
     ('voice without its silence byte', PROTOCOL, '    w.put_u8(silence);\n    w.put_bytes(frame);\n    w.into_vec()\n}\n\n/// Voice for `Ann', '    if !FAULT {\n        w.put_u8(silence);\n    }\n    w.put_bytes(frame);\n    w.into_vec()\n}\n\n/// Voice for `Ann', ['voice']),
     ('ids above 255 in one byte', PROTOCOL, 'id > u16::from(u8::MAX)', 'id > if FAULT { 999 } else { u16::from(u8::MAX) }', ['many arrivals']),
     ('REST takes any key', 'crates/basis-health/src/api.rs', 'const SCHEME: &str = "Bearer ";', 'const SCHEME: &str = "Bearer ";\n    if FAULT {\n        return true;\n    }', ['rest']),
-    ('unproven logins take a place', PARTS + 'login.rs', '.filter(|peer| peer.authenticated && peer.did == uuid)', '.filter(|peer| (FAULT || peer.authenticated) && peer.did == uuid)', ['impostors', 'same player twice']),
+    ('unproven logins take a place', SERVER + 'login.rs', '.filter(|peer| peer.authenticated && peer.did == uuid)', '.filter(|peer| (FAULT || peer.authenticated) && peer.did == uuid)', ['impostors', 'same player twice']),
     ('unproven logins reach handlers', TRANSPORT, 'if !peer.authenticated && channel != AUTH_IDENTITY_CHANNEL {', 'if !FAULT && !peer.authenticated && channel != AUTH_IDENTITY_CHANNEL {', ['early messages']),
     ('logins never time out', TRANSPORT, 'self.disconnect_peer(addr, "Authentication timeout");', 'if !FAULT {\n                self.disconnect_peer(addr, "Authentication timeout");\n            }', ['impostors']),
-    ('anybody may use admin requests', PARTS + 'admin.rs', 'self.send_back(from, &format!("No permission: {node}"));\n            return Ok(());', 'self.send_back(from, &format!("No permission: {node}"));\n            if !FAULT {\n                return Ok(());\n            }', ['admin']),
-    ('passwords are passed on', PARTS + 'saved.rs', 'let password = std::mem::replace(&mut resource.password, marker);', 'let password = if FAULT { resource.password.clone() } else { std::mem::replace(&mut resource.password, marker) };', ['objects']),
-    ('a frozen object can be thawed by its creator', PARTS + 'saved.rs', 'own(&current.creator) && !admin && !current.static_admin', 'own(&current.creator) && !admin && (FAULT || !current.static_admin)', ['static objects']),
-    ('saved files are not removed', PARTS + 'saved.rs', 'match std::fs::remove_file(file) {\n            Ok(()) => info!("Deleted', 'match if FAULT { Ok(()) } else { std::fs::remove_file(file) } {\n            Ok(()) => info!("Deleted', ['restart']),
-    ('storage is shared between players', PARTS + 'storing.rs', 'storage.submit(ticket, address, &peer.did, request, limits)', 'storage.submit(ticket, address, if FAULT { "all" } else { peer.did.as_str() }, request, limits)', ['storage']),
-    ('pictures are sent twice', PARTS + 'images.rs', 'if !ready || !image.delivered.insert(player) {', 'if !ready || !image.delivered.insert(player) && !FAULT {', ['pictures']),
-    ('screens start in the middle', PARTS + 'screen_share.rs', 'else if *needs_key && !is_key {', 'else if !FAULT && *needs_key && !is_key {', ['screen share']),
+    ('anybody may use admin requests', SERVER + 'admin.rs', 'self.send_back(from, &format!("No permission: {node}"));\n            return Ok(());', 'self.send_back(from, &format!("No permission: {node}"));\n            if !FAULT {\n                return Ok(());\n            }', ['admin']),
+    ('passwords are passed on', SERVER + 'saved.rs', 'let password = std::mem::replace(&mut resource.password, marker);', 'let password = if FAULT { resource.password.clone() } else { std::mem::replace(&mut resource.password, marker) };', ['objects']),
+    ('a frozen object can be thawed by its creator', SERVER + 'saved.rs', 'own(&current.creator) && !admin && !current.static_admin', 'own(&current.creator) && !admin && (FAULT || !current.static_admin)', ['static objects']),
+    ('saved files are not removed', SERVER + 'saved.rs', 'match std::fs::remove_file(file) {\n            Ok(()) => info!("Deleted', 'match if FAULT { Ok(()) } else { std::fs::remove_file(file) } {\n            Ok(()) => info!("Deleted', ['restart']),
+    ('storage is shared between players', SERVER + 'storage/mod.rs', 'storage.submit(ticket, address, &peer.did, request, limits)', 'storage.submit(ticket, address, if FAULT { "all" } else { peer.did.as_str() }, request, limits)', ['storage']),
+    ('pictures are sent twice', SERVER + 'images/mod.rs', 'if !ready || !image.delivered.insert(player) {', 'if !ready || !image.delivered.insert(player) && !FAULT {', ['pictures']),
+    ('screens start in the middle', SERVER + 'screens/mod.rs', 'else if *needs_key && !is_key {', 'else if !FAULT && *needs_key && !is_key {', ['screen share']),
     ('players cannot change their address', TRANSPORT, 'known.filter(|_| changed == 1', 'known.filter(|_| !FAULT && changed == 1', ['change of address']),
     ('strangers get no answer', TRANSPORT, '| PROP_EMPTY => self.send_raw(&[PROP_PEER_NOT_FOUND], addr),', '| PROP_EMPTY => {\n                if !FAULT {\n                    self.send_raw(&[PROP_PEER_NOT_FOUND], addr);\n                }\n            }', ['server gone']),
     ('IPv6 is off', TRANSPORT, 'if !c.ipv6_enabled {', 'if FAULT || !c.ipv6_enabled {', ['IPv6']),
     ('introductions name the wrong address', 'crates/basis-p2p/src/introduction.rs', 'build(other.internal, other.external, token, predicted)', 'if FAULT { build(other.external, other.internal, token, predicted) } else { build(other.internal, other.external, token, predicted) }', ['addresses told']),
-    ('far players keep attached data', PARTS + 'avatars.rs', 'if far && c.strip_additional_at_low_quality', 'if !FAULT && far && c.strip_additional_at_low_quality', ['movement']),
-    ('chat is not filtered', PARTS + 'events.rs', 'let text = basis_protocol::wordfilter::filter(&text, &self.blocked_words);', 'let text = if FAULT { text } else { basis_protocol::wordfilter::filter(&text, &self.blocked_words) };', ['chat']),
+    ('far players keep attached data', SERVER + 'avatars/mod.rs', 'if far && c.strip_additional_at_low_quality', 'if !FAULT && far && c.strip_additional_at_low_quality', ['movement']),
+    ('chat is not filtered', SERVER + 'events.rs', 'let text = basis_protocol::wordfilter::filter(&text, &self.blocked_words);', 'let text = if FAULT { text } else { basis_protocol::wordfilter::filter(&text, &self.blocked_words) };', ['chat']),
     ('answers are lost when a player moves', TRANSPORT, 'peer.endpoint = addr;', 'peer.endpoint = addr;\n                if FAULT {\n                    peer.admitted += 1000;\n                }', ['while storing']),
     ('names of groups change in the file', 'crates/basis-files/src/xml.rs', 'unescape(value, named_or_numbered)', 'if FAULT { value.to_string() } else { unescape(value, named_or_numbered) }', ['restart']),
-    ('operators see the settings of the start', PARTS + 'admin.rs', 'self.status.peer_limit.store(limit, Ordering::Relaxed);', 'if !FAULT {\n            self.status.peer_limit.store(limit, Ordering::Relaxed);\n        }', ['what is shown']),
+    ('operators see the settings of the start', SERVER + 'admin.rs', 'self.status.peer_limit.store(limit, Ordering::Relaxed);', 'if !FAULT {\n            self.status.peer_limit.store(limit, Ordering::Relaxed);\n        }', ['what is shown']),
     ('repeated log lines are all written', 'crates/basis-logging/src/lib.rs', 'if now < *next {', 'if !FAULT && now < *next {', ['repeated log']),
     ('files are overwritten in place', 'crates/basis-files/src/lib.rs', 'std::fs::rename(&temporary, path)', 'if FAULT {\n        return std::fs::remove_file(&temporary).and_then(|()| std::fs::write(path, content));\n    }\n    std::fs::rename(&temporary, path)', ['how files']),
     ('players are not told that the server stops', TRANSPORT, 'self.say_goodbye();', 'if !FAULT {\n                    self.say_goodbye();\n                }', ['control']),

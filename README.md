@@ -160,7 +160,10 @@ crates/
   basis-control/         basisctl control socket
   basis-p2p/             direct links between players
   basis-telemetry/       figures of this process
-  basis-transport/       UDP transport and server state
+  basis-transport/       the server
+    net/                 UDP transport: LiteNetLib packets and connections
+    files/               lists next to config.xml
+    server/              what players can do, one file or folder for each feature
 parity/                  comparison with the official server
 verification/            proofs
 ```

@@ -1,20 +1,16 @@
-use crate::allowlist::AllowList;
-use crate::avatar_hosting::{self, Hosting};
-use crate::bee::KeyMaker;
 use crate::bucket::Bucket;
-use crate::bundle_queue::{BundleQueue, Bundling};
-use crate::connect_guard::{self, ConnectGuard};
-use crate::content_keys;
+use crate::files::allowlist::AllowList;
+use crate::files::bans::BanStore;
+use crate::files::mutes::MuteStore;
 use crate::files::Files;
-use crate::inbound::Inbound;
-use crate::moderation::BanStore;
-use crate::mutes::MuteStore;
-use crate::path_mtu::{self, PathMtu};
-use crate::peer_ids::PeerIds;
-use crate::reliable::{delivery::*, lane, split_lane};
-use crate::reliable::{Fragments, Receiver, RoundTrip, Sender};
-use crate::storage::{self, Storage};
-use crate::traffic::Traffic;
+use crate::net::connect_guard::{self, ConnectGuard};
+use crate::net::inbound::Inbound;
+use crate::net::path_mtu::{self, PathMtu};
+use crate::net::peer_ids::PeerIds;
+use crate::net::reliable::{delivery::*, lane, split_lane};
+use crate::net::reliable::{Fragments, Receiver, RoundTrip, Sender};
+use crate::net::traffic::Traffic;
+use avatars::bundles::{BundleQueue, Bundling};
 use basis_avatar::repack;
 use basis_clock::Instant;
 use basis_config::ServerConfig;
@@ -25,6 +21,9 @@ use basis_protocol::*;
 use basis_status::Status;
 use basis_wire::{Reader, Writer};
 use ed25519_dalek::{Signature, Verifier};
+use hosting::ledger::{self as avatar_hosting, Hosting};
+use keys::bee::KeyMaker;
+use keys::ledger as content_keys;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::io;
@@ -35,6 +34,7 @@ use std::sync::Arc;
 #[cfg(test)]
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use storage::store::Storage;
 
 mod admin;
 mod avatars;
@@ -42,6 +42,7 @@ mod clips;
 mod events;
 mod hosting;
 mod images;
+mod keys;
 mod library;
 mod login;
 mod logs;
@@ -49,8 +50,8 @@ mod objects;
 mod preloads;
 mod relays;
 mod saved;
-mod screen_share;
-mod storing;
+mod screens;
+mod storage;
 
 use login::HEADLESS_DISALLOWED;
 
@@ -433,7 +434,7 @@ pub struct Server {
     library: Vec<ServerLibraryItem>,
     /// The library as clients get it, once somebody has asked.
     library_message: Option<Vec<u8>>,
-    screens: HashMap<u16, screen_share::Session>,
+    screens: HashMap<u16, screens::Session>,
     images: images::Images,
     clips: clips::Clips,
     hosting: Hosting,
@@ -567,7 +568,7 @@ impl Server {
             hosting: Hosting::default(),
             direct_hosts: HashSet::new(),
             share_asks: HashMap::new(),
-            storage: storing::open(&config),
+            storage: storage::open(&config),
             p2p: basis_p2p::Broker::default(),
             content_keys: Default::default(),
             key_maker: KeyMaker::default(),
@@ -2188,7 +2189,7 @@ mod tests {
             if sent.is_empty() {
                 break;
             }
-            assert!(sent.len() <= crate::reliable::WINDOW);
+            assert!(sent.len() <= crate::net::reliable::WINDOW);
             for (_, packet) in sent {
                 assert!(packet.len() <= path_mtu::SMALLEST);
                 let sequence = u16::from_le_bytes([packet[1], packet[2]]);

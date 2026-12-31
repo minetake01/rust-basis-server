@@ -3,8 +3,8 @@
 
 use super::preloads::{SWAP_CLEAR_ALL, SWAP_KEEP_ALL, SWAP_WORLDS};
 use super::*;
-use crate::content_keys::{self, SERVER};
 use basis_status::Request;
+use keys::ledger::SERVER;
 
 /// Load strategies of C# `LocalLoadResource`.
 const SYNCHRONIZED: u8 = 2;

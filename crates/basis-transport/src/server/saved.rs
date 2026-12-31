@@ -3,10 +3,10 @@
 //! `BasisContentKeyRelay` that keep content open for those who come later.
 
 use super::*;
-use crate::content_keys::{self, SERVER};
 use crate::files;
 use basis_files::{program_folder, xml};
 use basis_protocol::dotnet;
+use keys::ledger::SERVER;
 
 const FOLDER: &str = "initialresources";
 /// Misspellings earlier versions used.

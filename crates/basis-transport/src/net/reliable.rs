@@ -15,12 +15,11 @@ const FRAGMENTED: u8 = 0x80;
 /// `(WINDOW - 1) / 8 + 2`: LiteNetLib sends one byte more than the window needs.
 const ACK_BYTES: usize = 17;
 
-/// LiteNetLib `DeliveryMethod`.
+/// LiteNetLib `DeliveryMethod`. There is a fourth reliable one, 3, that nothing here sends with.
 pub mod delivery {
     pub const RELIABLE_UNORDERED: u8 = 0;
     pub const SEQUENCED: u8 = 1;
     pub const RELIABLE_ORDERED: u8 = 2;
-    pub const RELIABLE_SEQUENCED: u8 = 3;
     pub const UNRELIABLE: u8 = 4;
 }
 use delivery::{RELIABLE_ORDERED as ORDERED, RELIABLE_UNORDERED as UNORDERED, SEQUENCED};
@@ -183,10 +182,6 @@ impl Sender {
     /// Packets that have not been sent even once (LiteNetLib's `PacketsInQueue`).
     pub fn waiting(&self) -> usize {
         self.queue.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
     }
 
     pub fn queued_bytes(&self) -> usize {
@@ -519,7 +514,7 @@ mod tests {
         sender.acknowledge(1, &[]);
         assert_eq!(sender.len(), 1);
         sender.acknowledge(2, &[]);
-        assert!(sender.is_empty());
+        assert_eq!(sender.len(), 0);
         assert!(sender.resend(now + DELAY * 2, DELAY).is_empty());
     }
 
@@ -563,7 +558,7 @@ mod tests {
         }
         let mut expected = 0u32;
         let mut rounds = 0;
-        while !sender.is_empty() {
+        while sender.len() > 0 {
             rounds += 1;
             assert!(rounds < 20_000, "stuck after {expected} messages");
             now += DELAY;

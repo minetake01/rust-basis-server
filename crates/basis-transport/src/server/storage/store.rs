@@ -3,7 +3,7 @@
 //! take over the `storage` folder of the official one.
 
 use crate::bucket::Bucket;
-use crate::connect_guard::{network, Network};
+use crate::net::connect_guard::{network, Network};
 use basis_clock::{Busy, Disk, Instant};
 use basis_logging::{error, info, warn};
 use basis_protocol::dotnet::is_format;

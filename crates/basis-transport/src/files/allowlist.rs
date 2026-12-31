@@ -35,10 +35,6 @@ impl AllowList {
         self.entries.len()
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
     /// False if it cannot be added or is there already.
     pub fn add(&mut self, id: &str) -> bool {
         let Some(id) = Self::sanitize(id).filter(|id| !self.is_allowed(id)) else {

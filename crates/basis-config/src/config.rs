@@ -875,7 +875,7 @@ mod tests {
                 } else if path.extension().is_some_and(|kind| kind == "rs") {
                     let text = std::fs::read_to_string(&path).unwrap().replace('\r', "");
                     let text = text.split("#[cfg(test)]\nmod tests").next().unwrap();
-                    let is_admin = path.ends_with("transport/admin.rs");
+                    let is_admin = path.ends_with("server/admin.rs");
                     if is_admin { &mut admin } else { &mut code }.push_str(text);
                 }
             }
