@@ -33,6 +33,7 @@ public sealed partial class World : IDisposable
     private readonly UdpClient _stepper = new(new IPEndPoint(IPAddress.Loopback, 0)), _stepper6 = new(new IPEndPoint(IPAddress.IPv6Loopback, 0));
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private long _passed;
+    private int _steps;
     private bool? _listensToIPv6;
     private readonly HashSet<IPAddress> _reached = new();
     private readonly StringBuilder _log = new();
@@ -94,24 +95,18 @@ public sealed partial class World : IDisposable
 
     private void Pass(UdpClient from, IPAddress address, int milliseconds)
     {
-        byte[] request = [0xFF, .. "parity step"u8, .. BitConverter.GetBytes(milliseconds)];
+        byte[] request = [0xFF, .. "parity step"u8, .. BitConverter.GetBytes(++_steps), .. BitConverter.GetBytes(milliseconds)];
         if (_process.HasExited) return;
         // Connected, it hears when nobody listens there.
         if (_reached.Add(address)) from.Connect(address, Port);
-        try
-        {
-            from.Send(request, request.Length);
-        }
-        catch (SocketException)
-        {
-            return;
-        }
         for (var clock = Stopwatch.StartNew(); clock.Elapsed < TimeSpan.FromSeconds(30);)
         {
             try
             {
+                // Again if there is no answer: it is lost if the server has more to read than fits.
+                from.Send(request, request.Length);
                 IPEndPoint? sender = null;
-                if (from.Client.Poll(20_000, SelectMode.SelectRead) && from.Receive(ref sender).SequenceEqual(request)) return;
+                while (from.Client.Poll(50_000, SelectMode.SelectRead)) if (from.Receive(ref sender).SequenceEqual(request)) return;
             }
             catch (SocketException)
             {

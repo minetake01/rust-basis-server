@@ -25,6 +25,9 @@ pub struct Inbound {
     readers: Vec<(UdpSocket, JoinHandle<()>)>,
     #[cfg(feature = "virtual-time")]
     step: Option<steps::Step>,
+    /// The number of the last one that is over.
+    #[cfg(feature = "virtual-time")]
+    steps: u32,
 }
 
 impl Inbound {
@@ -36,6 +39,8 @@ impl Inbound {
             readers: Vec::new(),
             #[cfg(feature = "virtual-time")]
             step: None,
+            #[cfg(feature = "virtual-time")]
+            steps: 0,
         };
         for socket in sockets {
             let (source, sender) = (socket.try_clone()?, sender.clone());
@@ -64,8 +69,9 @@ impl Inbound {
     }
 }
 
-/// Virtual time. Whoever drives the server sends `[STEP][milliseconds:4]` to its port and gets the
-/// same back once that much time has passed. What was sent before is dealt with first.
+/// Virtual time. Whoever drives the server sends `[STEP][number:4][milliseconds:4]` to its port and
+/// gets the same back once that much time has passed. What was sent before is dealt with first. The
+/// request may get lost like any other packet, so it can be repeated: numbers only go up.
 #[cfg(feature = "virtual-time")]
 mod steps {
     use super::*;
@@ -75,15 +81,18 @@ mod steps {
     const STEP: &[u8] = b"\xFFparity step";
 
     pub(super) struct Step {
+        number: u32,
         until: Instant,
         request: Datagram,
     }
 
     impl Step {
         fn read(request: &Datagram) -> Option<Self> {
-            let time = request.0.strip_prefix(STEP)?.try_into().ok()?;
+            let (number, time) = request.0.strip_prefix(STEP)?.split_first_chunk()?;
+            let time = u32::from_le_bytes(time.try_into().ok()?);
             Some(Self {
-                until: Instant::now() + Duration::from_millis(u32::from_le_bytes(time).into()),
+                number: u32::from_le_bytes(*number),
+                until: Instant::now() + Duration::from_millis(time.into()),
                 request: request.clone(),
             })
         }
@@ -104,7 +113,12 @@ mod steps {
                     let Some(step) = Step::read(&datagram) else {
                         return Ok(Some(datagram));
                     };
-                    self.step = Some(step);
+                    if step.number <= self.steps {
+                        self.answer(&step.request)?;
+                    } else if self.step.is_none() {
+                        self.step = Some(step);
+                    }
+                    continue;
                 }
                 let left = self.step.as_ref().map(|step| step.until - Instant::now());
                 if let Some(left) = left.filter(|left| !left.is_zero()) {
@@ -112,11 +126,16 @@ mod steps {
                     basis_clock::advance(timeout.min(left));
                     return Ok(None);
                 }
-                if let Some(Step { request, .. }) = self.step.take() {
-                    let reader = &self.readers[usize::from(request.1.is_ipv6())];
-                    reader.0.send_to(&request.0, request.1)?;
+                if let Some(step) = self.step.take() {
+                    self.steps = step.number;
+                    self.answer(&step.request)?;
                 }
             }
+        }
+
+        fn answer(&self, (request, from): &Datagram) -> io::Result<()> {
+            let reader = &self.readers[usize::from(from.is_ipv6())];
+            reader.0.send_to(request, from).map(|_| ())
         }
     }
 }
