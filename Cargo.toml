@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/basis-clock",
     "crates/basis-wire",
     "crates/basis-crypto",
     "crates/basis-protocol",
@@ -46,3 +47,17 @@ debug = 0
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# For the comparison in parity/: quick to build, and quick enough.
+[profile.parity]
+inherits = "dev"
+
+[profile.parity.package."*"]
+opt-level = 2
+
+[profile.parity.package.basis-protocol]
+opt-level = 2
+
+# The same for the server with faults, so that the two do not replace each other.
+[profile.faults]
+inherits = "parity"

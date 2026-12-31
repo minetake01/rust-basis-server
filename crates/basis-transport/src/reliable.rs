@@ -2,8 +2,9 @@
 //! plus the fragment reassembly of `NetPeer`. Packets are complete datagrams with the 4-byte
 //! channeled header `[property][sequence:2][channel id]`.
 
+use basis_clock::Instant;
 use std::collections::{HashMap, VecDeque};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub const MAX_SEQUENCE: u16 = 32768;
 /// Packets a sender may have in flight on one reliable channel.

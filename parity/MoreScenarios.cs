@@ -52,7 +52,8 @@ public static partial class Scenarios
             void Resolve(string step, Client client, ushort origin, string url)
             {
                 var grant = keys[client].ResolveAsync(origin, BasisContentKeyProtocol.ContentId(url, ""));
-                w.PumpUntil(() => grant.IsCompleted, 20_000);
+                // Works on other threads, whose time is that of the machine.
+                w.PumpUntil(() => grant.Wait(1), 20_000);
                 w.Step(step, () => { });
                 w.Record($"{step} (keys)", [grant.IsCompleted && grant.Result != null ? Convert.ToHexString(grant.Result) : "none"]);
             }
@@ -302,7 +303,7 @@ public static partial class Scenarios
                 var listener = new LiteNetLib.EventBasedNatPunchListener();
                 var net = new LiteNetLib.NetManager(new LiteNetLib.EventBasedNetListener()) { NatPunchEnabled = true };
                 listener.NatIntroductionSuccess += (from, type, token) => seen.Add($"{name} reached by {sockets.First(s => s.Net.LocalPort == from.Port).Name} at a {(IPAddress.IsLoopback(from.Address) ? "loopback" : "network")} address, {type} {token}");
-                net.Start();
+                net.StartInManualMode(0);
                 net.NatPunchModule.Init(listener);
                 sockets.Add((name, net));
                 return net;
@@ -314,7 +315,11 @@ public static partial class Scenarios
                 for (int i = 0; i < 25; i++)
                 {
                     w.PumpFor(20);
-                    foreach (var (_, net) in sockets) net.NatPunchModule.PollEvents();
+                    foreach (var (_, net) in sockets)
+                    {
+                        net.PollEvents();
+                        net.NatPunchModule.PollEvents();
+                    }
                 }
                 w.Record(step, seen.Distinct().Order(StringComparer.Ordinal));
                 seen.Clear();
@@ -391,7 +396,7 @@ public static partial class Scenarios
     {
         Add("change of address", w =>
         {
-            using var road = new Relay(w.Port);
+            using var road = w.Road();
             var bob = w.Join("bob", World.Bob);
             var alice = w.Join("alice", World.Alice, port: road.Port);
             void Say(Client from, string text) => from.Send(N.ChatChannel, ReliableOrdered, u(2), Encoding.UTF8.GetBytes(text), true);
@@ -403,16 +408,12 @@ public static partial class Scenarios
         // of it. So most of these are still in progress when the first is answered and the address changes.
         Add("change of address while storing", w =>
         {
-            using var road = new Relay(w.Port);
+            using var road = w.Road();
             var alice = w.Join("alice", World.Alice, port: road.Port);
             w.PumpFor(300);
             ushort id = 1;
             void Store(string key, int bytes, byte value) => alice.Send(N.StorageChannel, ReliableOrdered,
                 Wire(writer => BasisStorageProtocol.WriteRequest(writer, new BasisStorageRequest { Op = BasisStorageOp.Set, RequestId = id++, Scope = "s", Key = key, Value = Enumerable.Repeat(value, bytes).ToArray() })));
-            void Rush(Func<bool> done, int most)
-            {
-                for (var clock = System.Diagnostics.Stopwatch.StartNew(); !done() && clock.ElapsedMilliseconds < most;) alice.Pump();
-            }
             for (int part = 0; part < 2; part++)
                 w.Step($"fill {part}", () =>
                 {
@@ -423,10 +424,10 @@ public static partial class Scenarios
                 w.Step($"answers {round}", () =>
                 {
                     for (int i = 0; i < 9; i++) Store("small", 1, (byte)(10 * round + i));
-                    Rush(() => alice.Pending > 0, 5000);
+                    w.Rush(alice, () => alice.Pending > 0, 5000);
                     road.Move();
                     alice.Send(N.ChatChannel, ReliableOrdered, u(2), Encoding.UTF8.GetBytes("hi"), true);
-                    Rush(() => false, 300);
+                    w.Rush(alice, () => false, 300);
                     w.PumpFor(4700);
                 });
         }, ("StorageMaxBytesPerPlayer", "1048576"));
@@ -434,7 +435,7 @@ public static partial class Scenarios
         {
             w.SetTransport("AllowPeerAddressChange", "false");
             w.Restart();
-            using var road = new Relay(w.Port);
+            using var road = w.Road();
             w.Join("bob", World.Bob);
             w.Join("alice", World.Alice, port: road.Port);
             w.Step("alice moves", () => { road.Move(); w.PumpFor(3000); });
@@ -483,66 +484,14 @@ public static partial class Scenarios
         });
     }
 
-    /// Passes packets on between one client and the server, which only sees the address of this.
-    private sealed class Relay : IDisposable
-    {
-        private readonly UdpClient _client = new(new IPEndPoint(IPAddress.Loopback, 0));
-        private readonly IPEndPoint _server;
-        private volatile UdpClient _outer = new(new IPEndPoint(IPAddress.Loopback, 0));
-        private volatile IPEndPoint? _player;
-        private volatile bool _done;
-        private readonly Thread _thread;
-
-        public Relay(int server)
-        {
-            _server = new IPEndPoint(IPAddress.Loopback, server);
-            _thread = new Thread(Run) { IsBackground = true };
-            _thread.Start();
-        }
-
-        public int Port => ((IPEndPoint)_client.Client.LocalEndPoint!).Port;
-
-        /// From now on the player has another address. The former one is dead.
-        public void Move() => _outer = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
-
-        private void Run()
-        {
-            while (!_done)
-            {
-                bool idle = true;
-                try
-                {
-                    IPEndPoint? from = null;
-                    var outer = _outer;
-                    while (_client.Available > 0) { var data = _client.Receive(ref from); _player = from; outer.Send(data, data.Length, _server); idle = false; }
-                    while (outer.Available > 0 && _player != null) { var data = outer.Receive(ref from); _client.Send(data, data.Length, _player); idle = false; }
-                }
-                catch (SocketException)
-                {
-                    // Whoever it was for has closed.
-                }
-                // Sleeping takes up to 15 ms on Windows, longer than most answers.
-                if (idle) Thread.Sleep(0);
-            }
-        }
-
-        public void Dispose()
-        {
-            _done = true;
-            _thread.Join();
-            _client.Dispose();
-            _outer.Dispose();
-        }
-    }
-
     // ------------------------------------------------------------------ restarts
 
     /// What a server keeps on disk must mean the same to the next one, whoever wrote it.
     private static void Restarts()
     {
-        foreach (var (name, next) in new (string, Kind?)[] { ("restart", null), ("taken over by the Rust server", Kind.Rust), ("taken over by the official server", Kind.CSharp) })
+        foreach (var (name, next, first) in new (string, Kind?, Kind)[] { ("restart", null, Kind.Rust), ("taken over by the Rust server", Kind.Rust, Kind.CSharp), ("taken over by the official server", Kind.CSharp, Kind.Rust) })
         {
-            Add(name, w =>
+            Add(first, name, w =>
             {
                 var (admin, alice, bob) = w.Crowd();
                 void Store(BasisStorageOp op, string key, byte[]? value = null) =>
@@ -666,18 +615,42 @@ public static partial class Scenarios
     }
 }
 
+/// The port of our web server may be taken. What is seen must not depend on the one it got.
+public static class Aliases
+{
+    public static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> Known = new();
+
+    /// `body` with the usual addresses, and the names that are made from them.
+    public static byte[] Resolve(byte[] body)
+    {
+        if (Known.IsEmpty) return body;
+        var text = Encoding.Latin1.GetString(body);
+        foreach (var (actual, usual) in Known) text = text.Replace(actual, usual, StringComparison.Ordinal);
+        return Encoding.Latin1.GetBytes(text);
+    }
+}
+
 /// Content files as the SDK makes them, on a web server of our own.
 public static class Bee
 {
     public const string Password = "open sesame";
     private static readonly HttpListener Listener = Start();
 
-    public static string Url(string name) => $"{Listener.Prefixes.First()}{name}";
+    public static string Url(string name)
+    {
+        string url = $"{Listener.Prefixes.First()}{name}", usual = $"http://127.0.0.1:{UsualPort}/{name}";
+        static string Hash(string of) => Convert.ToHexString(BasisContentKeyProtocol.ContentId(of, ""));
+        Aliases.Known[url] = usual;
+        Aliases.Known[Hash(url)] = Hash(usual);
+        return url;
+    }
+
+    private const int UsualPort = 19_000;
 
     private static HttpListener Start()
     {
         var file = File();
-        for (int port = 19_000; ; port++)
+        for (int port = UsualPort; ; port++)
         {
             var listener = new HttpListener { Prefixes = { $"http://127.0.0.1:{port}/" } };
             try

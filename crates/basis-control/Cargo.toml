@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+basis-clock = { path = "../basis-clock" }
 basis-logging = { path = "../basis-logging" }
 
 [target.'cfg(windows)'.dependencies]

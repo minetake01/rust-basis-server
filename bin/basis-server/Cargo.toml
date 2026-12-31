@@ -8,6 +8,10 @@ license.workspace = true
 name = "basis-server-rs"
 path = "src/main.rs"
 
+[features]
+# For the comparison in parity/ only: time passes when it says so.
+virtual-time = ["basis-transport/virtual-time"]
+
 [dependencies]
 anyhow.workspace = true
 basis-config = { path = "../../crates/basis-config" }

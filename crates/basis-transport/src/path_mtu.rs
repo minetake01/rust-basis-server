@@ -1,8 +1,9 @@
 //! Finding out how large packets to a client may be: LiteNetLib's `NetPeer.UpdateMtuLogic`.
 
+use basis_clock::Instant;
 use basis_config::ServerConfig;
 use std::net::UdpSocket;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Sizes that are tried, smallest first. The first one gets through everywhere.
 const SIZES: [usize; 6] = [1024, 1164, 1392, 1404, 1424, 1432];

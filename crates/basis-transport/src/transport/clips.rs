@@ -129,8 +129,12 @@ impl Clips {
                 let _ = std::fs::remove_dir_all(entry.path());
             }
         }
-        // Several servers in one process only happen in tests.
-        let folder = root.join(own.to_string());
+        let mut folder = root.join(own.to_string());
+        // Several servers in one process only happen in tests. One must not remove the folder just
+        // when another is about to use it.
+        if cfg!(test) {
+            folder.push(rand::random::<u64>().to_string());
+        }
         std::fs::create_dir_all(&folder)?;
         self.folder = Some(folder.clone());
         Ok(folder)

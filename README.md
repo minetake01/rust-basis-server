@@ -79,16 +79,23 @@ That a setting does the same as in the official server is only certain where a s
 
 ```sh
 cargo test --workspace      # unit tests, and end-to-end tests of the real program
-parity/run.sh               # this server against the official one
+python3 parity/run.py       # this server against the official one
 python3 parity/mutate.py    # does that comparison notice faults?
 verification/run.sh         # proofs
+
+python3 check.py            # formatting, Clippy and all of the above except the proofs
 ```
 
-**Comparison (`parity/`).** Starts both servers, drives each through the same scenarios with the
-official C# network client, and compares what the clients receive, REST answers, `basisctl`, the
-fields of `/health` that both have, settings files, and the log lines of which repeats are left out.
-Any difference fails unless `gaps.txt` gives a reason; the missing commands of `basisctl` are the only
-entry.
+**Comparison (`parity/`).** Drives a server through many scenarios with the official C# network
+client, and compares what the clients receive, REST answers, `basisctl`, the fields of `/health` that
+both have, settings files, and the log lines of which repeats are left out. Any difference fails
+unless `gaps.txt` gives a reason; the missing commands of `basisctl` are the only entry.
+
+What the official server did is recorded in `official.txt`, so that only this server has to run. It is
+built with the feature `virtual-time` for that: its clock (`basis-clock`) stands still until the
+comparison moves it on, and waiting takes no time. `parity/run.py --live` runs both servers side by
+side instead, as they are released and in real time, and `--record` also writes `official.txt`. The
+recording is refused when the scenarios or the official version have changed since.
 
 - *Is everything covered?* The list of message kinds is read from the official assemblies, not
   written by hand: channels, admin requests, event types, plugin messages and operations on shared
@@ -97,15 +104,15 @@ entry.
   features at work at the same time: those are only covered as far as a scenario tries them.
 - *Pure functions* (text filters, codecs, number formats, link checks and so on) are fed the same
   large set of generated inputs in both languages.
-- *Would it notice?* `mutate.py` puts faults into a copy of this server, one at a time. Each has to be
-  reported. It only shows that the scenarios there are work, not that none is missing.
+- *Would it notice?* `mutate.py` puts faults into a copy of this server and turns them on one at a
+  time. Each has to be reported. It only shows that the scenarios there are work, not that none is missing.
 
 What is left out of the comparison on purpose: random ids, the time in file names, the order in
 which independent objects are listed, and how an avatar pose is packed (the pose the client ends up
 with is compared instead), and all other log lines. On Linux the official server now and then never
 answers a new client; there, and only for the official server, the client may try again.
 
-Needs the .NET 10 SDK and `Basis Server/` of the official repository at the commit in
+Needs Python 3, the .NET 10 SDK and, for the first build, `Basis Server/` of the official repository at the commit in
 `parity/upstream.txt`, either in `parity/upstream/` or wherever `BASIS_SERVER_DIR` points. Add
 `--only=chat` for some scenarios. What the servers did in a failed scenario is in `parity/work/runs/`.
 
@@ -122,17 +129,22 @@ input and timing. Covered are every kind of message and the situations written d
 not every combination of them. Performance under load and the Unity client itself are not part of it.
 
 CI runs all of this: the tests on Linux, Windows and macOS, the comparison and the proofs on Linux.
+Proofs are only repeated when the files they are about change. A second workflow records the official
+server anew and fails if the result is not what `official.txt` says: whenever that or a scenario
+changes, and once a week.
 
 ### Following the official server
 
-Put the new commit in `parity/upstream.txt`, delete `parity/work/` and run `parity/run.sh`. It names
-new message kinds, changed behaviour and new settings.
+Put the new commit in `parity/upstream.txt` and run `python3 parity/run.py --record`. It names new
+message kinds, changed behaviour and new settings, and updates the recording once nothing differs.
+Changed scenarios have to be recorded as well.
 
 ## Layout
 
 ```text
 bin/basis-server/        program and end-to-end tests
 crates/
+  basis-clock/           the time, real or simulated
   basis-wire/            reading and writing of LiteNetLib data
   basis-crypto/          key exchange, login transcript, packet encryption
   basis-protocol/        messages, compression, word filter

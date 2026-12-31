@@ -6,7 +6,9 @@
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender};
+#[cfg(not(feature = "virtual-time"))]
+use std::sync::mpsc::RecvTimeoutError;
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -21,6 +23,11 @@ pub struct Inbound {
     datagrams: Option<Receiver<io::Result<Datagram>>>,
     stopping: Arc<AtomicBool>,
     readers: Vec<(UdpSocket, JoinHandle<()>)>,
+    #[cfg(feature = "virtual-time")]
+    step: Option<steps::Step>,
+    /// The number of the last one that is over.
+    #[cfg(feature = "virtual-time")]
+    steps: u32,
 }
 
 impl Inbound {
@@ -30,6 +37,10 @@ impl Inbound {
             datagrams: Some(datagrams),
             stopping: Arc::new(AtomicBool::new(false)),
             readers: Vec::new(),
+            #[cfg(feature = "virtual-time")]
+            step: None,
+            #[cfg(feature = "virtual-time")]
+            steps: 0,
         };
         for socket in sockets {
             let (source, sender) = (socket.try_clone()?, sender.clone());
@@ -43,7 +54,8 @@ impl Inbound {
     }
 
     /// The next datagram, or `None` if none arrives in time.
-    pub fn next(&self, timeout: Duration) -> io::Result<Option<Datagram>> {
+    #[cfg(not(feature = "virtual-time"))]
+    pub fn next(&mut self, timeout: Duration) -> io::Result<Option<Datagram>> {
         let Some(datagrams) = &self.datagrams else {
             return Ok(None);
         };
@@ -53,6 +65,77 @@ impl Inbound {
             Err(RecvTimeoutError::Disconnected) => {
                 Err(io::Error::other("the receiving thread stopped"))
             }
+        }
+    }
+}
+
+/// Virtual time. Whoever drives the server sends `[STEP][number:4][milliseconds:4]` to its port and
+/// gets the same back once that much time has passed. What was sent before is dealt with first. The
+/// request may get lost like any other packet, so it can be repeated: numbers only go up.
+#[cfg(feature = "virtual-time")]
+mod steps {
+    use super::*;
+    use basis_clock::Instant;
+
+    /// No packet of the transport begins like this.
+    const STEP: &[u8] = b"\xFFparity step";
+
+    pub(super) struct Step {
+        number: u32,
+        until: Instant,
+        request: Datagram,
+    }
+
+    impl Step {
+        fn read(request: &Datagram) -> Option<Self> {
+            let (number, time) = request.0.strip_prefix(STEP)?.split_first_chunk()?;
+            let time = u32::from_le_bytes(time.try_into().ok()?);
+            Some(Self {
+                number: u32::from_le_bytes(*number),
+                until: Instant::now() + Duration::from_millis(time.into()),
+                request: request.clone(),
+            })
+        }
+    }
+
+    impl Inbound {
+        /// Like the real one, except that waiting takes no time.
+        pub fn next(&mut self, timeout: Duration) -> io::Result<Option<Datagram>> {
+            let stopped = || io::Error::other("the receiving thread stopped");
+            let datagrams = self.datagrams.as_ref().ok_or_else(stopped)?;
+            loop {
+                let received = match &self.step {
+                    None => Some(datagrams.recv().map_err(|_| stopped())?),
+                    Some(_) => datagrams.try_recv().ok(),
+                };
+                if let Some(received) = received {
+                    let datagram = received?;
+                    let Some(step) = Step::read(&datagram) else {
+                        return Ok(Some(datagram));
+                    };
+                    if step.number <= self.steps {
+                        self.answer(&step.request)?;
+                    } else if self.step.is_none() {
+                        self.step = Some(step);
+                    }
+                    continue;
+                }
+                let left = self.step.as_ref().map(|step| step.until - Instant::now());
+                if let Some(left) = left.filter(|left| !left.is_zero()) {
+                    basis_clock::wait_for_others();
+                    basis_clock::advance(timeout.min(left));
+                    return Ok(None);
+                }
+                if let Some(step) = self.step.take() {
+                    self.steps = step.number;
+                    self.answer(&step.request)?;
+                }
+            }
+        }
+
+        fn answer(&self, (request, from): &Datagram) -> io::Result<()> {
+            let reader = &self.readers[usize::from(from.is_ipv6())];
+            reader.0.send_to(request, from).map(|_| ())
         }
     }
 }
@@ -116,7 +199,7 @@ mod tests {
     fn nothing_is_lost_when_a_datagram_arrives_as_the_wait_ends() {
         let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
         let address = socket.local_addr().unwrap();
-        let inbound = Inbound::start(vec![socket]).unwrap();
+        let mut inbound = Inbound::start(vec![socket]).unwrap();
         let sending = std::thread::spawn(move || {
             let client = UdpSocket::bind("127.0.0.1:0").unwrap();
             for number in 0..2000u32 {

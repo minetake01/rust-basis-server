@@ -4,57 +4,45 @@ using System.Text.RegularExpressions;
 using Basis.Network.Core;
 using Parity;
 
-// Runs every scenario against the official C# server and the Rust server with the official C#
-// client, and compares what the players see. Fails on
+// Runs every scenario against the Rust server with the official C# client, and compares what the
+// players see with what the official server lets them see. That is known from official.txt; with
+// --live the official server runs as well, and with --record its answers become the new official.txt.
+// Fails on
 //   - a message only one of them sends, unless gaps.txt lists that very message,
 //   - an entry of gaps.txt that no longer applies,
 //   - a message of the official server that no scenario sends and gaps.txt does not list.
 
 string Option(string name, string fallback) => args.FirstOrDefault(a => a.StartsWith($"--{name}="))?[(name.Length + 3)..] ?? fallback;
 if (Option("oracle", "") is { Length: > 0 } oracle) return Oracle.Check(oracle);
-var servers = new Servers(Path.GetFullPath(Option("csharp", "work/csharp")), Path.GetFullPath(Option("rust", "")));
-string only = Option("only", "");
+bool record = args.Contains("--record"), live = record || args.Contains("--live");
+string only = Option("only", ""), faults = Option("faults", "");
+var servers = new Servers(Path.GetFullPath(Option("csharp", "work/csharp")), Path.GetFullPath(Option("rust", "")), !live);
 var gaps = Gaps.Load(Option("gaps", "gaps.txt"));
 string work = Path.GetFullPath(Option("work", "work/runs"));
 if (Directory.Exists(work)) Directory.Delete(work, true);
+World.PortsFrom(int.Parse(Option("ports", "20000")));
 
 BNL.LogOutput = BNL.LogWarningOutput = BNL.LogErrorOutput = _ => { };
 BasisNetworkPackages.Initialize(typeof(BasisNetworkPackages).Assembly, typeof(NetworkClient).Assembly);
 
+// The output of the servers is read on threads of the pool, which otherwise only grows slowly.
+ThreadPool.SetMinThreads(256, 256);
 var clock = Stopwatch.StartNew();
+var recorded = live ? [] : Recording.Load("official.txt", ".");
+var official = new ConcurrentDictionary<string, List<(string Step, List<string> Seen)>>();
 var coverage = new ConcurrentBag<string>();
-var failures = new ConcurrentBag<string>();
 var used = new ConcurrentBag<Gap>();
-var scenarios = Scenarios.All.Where(s => s.Name.Contains(only)).ToList();
 int steps = 0, lines = 0;
+// Waiting takes real time where the official server runs, but hardly any work.
+int jobs = int.Parse(Option("jobs", $"{Math.Max(1, live ? Environment.ProcessorCount / 4 : Environment.ProcessorCount)}"));
 
-Parallel.ForEach(Partitioner.Create(scenarios, EnumerablePartitionerOptions.NoBuffering),
-    new ParallelOptions { MaxDegreeOfParallelism = int.Parse(Option("jobs", $"{Math.Max(1, Environment.ProcessorCount / 4)}")) }, scenario =>
+if (faults != "") return CheckFaults();
+
+var scenarios = Scenarios.All.Where(s => s.Name.Contains(only)).OrderBy(s => s.Name.StartsWith("taken over") ? 0 : 1).ToList();
+var failures = new ConcurrentBag<string>();
+InParallel(scenarios, scenario =>
 {
-    try
-    {
-        // A second, slower run separates real differences from messages that were still on the way.
-        var differences = new List<Difference>();
-        foreach (int quiet in new[] { 200, 800 })
-        {
-            var (official, rust, sent) = Play(scenario, quiet);
-            foreach (var item in sent) coverage.Add(item);
-            differences = Compare(scenario.Name, official, rust);
-            if (quiet == 200)
-            {
-                Interlocked.Add(ref steps, official.Count);
-                Interlocked.Add(ref lines, official.Sum(s => s.Seen.Count));
-            }
-            foreach (var difference in differences) foreach (var gap in gaps.Explain(difference)) used.Add(gap);
-            differences.RemoveAll(d => !d.Exists);
-            if (differences.Count == 0) break;
-        }
-        foreach (var difference in differences) failures.Add($"DIFFERENT {difference}");
-    }
-    catch (Exception e)
-    {
-        failures.Add($"BROKEN {scenario.Name}: {string.Join("\n", (e as AggregateException)?.Flatten().InnerExceptions.Select(i => $"{i}") ?? [$"{e}"])}");
-    }
+    foreach (var failure in Check(scenario)) failures.Add(failure);
 });
 
 if (only == "")
@@ -64,18 +52,85 @@ if (only == "")
     foreach (var item in missing.Where(m => !gaps.Untested.ContainsKey(m)).Order()) failures.Add($"UNTESTED {item}: the official server accepts this and no scenario sends it");
     foreach (var item in gaps.Untested.Keys.Where(k => !missing.Contains(k))) failures.Add($"STALE untested {item}: remove it from gaps.txt");
     foreach (var gap in gaps.Differences.Except(used)) failures.Add($"STALE {gap.Side} {gap.Pattern}: nothing differs this way any more, remove it from gaps.txt");
+    foreach (var name in recorded.Keys.Except(scenarios.Select(s => s.Name))) failures.Add($"STALE {name}: official.txt knows a scenario that is gone");
     Console.WriteLine($"{required.Count - missing.Count} of {required.Count} kinds of message exercised, {gaps.Untested.Count} listed as untested");
 }
 foreach (var failure in failures.Order()) Console.WriteLine(failure);
-Console.WriteLine($"{scenarios.Count} scenarios, {steps} steps, {lines} observations, {gaps.Differences.Count} listed differences, {failures.Count} failures, {clock.Elapsed.TotalSeconds:0} s");
+Console.WriteLine($"{scenarios.Count} scenarios, {steps} steps, {lines} observations, {gaps.Differences.Count} listed differences, {failures.Count} failures, {clock.Elapsed.TotalSeconds:0.0} s");
+if (record && failures.IsEmpty)
+{
+    if (only != "") throw new ArgumentException("--record needs all scenarios");
+    Recording.Save("official.txt", ".", official);
+}
 return failures.IsEmpty ? 0 : 1;
 
-(List<(string Step, List<string> Seen)>, List<(string Step, List<string> Seen)>, HashSet<string>) Play(Scenario scenario, int quiet)
+void InParallel<T>(IEnumerable<T> items, Action<T> work) =>
+    Parallel.ForEach(Partitioner.Create(items, EnumerablePartitionerOptions.NoBuffering), new ParallelOptions { MaxDegreeOfParallelism = jobs }, work);
+
+/// The Rust server must have been built by mutate.py. Each line of the file: number|name|scenarios
+int CheckFaults()
+{
+    var list = File.ReadLines(faults).Select(l => l.Split('|')).ToList();
+    List<Scenario> Noticing(string parts) => Scenarios.All.Where(s => parts.Split(',').Any(s.Name.Contains)).ToList();
+    // Whatever differs without any fault says nothing about the faults.
+    var runs = list.SelectMany(f => Noticing(f[2])).Distinct().Select(s => (Fault: "", Scenario: s))
+        .Concat(list.SelectMany(f => Noticing(f[2]).Select(s => (Fault: f[0], Scenario: s)))).ToList();
+    var found = new ConcurrentBag<(string Fault, string What)>();
+    InParallel(runs, run =>
+    {
+        // Once is enough.
+        if (run.Fault != "" && found.Any(f => f.Fault == run.Fault)) return;
+        foreach (var failure in Check(run.Scenario, run.Fault)) found.Add((run.Fault, failure));
+    });
+    foreach (var (_, what) in found.Where(f => f.Fault == "")) Console.WriteLine($"without any fault: {what}");
+    int missed = 0;
+    foreach (var fault in list)
+    {
+        var first = found.Where(f => f.Fault == fault[0]).Select(f => f.What.ReplaceLineEndings(" ")).Order().FirstOrDefault();
+        if (first == null) missed++;
+        Console.WriteLine(first == null ? $"MISSED   {fault[1]}" : $"noticed  {fault[1]}: {(first.Length > 110 ? first[..110] : first)}");
+    }
+    bool clean = found.All(f => f.Fault != "");
+    Console.WriteLine($"{list.Count - missed} of {list.Count} faults noticed in {runs.Count} runs, {clock.Elapsed.TotalSeconds:0.0} s");
+    return missed == 0 && clean && list.Count > 0 ? 0 : 1;
+}
+
+List<string> Check(Scenario scenario, string fault = "")
+{
+    if (fault != "") scenario = scenario with { Settings = new(scenario.Settings) { ["PARITY_FAULT"] = fault } };
+    try
+    {
+        // A second, slower run separates real differences from messages that were still on the way.
+        var differences = new List<Difference>();
+        foreach (int quiet in new[] { 200, 800 })
+        {
+            var (theirs, ours, sent) = Play(scenario, quiet, fault);
+            foreach (var item in sent) coverage.Add(item);
+            differences = Compare(scenario.Name, theirs, ours);
+            if (quiet == 200)
+            {
+                Interlocked.Add(ref steps, theirs.Count);
+                Interlocked.Add(ref lines, theirs.Sum(s => s.Seen.Count));
+            }
+            foreach (var difference in differences) foreach (var gap in gaps.Explain(difference)) used.Add(gap);
+            differences.RemoveAll(d => !d.Exists);
+            official[scenario.Name] = theirs;
+            if (differences.Count == 0 || fault != "") break;
+        }
+        return differences.Select(d => $"DIFFERENT {d}").ToList();
+    }
+    catch (Exception e)
+    {
+        return [$"BROKEN {scenario.Name}: {string.Join("\n", (e as AggregateException)?.Flatten().InnerExceptions.Select(i => $"{i}") ?? [$"{e}"])}"];
+    }
+}
+
+(List<(string Step, List<string> Seen)>, List<(string Step, List<string> Seen)>, HashSet<string>) Play(Scenario scenario, int quiet, string fault)
 {
     var sent = new[] { new HashSet<string>(), new HashSet<string>() };
-    var runs = new[] { Kind.CSharp, Kind.Rust }.Select(kind => Task.Factory.StartNew(() =>
+    List<(string Step, List<string> Seen)> Run(Kind kind)
     {
-        var directory = Path.Combine(work, $"{scenario.Name}-{quiet}-{kind}");
+        var directory = Path.Combine(work, $"{scenario.Name}-{quiet}-{kind}{(fault == "" ? "" : $"-fault {fault}")}");
         Directory.CreateDirectory(directory);
         using var world = new World(kind, servers, directory, sent[(int)kind], quiet, scenario.Settings);
         try
@@ -88,7 +143,13 @@ return failures.IsEmpty ? 0 : 1;
             File.WriteAllLines(Path.Combine(directory, "transcript.txt"), world.Transcript.SelectMany(s => s.Seen.Prepend($"== {s.Step}")));
         }
         return world.Transcript;
-    }, TaskCreationOptions.LongRunning)).ToArray();
+    }
+    if (!live)
+    {
+        if (!recorded.TryGetValue(scenario.Name, out var known)) throw new InvalidDataException("official.txt does not know this scenario");
+        return (known, Run(scenario.First).Select(s => (s.Step, s.Seen.Select(Recording.Short).ToList())).ToList(), sent[(int)scenario.First]);
+    }
+    var runs = new[] { Kind.CSharp, Kind.Rust }.Select(kind => Task.Factory.StartNew(() => Run(kind), TaskCreationOptions.LongRunning)).ToArray();
     Task.WaitAll(runs);
     return (runs[0].Result, runs[1].Result, sent[0]);
 }

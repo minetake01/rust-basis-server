@@ -2,12 +2,13 @@
 //! connect cookies in its LiteNetLib. An address may only start so many connections, and while the
 //! server is busy it first has to prove that it receives what is sent to it.
 
+use basis_clock::Instant;
 use basis_config::ServerConfig;
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub const COOKIE_BYTES: usize = 16;
 const MAX_ADDRESSES: usize = 65536;

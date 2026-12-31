@@ -9,14 +9,18 @@ using N = Basis.Network.Core.BasisNetworkCommons;
 
 namespace Parity;
 
-public sealed record Scenario(string Name, Action<World> Run, Dictionary<string, string> Settings);
+/// `First` is who runs first when only one server is started and compared with the recording.
+public sealed record Scenario(string Name, Action<World> Run, Dictionary<string, string> Settings, Kind First = Kind.Rust);
 
 public static partial class Scenarios
 {
     public static readonly List<Scenario> All = new();
 
     private static void Add(string name, Action<World> run, params (string, string)[] settings) =>
-        All.Add(new Scenario(name, run, settings.ToDictionary(s => s.Item1, s => s.Item2)));
+        Add(Kind.Rust, name, run, settings);
+
+    private static void Add(Kind first, string name, Action<World> run, params (string, string)[] settings) =>
+        All.Add(new Scenario(name, run, settings.ToDictionary(s => s.Item1, s => s.Item2), first));
 
     // Wire types at a glance: b(yte), u(short).
     private static byte b(int value) => (byte)value;

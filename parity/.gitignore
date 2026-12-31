@@ -2,3 +2,4 @@ bin/
 obj/
 work/
 upstream/
+__pycache__/

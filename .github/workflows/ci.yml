@@ -1,9 +1,14 @@
 name: CI
 
+# The runners come with stable Rust and .NET 10. Installing them again would take longer than most
+# of the jobs.
+
 on:
   push:
     branches: [main]
+    paths-ignore: ["**.md"]
   pull_request:
+    paths-ignore: ["**.md"]
   workflow_dispatch:
 
 permissions:
@@ -25,20 +30,18 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install stable Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+      - name: Check formatting
+        run: cargo fmt --all -- --check
 
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
 
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+  # Includes compat_e2e, which starts the real basis-server-rs and checks what does not need the
+  # official server: config.xml and its upgrade, admin seeding, log shape, health and REST, server
+  # info and refusals.
   test:
     name: Tests (${{ matrix.os }})
     strategy:
@@ -48,11 +51,20 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
+      # Drive C is slow there: unpacking the dependencies takes three times as long, and the first
+      # start of rustc and of the linker several seconds each. So the former go to D, and the latter
+      # are started now, while the checkout and the cache are still on their way.
+      - name: Get Windows going
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          "CARGO_HOME=D:\cargo" >> $env:GITHUB_ENV
+          New-Item -ItemType Directory D:\warm-up | Out-Null
+          'fn main() {}' > D:\warm-up\main.rs
+          Start-Process pwsh -WorkingDirectory D:\warm-up -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command', 'cargo -V; rustc main.rs'
+
       - name: Checkout
         uses: actions/checkout@v4
-
-      - name: Install stable Rust
-        uses: dtolnay/rust-toolchain@stable
 
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
@@ -60,67 +72,20 @@ jobs:
       - name: Run tests
         run: cargo test --workspace --locked
 
-  compatibility:
-    name: Compatibility (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Install stable Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Rust build
-        uses: Swatinem/rust-cache@v2
-
-      # Starts the real basis-server-rs and checks what does not need the official server: config.xml
-      # and its upgrade, admin seeding, log shape, health and REST, server info and refusals.
-      - name: Run compatibility suite
-        run: cargo test -p basis-server --test compat_e2e --locked -- --test-threads=1
-
+  # Against the recording of the official server. official.yml checks the recording itself.
   parity:
     name: Same behaviour as the official server
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Name the official version
-        id: upstream
-        run: echo "commit=$(tr -d '\r\n' < parity/upstream.txt)" >> "$GITHUB_OUTPUT"
-
-      - name: Fetch the official server
-        uses: actions/checkout@v4
-        with:
-          repository: BasisVR/Basis
-          ref: ${{ steps.upstream.outputs.commit }}
-          path: parity/upstream
-          sparse-checkout: |
-            Basis Server
-          filter: blob:none
-
-      - name: Install .NET
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: 10.0.x
-
-      - name: Install stable Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Rust build
-        uses: Swatinem/rust-cache@v2
+      - name: Prepare
+        uses: ./.github/actions/comparison
 
       - name: Compare
-        run: parity/run.sh
-
-      - name: Check that the comparison notices faults
-        run: python3 parity/mutate.py
+        run: python3 parity/run.py
 
       - name: Keep what the servers did
         if: failure()
@@ -132,6 +97,20 @@ jobs:
             parity/work/runs/*/transcript.txt
             parity/work/runs/*/server.log
 
+  faults:
+    name: The comparison notices faults
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Prepare
+        uses: ./.github/actions/comparison
+
+      - name: Check that the comparison notices faults
+        run: python3 parity/mutate.py
+
   proofs:
     name: Proofs
     runs-on: ubuntu-latest
@@ -140,10 +119,16 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install stable Rust
-        uses: dtolnay/rust-toolchain@stable
+      # All that the proofs are about. What was proven of the same files stays proven.
+      - name: See whether this is proven already
+        id: proven
+        uses: actions/cache@v4
+        with:
+          path: proven.txt
+          key: proven-${{ hashFiles('.github/workflows/ci.yml', 'verification/**', 'crates/basis-wire/**', 'crates/basis-clock/**', 'crates/basis-transport/src/reliable.rs', 'crates/basis-protocol/src/lz4.rs') }}
 
       - name: Install the provers
+        if: steps.proven.outputs.cache-hit != 'true'
         run: |
           cargo install --locked kani-verifier --version 0.69.0
           cargo kani setup
@@ -154,21 +139,7 @@ jobs:
           echo "TLA2TOOLS=$RUNNER_TEMP/tla2tools.jar" >> "$GITHUB_ENV"
 
       - name: Prove
-        run: bash verification/run.sh
-
-  build:
-    name: Release build
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Install stable Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Rust build
-        uses: Swatinem/rust-cache@v2
-
-      - name: Build release
-        run: cargo build --workspace --release --locked
+        if: steps.proven.outputs.cache-hit != 'true'
+        run: |
+          bash verification/run.sh
+          date > proven.txt

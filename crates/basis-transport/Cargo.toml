@@ -4,7 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+virtual-time = ["basis-clock/virtual-time"]
+
 [dependencies]
+basis-clock = { path = "../basis-clock" }
 basis-wire = { path = "../basis-wire" }
 basis-protocol = { path = "../basis-protocol" }
 basis-crypto = { path = "../basis-crypto" }

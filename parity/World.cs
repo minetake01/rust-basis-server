@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -24,6 +26,16 @@ public sealed partial class World : IDisposable
     private readonly Servers _servers;
     private readonly Dictionary<string, string> _settings;
     private Process _process;
+    /// What runs now; after a restart that may be the other server.
+    private Kind _running;
+    /// What stands between a client and the server.
+    private readonly List<Relay> _roads = new();
+    private readonly UdpClient _stepper = new(new IPEndPoint(IPAddress.Loopback, 0)), _stepper6 = new(new IPEndPoint(IPAddress.IPv6Loopback, 0));
+    private readonly Stopwatch _clock = Stopwatch.StartNew();
+    private long _passed;
+    private int _steps;
+    private bool? _listensToIPv6;
+    private readonly HashSet<IPAddress> _reached = new();
     private readonly StringBuilder _log = new();
     private readonly int _quiet;
 
@@ -51,7 +63,7 @@ public sealed partial class World : IDisposable
     {
         _process.Kill(true);
         _process.WaitForExit();
-        _process = Start(Kind);
+        _process = Start(_running);
     }
 
     /// Changes a setting of the transport. Takes effect on restart.
@@ -63,8 +75,52 @@ public sealed partial class World : IDisposable
         document.Save(path);
     }
 
+    /// Whether the time of the server only passes in <see cref="Pass"/>.
+    public bool Virtual => _servers.Virtual && _running == Kind.Rust;
+
+    /// Milliseconds.
+    private long Now => Virtual ? _passed : _clock.ElapsedMilliseconds;
+
+    /// How much time passes in one turn.
+    private const int Turn = 10;
+
+    /// Lets the server do all it has to do within this time, see `steps` in inbound.rs.
+    private void Pass(int milliseconds)
+    {
+        // Each protocol has a queue of its own. What came by IPv6 has to be dealt with as well.
+        if (_clients.Any(c => c.OverIPv6) && (_listensToIPv6 ??= ListensToIPv6())) Pass(_stepper6, IPAddress.IPv6Loopback, 0);
+        Pass(_stepper, IPAddress.Loopback, milliseconds);
+        _passed += milliseconds;
+    }
+
+    private void Pass(UdpClient from, IPAddress address, int milliseconds)
+    {
+        byte[] request = [0xFF, .. "parity step"u8, .. BitConverter.GetBytes(++_steps), .. BitConverter.GetBytes(milliseconds)];
+        if (_process.HasExited) return;
+        // Connected, it hears when nobody listens there.
+        if (_reached.Add(address)) from.Connect(address, Port);
+        for (var clock = Stopwatch.StartNew(); clock.Elapsed < TimeSpan.FromSeconds(30);)
+        {
+            try
+            {
+                // Again if there is no answer: it is lost if the server has more to read than fits.
+                from.Send(request, request.Length);
+                IPEndPoint? sender = null;
+                while (from.Client.Poll(50_000, SelectMode.SelectRead)) if (from.Receive(ref sender).SequenceEqual(request)) return;
+            }
+            catch (SocketException)
+            {
+                return;
+            }
+            if (_process.WaitForExit(0)) return;
+        }
+        throw new InvalidOperationException($"the server stands still:\n{ServerLog}");
+    }
+
     private Process Start(Kind kind)
     {
+        _running = kind;
+        _listensToIPv6 = null;
         lock (_log) _log.AppendLine($"---- {kind}");
         int before = ServerLog.Length;
         var start = new ProcessStartInfo { RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true, UseShellExecute = false, WorkingDirectory = Directory };
@@ -77,7 +133,7 @@ public sealed partial class World : IDisposable
         else
         {
             start.FileName = Path.Combine(Directory, Path.GetFileName(_servers.Rust));
-            if (!System.IO.File.Exists(start.FileName)) System.IO.File.Copy(_servers.Rust, start.FileName);
+            if (!System.IO.File.Exists(start.FileName)) Servers.Link(_servers.Rust, start.FileName);
         }
         var environment = new Dictionary<string, string>
         {
@@ -97,13 +153,15 @@ public sealed partial class World : IDisposable
         {
             if (!process.HasExited && clock.Elapsed < TimeSpan.FromSeconds(60))
             {
-                Thread.Sleep(20);
+                Thread.Sleep(Virtual ? 1 : 20);
                 continue;
             }
             if (!process.HasExited) process.Kill(true);
             throw new InvalidOperationException($"{kind} server did not start:\n{ServerLog}");
         }
-        Thread.Sleep(300);
+        _process = process;
+        if (Virtual) Pass(300);
+        else Thread.Sleep(300);
         return process;
     }
 
@@ -139,7 +197,14 @@ public sealed partial class World : IDisposable
 
     /// Lines of the log, without their time, that contain one of `parts`.
     public IEnumerable<string> Logged(params string[] parts) =>
-        ServerLog.Split('\n').Where(l => parts.Any(l.Contains)).Select(l => l[(l.IndexOf(']') + 2)..].Trim());
+        (Virtual ? LogFiles() : ServerLog).Split('\n').Where(l => parts.Any(l.Contains)).Select(l => l[(l.IndexOf(']') + 2)..].Trim());
+
+    /// The output of the server takes its time to get here, the files do not.
+    private string LogFiles() => string.Concat(System.IO.Directory.GetFiles(Path.Combine(Directory, "Logs"), "*.log").Order().Select(path =>
+    {
+        using var reader = new StreamReader(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite));
+        return reader.ReadToEnd();
+    }));
 
     /// How the server ended by itself, or that it did not.
     public string Ending() => _process.WaitForExit(15_000) ? $"exit code {_process.ExitCode}" : "still running";
@@ -251,10 +316,10 @@ public sealed partial class World : IDisposable
 
     public bool PumpUntil(Func<bool> done, int milliseconds)
     {
-        var clock = Stopwatch.StartNew();
+        long start = Now;
         while (!done())
         {
-            if (clock.ElapsedMilliseconds > milliseconds) return false;
+            if (Now - start > milliseconds) return false;
             Pump();
         }
         return true;
@@ -265,28 +330,52 @@ public sealed partial class World : IDisposable
     public void PumpFor(int milliseconds)
     {
         int turns = 0;
-        var clock = Stopwatch.StartNew();
-        while (turns++ < 8 || clock.ElapsedMilliseconds < milliseconds) Pump();
+        long start = Now;
+        while (turns++ < 8 || Now - start < milliseconds) Pump();
+    }
+
+    /// Only looks after one client, and without a pause.
+    public void Rush(Client client, Func<bool> done, int milliseconds)
+    {
+        for (long start = Now; !done() && Now - start < milliseconds;)
+        {
+            if (Virtual) Pump();
+            else client.Pump();
+        }
+    }
+
+    public Relay Road()
+    {
+        var road = new Relay(Port, !Virtual);
+        _roads.Add(road);
+        return road;
     }
 
     private void Settle()
     {
-        var quiet = Stopwatch.StartNew();
-        var total = Stopwatch.StartNew();
+        long start = Now, quiet = Now;
         int seen = -1;
-        while (quiet.ElapsedMilliseconds < _quiet && total.ElapsedMilliseconds < 20 * _quiet)
+        while (Now - quiet < _quiet && Now - start < 20 * _quiet)
         {
             Pump();
             int now = _clients.Sum(c => c.Pending);
-            if (now != seen) quiet.Restart();
+            if (now != seen) quiet = Now;
             seen = now;
         }
     }
 
     private void Pump()
     {
-        foreach (var client in _clients) if (!client.Disconnected) client.Pump();
-        Thread.Sleep(2);
+        if (!Virtual)
+        {
+            foreach (var client in _clients) if (!client.Disconnected) client.Pump();
+            Thread.Sleep(2);
+            return;
+        }
+        foreach (var road in _roads) road.Pass();
+        foreach (var client in _clients) if (!client.Disconnected) client.Pump(Turn);
+        foreach (var road in _roads) road.Pass();
+        Pass(Turn);
     }
 
     /// A port free for both UDP and TCP that no other world of this process was given. Below those
@@ -309,7 +398,13 @@ public sealed partial class World : IDisposable
         }
     }
 
+    private bool ListensToIPv6() => IPGlobalProperties.GetIPGlobalProperties().GetActiveUdpListeners()
+        .Any(at => at.Port == Port && at.AddressFamily == AddressFamily.InterNetworkV6);
+
     private static int _lastPort = 20_000;
+
+    /// Two processes that compare at the same time must not try the same ports.
+    public static void PortsFrom(int first) => _lastPort = first;
 
     private void Stop()
     {
@@ -319,7 +414,12 @@ public sealed partial class World : IDisposable
         foreach (var client in _clients) if (!client.Disconnected) client.Leave();
     }
 
-    public void Dispose() => Stop();
+    public void Dispose()
+    {
+        Stop();
+        _stepper.Dispose();
+        _stepper6.Dispose();
+    }
 }
 
 public sealed record HttpResult(int Status, string Allow, string Body)
@@ -351,9 +451,23 @@ public sealed record HttpResult(int Status, string Allow, string Body)
     };
 }
 
-/// The two builds under comparison.
-public sealed record Servers(string CSharp, string Rust)
+/// The two builds under comparison. `Virtual`: time only passes for the Rust server when told so.
+public sealed record Servers(string CSharp, string Rust, bool Virtual)
 {
+    /// The same program under another name. A copy would be new to a virus scanner, which then holds
+    /// up its start for half a second.
+    public static void Link(string from, string to)
+    {
+        if (OperatingSystem.IsWindows() ? CreateHardLink(to, from, 0) : link(from, to) == 0) return;
+        throw new IOException($"cannot link {to} to {from}: {Marshal.GetLastPInvokeErrorMessage()}");
+    }
+
+    [DllImport("kernel32", EntryPoint = "CreateHardLinkW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool CreateHardLink(string name, string existing, nint security);
+
+    [DllImport("libc", SetLastError = true)]
+    private static extern int link(string existing, string name);
+
     public static void Copy(string from, string to)
     {
         System.IO.Directory.CreateDirectory(to);
