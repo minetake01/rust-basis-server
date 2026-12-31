@@ -80,19 +80,21 @@ fn is_homoglyph(expected: char, element: &str) -> bool {
         .is_some_and(|(_, look_alikes)| look_alikes.contains(element))
 }
 
-fn is_valid_trigram(trigram: &str, banned_word: &str) -> bool {
-    units(trigram) == 3
-        && !lower_text(banned_word).contains(trigram)
-        && trigram_set().contains(trigram)
+/// The ordinary three-letter run that begins at each element, if one does.
+fn trigrams(elements: &[&str]) -> Vec<Option<String>> {
+    let runs = elements.windows(3).map(|run| lower_text(&run.concat()));
+    runs.map(|run| (units(&run) == 3 && trigram_set().contains(run.as_str())).then_some(run))
+        .collect()
 }
 
-/// True when the element at `index` is part of an ordinary three-letter run.
-fn check_trigram(elements: &[&str], index: usize, banned_word: &str) -> bool {
-    [index.checked_sub(2), index.checked_sub(1), Some(index)]
-        .into_iter()
+/// True when the element at `index` is part of an ordinary three-letter run that `word`, in lower
+/// case, does not have itself.
+fn check_trigram(trigrams: &[Option<String>], index: usize, word: &str) -> bool {
+    let end = trigrams.len().min(index + 1);
+    trigrams[index.saturating_sub(2).min(end)..end]
+        .iter()
         .flatten()
-        .filter_map(|start| elements.get(start..start + 3))
-        .any(|run| is_valid_trigram(&lower_text(&run.concat()), banned_word))
+        .any(|run| !word.contains(run.as_str()))
 }
 
 fn is_letter(element: &str) -> bool {
@@ -121,11 +123,16 @@ fn is_embedded_in_word(elements: &[&str], matched: &[usize]) -> bool {
 }
 
 /// Indices of the elements that spell `word`, or `None` when it does not occur.
-fn find_word(elements: &[&str], word: &str) -> Option<Vec<usize>> {
+fn find_word(elements: &[&str], trigrams: &[Option<String>], word: &str) -> Option<Vec<usize>> {
     let target: Vec<char> = word.chars().collect();
+    let first = *target.first()?;
+    if !elements.iter().any(|element| is_homoglyph(first, element)) {
+        return None;
+    }
+    let lowered = lower_text(word);
     let mut matched = Vec::new();
     for (index, element) in elements.iter().enumerate() {
-        let is_trigram = check_trigram(elements, index, word);
+        let is_trigram = check_trigram(trigrams, index, &lowered);
         if is_homoglyph(*target.get(matched.len())?, element) && !is_trigram {
             matched.push(index);
         } else if is_trigram {
@@ -144,33 +151,38 @@ fn find_word(elements: &[&str], word: &str) -> Option<Vec<usize>> {
 /// The first entry of `words` that occurs in `text`.
 pub fn contains_banned_word(text: &str, words: &[String]) -> Option<String> {
     let elements = elements(text);
+    let trigrams = trigrams(&elements);
     words
         .iter()
-        .find(|word| !word.is_empty() && find_word(&elements, word).is_some())
+        .find(|word| !word.is_empty() && find_word(&elements, &trigrams, word).is_some())
         .cloned()
 }
 
 /// Replaces banned-word characters with `*`, matching BasisWordFilter.Filter.
 pub fn filter(text: &str, words: &[String]) -> String {
     let mut result = text.to_string();
-    for word in words.iter().filter(|word| !word.is_empty()) {
-        loop {
-            let elements = elements(&result);
-            let Some(matched) = find_word(&elements, word) else {
-                break;
-            };
-            let mut masked = String::with_capacity(result.len());
-            for (index, element) in elements.iter().enumerate() {
-                if matched.contains(&index) {
-                    masked.extend(std::iter::repeat_n('*', units(element)));
-                } else {
-                    masked.push_str(element);
-                }
+    let mut from = 0;
+    // The text only has to be taken apart again after something was replaced.
+    loop {
+        let elements = elements(&result);
+        let trigrams = trigrams(&elements);
+        let found = words[from..].iter().enumerate().find_map(|(ahead, word)| {
+            find_word(&elements, &trigrams, word).map(|matched| (ahead, matched))
+        });
+        let Some((ahead, matched)) = found else {
+            return result;
+        };
+        from += ahead;
+        let mut masked = String::with_capacity(result.len());
+        for (index, element) in elements.iter().enumerate() {
+            if matched.contains(&index) {
+                masked.extend(std::iter::repeat_n('*', units(element)));
+            } else {
+                masked.push_str(element);
             }
-            result = masked;
         }
+        result = masked;
     }
-    result
 }
 
 #[cfg(test)]

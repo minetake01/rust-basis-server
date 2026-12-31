@@ -2,10 +2,10 @@
 //! server. A port of C# `BasisAvatarHostLedger`. Pieces fetched from their owner are kept for the
 //! next one who asks.
 
+use basis_clock::Instant;
 use basis_wire::Writer;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
-use std::time::Instant;
 
 pub const MESSAGE_ID: u16 = 64;
 pub const MESSAGE_NAME: &str = "basis.avatarhost";

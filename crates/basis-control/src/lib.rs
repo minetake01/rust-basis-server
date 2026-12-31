@@ -5,12 +5,12 @@
 //! `run <command>` or `attach`, and command output is `I|W|E <text>` terminated by
 //! `done <code>`, matching `BasisControlProtocol`/`BasisControlServer`.
 
+use basis_clock::Instant;
 use basis_logging::{info, warn};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
 
 #[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};

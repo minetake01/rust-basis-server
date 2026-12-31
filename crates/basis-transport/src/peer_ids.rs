@@ -2,8 +2,9 @@
 //! first, once they have been free for five seconds. Reuse keeps ids small, and small ids fit the
 //! one-byte form of voice and avatar messages.
 
+use basis_clock::Instant;
 use std::collections::VecDeque;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub const REUSE_DELAY: Duration = Duration::from_secs(5);
 

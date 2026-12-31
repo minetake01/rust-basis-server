@@ -2,6 +2,7 @@
 //! `BasisStorageRecord` and the file and memory backends. Files are the same, so a server can
 //! take over the `storage` folder of the official one.
 
+use basis_clock::{Busy, Disk, Instant};
 use basis_logging::{error, info, warn};
 use basis_protocol::dotnet::is_format;
 use basis_wire::{Reader, Writer};
@@ -15,7 +16,7 @@ use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const MAX_NAME: usize = 64;
 const MAX_VALUE: usize = u16::MAX as usize;
@@ -566,6 +567,8 @@ enum Work {
         id: u16,
         body: Body,
         limits: Limits,
+        /// Given back once the answer is there.
+        _busy: Busy,
     },
     /// The player has left.
     Forget(String),
@@ -590,6 +593,7 @@ pub struct Storage {
     replies: Receiver<(Ticket, Vec<u8>)>,
     budgets: HashMap<String, Budget>,
     next_expiry: Instant,
+    disk: Disk,
 }
 
 fn lane_of(key: &str) -> usize {
@@ -637,6 +641,7 @@ impl Storage {
             replies,
             budgets: HashMap::new(),
             next_expiry: Instant::now() + FIRST_EXPIRY,
+            disk: Disk::new(),
         })
     }
 
@@ -686,13 +691,19 @@ impl Storage {
             id: request.id,
             body,
             limits,
+            _busy: Busy::new(),
         };
         let sent = self.lanes[lane].0.send(work);
         sent.map_err(|_| Status::Unavailable)
     }
 
-    pub fn next_reply(&self) -> Option<(Ticket, Vec<u8>)> {
-        self.replies.try_recv().ok()
+    pub fn next_reply(&mut self) -> Option<(Ticket, Vec<u8>)> {
+        if !self.disk.is_done() {
+            return None;
+        }
+        let reply = self.replies.try_recv().ok()?;
+        self.disk.start_next();
+        Some(reply)
     }
 
     pub fn forget(&self, owner: &str) {
@@ -759,6 +770,7 @@ impl Lane {
                     id,
                     body,
                     limits,
+                    _busy,
                 } => {
                     self.shared.waiting[self.number].fetch_sub(1, Relaxed);
                     let key = owner_key(&owner);

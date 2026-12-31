@@ -40,6 +40,7 @@ public sealed class Client
     public readonly string Name;
     public readonly Identity Identity;
     public readonly NetPeer Peer;
+    public readonly bool OverIPv6;
     public bool LoggedIn { get; private set; }
     public bool Disconnected { get; private set; }
     /// Gave up because the server did not react to any request to connect.
@@ -65,6 +66,7 @@ public sealed class Client
         Name = name;
         Identity = identity;
         _coverage = coverage;
+        OverIPv6 = host.Contains(':');
         var ready = new ReadyMessage
         {
             playerMetaDataMessage = new ClientMetaDataMessage { playerDisplayName = name, playerUUID = identity.Did, playerPlatform = platform },
@@ -88,8 +90,15 @@ public sealed class Client
 
     public void Pump()
     {
-        _network.Update((float)_clock.Elapsed.TotalMilliseconds);
+        float elapsed = (float)_clock.Elapsed.TotalMilliseconds;
         _clock.Restart();
+        Pump(elapsed);
+    }
+
+    /// `elapsed`: milliseconds since the last time.
+    public void Pump(float elapsed)
+    {
+        _network.Update(elapsed);
         _network.Poll();
     }
 
@@ -178,7 +187,7 @@ public sealed class Client
                 _names[assigned.GetUShort()] = name;
             }
             if (channel >= BasisNetworkCommons.PluginReliableChannel && body.Length > 2 && _plugins.TryGetValue(BitConverter.ToUInt16(body), out var plugin)) OnPlugin?.Invoke(plugin.Name, body[2..]);
-            foreach (var line in Describe(channel, body)) _received.Add((channel, $"{Inventory.ChannelName(channel)}/{method} {line}"));
+            foreach (var line in Describe(channel, Aliases.Resolve(body))) _received.Add((channel, $"{Inventory.ChannelName(channel)}/{method} {line}"));
         }
         finally
         {

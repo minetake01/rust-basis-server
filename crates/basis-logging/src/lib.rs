@@ -4,6 +4,7 @@
 //! and (when `HasFileSupport` is enabled) to `Logs/yyyy-MM-dd.log`. This crate reproduces that
 //! external shape, including the control-character sanitisation and the two boot lines.
 
+use basis_clock::Instant;
 use chrono::{Local, Utc};
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
@@ -13,7 +14,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {

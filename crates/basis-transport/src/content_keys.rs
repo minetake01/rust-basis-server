@@ -2,10 +2,11 @@
 //! and `BasisContentKeyProtocol`. Players hand keys to each other sealed, so the server cannot read
 //! them; the keys of what was loaded with a password the server holds and hands out itself.
 
+use basis_clock::Instant;
 use basis_wire::wire::{Reader, WireResult, Writer};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub const MESSAGE_NAME: &str = "basis.contentkeys";
 pub const MESSAGE_ID: u16 = 65;

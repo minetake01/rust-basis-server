@@ -13,6 +13,7 @@ use crate::reliable::{Fragments, Receiver, RoundTrip, Sender};
 use crate::storage::{self, Storage};
 use crate::traffic::Traffic;
 use basis_avatar::repack;
+use basis_clock::Instant;
 use basis_config::ServerConfig;
 use basis_health::{HealthConfig, HealthStats};
 use basis_logging::{debug, error, info, warn};
@@ -26,7 +27,7 @@ use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 mod admin;
 mod avatars;
@@ -888,7 +889,7 @@ impl Server {
         if let Some(socket) = &self.socket_v6 {
             sockets.push(socket.try_clone()?);
         }
-        let inbound = Inbound::start(sockets)?;
+        let mut inbound = Inbound::start(sockets)?;
         loop {
             let iteration = Instant::now();
             if self

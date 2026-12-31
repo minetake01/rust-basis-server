@@ -6,6 +6,7 @@
 
 use crate::content_keys::{Id, KEY_BYTES, MAX_ENTRIES, SALT_BYTES};
 use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
+use basis_clock::Busy;
 use serde_json::Value;
 use std::collections::HashSet;
 use std::io::Read;
@@ -24,6 +25,8 @@ struct Job {
     content: Id,
     url: String,
     password: String,
+    /// Given back once the keys are there.
+    _busy: Busy,
 }
 
 pub struct Prepared {
@@ -53,6 +56,7 @@ impl KeyMaker {
             content,
             url,
             password,
+            _busy: Busy::new(),
         });
     }
 
@@ -94,8 +98,14 @@ fn derive(url: &str, password: &str) -> Result<Vec<u8>, String> {
     }
     let agent = ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(60))
-        .user_agent("BasisServer/1.0 (Basis content keys)")
-        .build();
+        .user_agent("BasisServer/1.0 (Basis content keys)");
+    // The scenarios name hosts that do not exist. Finding that out takes Windows seconds.
+    #[cfg(feature = "virtual-time")]
+    let agent = agent.resolver(|address: &str| {
+        let known = address.parse().map(|address| vec![address]);
+        known.map_err(std::io::Error::other)
+    });
+    let agent = agent.build();
     let read = |start: u64, length: usize| read(&agent, url, start, length);
     let mut header = [0; HEADER_BYTES as usize];
     header.copy_from_slice(&read(0, HEADER_BYTES as usize)?);

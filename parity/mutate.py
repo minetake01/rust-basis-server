@@ -1,12 +1,16 @@
 """Breaks the server on purpose, one way at a time, and checks that the comparison notices.
 
-Run parity/run.sh first, then: python3 parity/mutate.py [part of a name...]
-Works on a copy in parity/work/mutants, never on the source itself. Fails if a fault goes unnoticed.
+  python3 parity/mutate.py [part of a name...]
+
+Works on a copy in parity/work/mutants, never on the source itself. All faults are built into one
+server, where `PARITY_FAULT` says which of them is there. Fails if a fault goes unnoticed, or if the
+comparison finds something without any.
 """
 import os
-import shutil
 import subprocess
 import sys
+
+from run import prepare
 
 PARITY = os.path.dirname(os.path.abspath(__file__))
 SOURCE = os.path.dirname(PARITY)
@@ -16,86 +20,92 @@ PROTOCOL = 'crates/basis-protocol/src/protocol.rs'
 TRANSPORT = 'crates/basis-transport/src/transport.rs'
 PARTS = 'crates/basis-transport/src/transport/'
 
-# What breaks, where, which text becomes which, and the scenarios that have to notice.
+# What breaks, where, which text becomes which, and the scenarios that have to notice. `FAULT` is
+# true while this fault is to be there.
 FAULTS = [
-    ('voice without its silence byte', PROTOCOL, '    w.put_u8(silence);\n    w.put_bytes(frame);\n    w.into_vec()\n}\n\n/// Voice for `Ann', '    w.put_bytes(frame);\n    w.into_vec()\n}\n\n/// Voice for `Ann', ['voice']),
-    ('ids above 255 in one byte', PROTOCOL, 'id > u16::from(u8::MAX)', 'id > 999', ['many arrivals']),
-    ('REST takes any key', 'crates/basis-health/src/api.rs', '{AUTHORIZED}', '', ['rest']),
-    ('unproven logins take a place', PARTS + 'login.rs', '.filter(|peer| peer.authenticated && peer.did == uuid)', '.filter(|peer| peer.did == uuid)', ['impostors', 'same player twice']),
-    ('unproven logins reach handlers', TRANSPORT, 'if !peer.authenticated && channel != AUTH_IDENTITY_CHANNEL {', 'if false && !peer.authenticated {', ['early messages']),
-    ('logins never time out', TRANSPORT, 'self.disconnect_peer(addr, "Authentication timeout");', 'let _ = addr;', ['impostors']),
-    ('anybody may use admin requests', PARTS + 'admin.rs', 'self.send_back(from, &format!("No permission: {node}"));\n            return Ok(());', 'self.send_back(from, &format!("No permission: {node}"));', ['admin']),
-    ('passwords are passed on', PARTS + 'saved.rs', 'let password = std::mem::replace(&mut resource.password, marker);', 'let _ = marker;\n        let password = resource.password.clone();', ['objects']),
-    ('a frozen object can be thawed by its creator', PARTS + 'saved.rs', 'own(&current.creator) && !admin && !current.static_admin', 'own(&current.creator) && !admin', ['static objects']),
-    ('saved files are not removed', PARTS + 'saved.rs', 'match std::fs::remove_file(file) {\n            Ok(()) => info!("Deleted', 'match Ok::<(), io::Error>(()) {\n            Ok(()) => info!("Deleted', ['restart']),
-    ('storage is shared between players', PARTS + 'storing.rs', 'storage.submit(ticket, address, &peer.did, request, limits)', 'storage.submit(ticket, address, "all", request, limits)', ['storage']),
-    ('pictures are sent twice', PARTS + 'images.rs', 'if !ready || !image.delivered.insert(player) {', 'image.delivered.insert(player);\n        if !ready {', ['pictures']),
-    ('screens start in the middle', PARTS + 'screen_share.rs', 'else if *needs_key && !is_key {', 'else if false && *needs_key && !is_key {', ['screen share']),
-    ('players cannot change their address', TRANSPORT, 'known.filter(|_| changed == 1', 'known.filter(|_| false && changed == 1', ['change of address']),
-    ('strangers get no answer', TRANSPORT, '| PROP_EMPTY => self.send_raw(&[PROP_PEER_NOT_FOUND], addr),', '| PROP_EMPTY => {}', ['server gone']),
-    ('IPv6 is off', TRANSPORT, 'if !c.ipv6_enabled {', 'if true || !c.ipv6_enabled {', ['IPv6']),
-    ('introductions name the wrong address', 'crates/basis-p2p/src/introduction.rs', 'build(other.internal, other.external, token, predicted)', 'build(other.external, other.internal, token, predicted)', ['addresses told']),
-    ('far players keep attached data', PARTS + 'avatars.rs', 'if far && c.strip_additional_at_low_quality', 'if false && far && c.strip_additional_at_low_quality', ['movement']),
-    ('chat is not filtered', PARTS + 'events.rs', 'let text = basis_protocol::wordfilter::filter(&text, &self.blocked_words);', '', ['chat']),
-    ('answers are lost when a player moves', TRANSPORT, 'peer.endpoint = addr;', 'peer.endpoint = addr;\n                peer.admitted += 1000;', ['while storing']),
-    ('names of groups change in the file', 'crates/basis-permissions/src/store.rs', 'unescape(&rest[..end])', 'rest[..end].to_string()', ['restart']),
-    ('operators see the settings of the start', PARTS + 'admin.rs', 'self.shown_peer_limit.store(limit, Ordering::Relaxed);', 'let _ = limit;', ['what is shown']),
-    ('repeated log lines are all written', 'crates/basis-logging/src/lib.rs', 'if now < *next {', 'if false && now < *next {', ['repeated log']),
-    ('files are overwritten in place', 'crates/basis-config/src/config.rs', 'std::fs::rename(&temporary, path)', 'std::fs::remove_file(&temporary).and_then(|()| std::fs::write(path, content))', ['how files']),
-    ('players are not told that the server stops', TRANSPORT, 'self.say_goodbye();', '', ['control']),
-    ('a default differs', 'crates/basis-config/default-config.xml', '<WorldsLocked>true<', '<WorldsLocked>false<', ['files of']),
+    ('voice without its silence byte', PROTOCOL, '    w.put_u8(silence);\n    w.put_bytes(frame);\n    w.into_vec()\n}\n\n/// Voice for `Ann', '    if !FAULT {\n        w.put_u8(silence);\n    }\n    w.put_bytes(frame);\n    w.into_vec()\n}\n\n/// Voice for `Ann', ['voice']),
+    ('ids above 255 in one byte', PROTOCOL, 'id > u16::from(u8::MAX)', 'id > if FAULT { 999 } else { u16::from(u8::MAX) }', ['many arrivals']),
+    ('REST takes any key', 'crates/basis-health/src/api.rs', 'const SCHEME: &str = "Bearer ";', 'const SCHEME: &str = "Bearer ";\n    if FAULT {\n        return true;\n    }', ['rest']),
+    ('unproven logins take a place', PARTS + 'login.rs', '.filter(|peer| peer.authenticated && peer.did == uuid)', '.filter(|peer| (FAULT || peer.authenticated) && peer.did == uuid)', ['impostors', 'same player twice']),
+    ('unproven logins reach handlers', TRANSPORT, 'if !peer.authenticated && channel != AUTH_IDENTITY_CHANNEL {', 'if !FAULT && !peer.authenticated && channel != AUTH_IDENTITY_CHANNEL {', ['early messages']),
+    ('logins never time out', TRANSPORT, 'self.disconnect_peer(addr, "Authentication timeout");', 'if !FAULT {\n                self.disconnect_peer(addr, "Authentication timeout");\n            }', ['impostors']),
+    ('anybody may use admin requests', PARTS + 'admin.rs', 'self.send_back(from, &format!("No permission: {node}"));\n            return Ok(());', 'self.send_back(from, &format!("No permission: {node}"));\n            if !FAULT {\n                return Ok(());\n            }', ['admin']),
+    ('passwords are passed on', PARTS + 'saved.rs', 'let password = std::mem::replace(&mut resource.password, marker);', 'let password = if FAULT { resource.password.clone() } else { std::mem::replace(&mut resource.password, marker) };', ['objects']),
+    ('a frozen object can be thawed by its creator', PARTS + 'saved.rs', 'own(&current.creator) && !admin && !current.static_admin', 'own(&current.creator) && !admin && (FAULT || !current.static_admin)', ['static objects']),
+    ('saved files are not removed', PARTS + 'saved.rs', 'match std::fs::remove_file(file) {\n            Ok(()) => info!("Deleted', 'match if FAULT { Ok(()) } else { std::fs::remove_file(file) } {\n            Ok(()) => info!("Deleted', ['restart']),
+    ('storage is shared between players', PARTS + 'storing.rs', 'storage.submit(ticket, address, &peer.did, request, limits)', 'storage.submit(ticket, address, if FAULT { "all" } else { peer.did.as_str() }, request, limits)', ['storage']),
+    ('pictures are sent twice', PARTS + 'images.rs', 'if !ready || !image.delivered.insert(player) {', 'if !ready || !image.delivered.insert(player) && !FAULT {', ['pictures']),
+    ('screens start in the middle', PARTS + 'screen_share.rs', 'else if *needs_key && !is_key {', 'else if !FAULT && *needs_key && !is_key {', ['screen share']),
+    ('players cannot change their address', TRANSPORT, 'known.filter(|_| changed == 1', 'known.filter(|_| !FAULT && changed == 1', ['change of address']),
+    ('strangers get no answer', TRANSPORT, '| PROP_EMPTY => self.send_raw(&[PROP_PEER_NOT_FOUND], addr),', '| PROP_EMPTY => {\n                if !FAULT {\n                    self.send_raw(&[PROP_PEER_NOT_FOUND], addr);\n                }\n            }', ['server gone']),
+    ('IPv6 is off', TRANSPORT, 'if !c.ipv6_enabled {', 'if FAULT || !c.ipv6_enabled {', ['IPv6']),
+    ('introductions name the wrong address', 'crates/basis-p2p/src/introduction.rs', 'build(other.internal, other.external, token, predicted)', 'if FAULT { build(other.external, other.internal, token, predicted) } else { build(other.internal, other.external, token, predicted) }', ['addresses told']),
+    ('far players keep attached data', PARTS + 'avatars.rs', 'if far && c.strip_additional_at_low_quality', 'if !FAULT && far && c.strip_additional_at_low_quality', ['movement']),
+    ('chat is not filtered', PARTS + 'events.rs', 'let text = basis_protocol::wordfilter::filter(&text, &self.blocked_words);', 'let text = if FAULT { text } else { basis_protocol::wordfilter::filter(&text, &self.blocked_words) };', ['chat']),
+    ('answers are lost when a player moves', TRANSPORT, 'peer.endpoint = addr;', 'peer.endpoint = addr;\n                if FAULT {\n                    peer.admitted += 1000;\n                }', ['while storing']),
+    ('names of groups change in the file', 'crates/basis-permissions/src/store.rs', 'unescape(&rest[..end])', 'if FAULT { rest[..end].to_string() } else { unescape(&rest[..end]) }', ['restart']),
+    ('operators see the settings of the start', PARTS + 'admin.rs', 'self.shown_peer_limit.store(limit, Ordering::Relaxed);', 'if !FAULT {\n            self.shown_peer_limit.store(limit, Ordering::Relaxed);\n        }', ['what is shown']),
+    ('repeated log lines are all written', 'crates/basis-logging/src/lib.rs', 'if now < *next {', 'if !FAULT && now < *next {', ['repeated log']),
+    ('files are overwritten in place', 'crates/basis-config/src/config.rs', 'std::fs::rename(&temporary, path)', 'if FAULT {\n        return std::fs::remove_file(&temporary).and_then(|()| std::fs::write(path, content));\n    }\n    std::fs::rename(&temporary, path)', ['how files']),
+    ('players are not told that the server stops', TRANSPORT, 'self.say_goodbye();', 'if !FAULT {\n                    self.say_goodbye();\n                }', ['control']),
+    ('a default differs', 'crates/basis-config/src/config.rs', '&TEMPLATE.replace(TEMPLATE_UUID, &new_server_uuid())', '&TEMPLATE.replace(TEMPLATE_UUID, &new_server_uuid()).replace("<WorldsLocked>true<", if FAULT { "<WorldsLocked>false<" } else { "<WorldsLocked>true<" })', ['files of']),
 ]
 
 
 def read(path):
-    with open(path, encoding='utf8', newline='') as file:
+    # Not everything is text; this way all of it survives.
+    with open(path, encoding='utf8', errors='surrogateescape', newline='') as file:
         return file.read()
 
 
-def write(path, text):
-    with open(path, 'w', encoding='utf8', newline='') as file:
-        file.write(text)
+def damaged(files):
+    """The source with every fault in it."""
+    files = dict(files)
+    for number, (name, path, old, new, _) in enumerate(FAULTS):
+        if old not in files[path]:
+            raise SystemExit(f'{name}: the source no longer contains: {old}')
+        active = f'std::env::var("PARITY_FAULT").is_ok_and(|fault| fault == "{number}")'
+        files[path] = files[path].replace(old, new.replace('FAULT', active), 1)
+    return files
 
 
-def damage(text, old, new):
-    if old == '{AUTHORIZED}':
-        body = text.index('{', text.index('->', text.index('fn is_authorized'))) + 1
-        return text[:body] + ' if true { return true; }' + text[body:]
-    if old not in text:
-        raise SystemExit(f'The source no longer contains: {old}')
-    return text.replace(old, new, 1)
-
-
-def noticed(scenarios, server):
-    lines = []
-    for scenario in scenarios:
-        command = ['dotnet', 'bin/Release/net10.0/Parity.dll', '--csharp=work/csharp', f'--rust={server}', f'--only={scenario}',
-                   '--work=' + os.path.join(WORK, 'runs')]
-        output = subprocess.run(command, cwd=PARITY, capture_output=True, text=True, encoding='utf8', errors='replace').stdout
-        if ' scenarios, ' not in output:
-            raise SystemExit(f'The comparison did not run: {output[-500:]}')
-        lines += [line for line in output.splitlines() if line.startswith(('DIFFERENT', 'BROKEN'))]
-    return lines
+def update(tree, files):
+    """Leaves alone what is already right, so that cargo only builds what has changed."""
+    for folder, _, names in os.walk(tree):
+        for name in names:
+            path = os.path.join(folder, name)
+            if os.path.relpath(path, tree).replace(os.sep, '/') not in files:
+                os.remove(path)
+    for name, text in files.items():
+        path = os.path.join(tree, name)
+        if os.path.exists(path) and read(path) == text:
+            continue
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'w', encoding='utf8', errors='surrogateescape', newline='') as file:
+            file.write(text)
 
 
 def main():
-    shutil.rmtree(TREE, ignore_errors=True)
-    shutil.copytree(SOURCE, TREE, ignore=shutil.ignore_patterns('target', '.git', 'parity'))
-    environment = dict(os.environ, CARGO_TARGET_DIR=os.path.join(WORK, 'target'))
-    server = os.path.join(WORK, 'target', 'release', 'basis-server-rs' + ('.exe' if os.name == 'nt' else ''))
-    missed = []
-    for name, path, old, new, scenarios in FAULTS:
-        if sys.argv[1:] and not any(part in name for part in sys.argv[1:]):
-            continue
-        whole = read(os.path.join(SOURCE, path))
-        write(os.path.join(TREE, path), damage(whole, old, new))
-        subprocess.run(['cargo', 'build', '--release', '-q', '-p', 'basis-server'], cwd=TREE, env=environment, check=True)
-        found = noticed(scenarios, server)
-        write(os.path.join(TREE, path), whole)
-        print(f'noticed  {name}: {found[0][:110]}' if found else f'MISSED   {name}', flush=True)
-        if not found:
-            missed.append(name)
-    raise SystemExit(f'{len(missed)} faults went unnoticed' if missed else 0)
+    prepare()
+    source = {'Cargo.toml': read(os.path.join(SOURCE, 'Cargo.toml')), 'Cargo.lock': read(os.path.join(SOURCE, 'Cargo.lock'))}
+    for top in ('crates', 'bin'):
+        for folder, _, names in os.walk(os.path.join(SOURCE, top)):
+            for name in names:
+                path = os.path.join(folder, name)
+                source[os.path.relpath(path, SOURCE).replace(os.sep, '/')] = read(path)
+    update(TREE, damaged(source))
+    target = os.path.join(SOURCE, 'target')
+    subprocess.run(['cargo', 'build', '-q', '--locked', '--profile', 'faults', '-p', 'basis-server', '--features', 'virtual-time', '--target-dir', target], cwd=TREE, check=True)
+
+    chosen = [(number, name, scenarios) for number, (name, _, _, _, scenarios) in enumerate(FAULTS)
+              if not sys.argv[1:] or any(part in name for part in sys.argv[1:])]
+    faults = os.path.join(WORK, 'faults.txt')
+    with open(faults, 'w', encoding='utf8') as file:
+        file.writelines(f'{number}|{name}|{",".join(scenarios)}\n' for number, name, scenarios in chosen)
+    server = os.path.join(target, 'faults', 'basis-server-rs' + ('.exe' if os.name == 'nt' else ''))
+    # Its own ports: parity/run.py may be running as well.
+    raise SystemExit(subprocess.run(['dotnet', 'bin/Release/net10.0/Parity.dll', '--csharp=work/csharp', f'--rust={server}', f'--faults={faults}',
+                                     '--work=' + os.path.join(WORK, 'runs'), '--ports=26000'], cwd=PARITY).returncode)
 
 
 if __name__ == '__main__':

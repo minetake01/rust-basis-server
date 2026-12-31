@@ -6,6 +6,7 @@ use basis_avatar::{delta, repack};
 use basis_protocol::*;
 use basis_wire::{Reader, Writer};
 use std::io::Write;
+use std::sync::OnceLock;
 
 /// Xorshift: the same cases in every run.
 struct Random(u64);
@@ -36,10 +37,11 @@ impl Random {
 
     /// Up to `length` characters: ordinary ones, look-alikes, invisible ones and long ones.
     fn text(&mut self, length: usize) -> String {
+        static CHARACTERS: OnceLock<Vec<char>> = OnceLock::new();
         const POOL: &str = "aаeеoοіi1!s$5@4 .-_*AЕfсkcuthpgnrdé漢😀\u{200b}\u{301}\u{ad}\t\n\r/\\\"<>:#?%&\u{2028}\u{feff}\u{110bd}\u{0}\u{7f}\u{85}\u{3000}\u{fffd}";
-        let pool: Vec<char> = POOL.chars().collect();
+        let pool = CHARACTERS.get_or_init(|| POOL.chars().collect());
         (0..self.below(length + 1))
-            .map(|_| *self.pick(&pool))
+            .map(|_| *self.pick(pool))
             .collect()
     }
 }
@@ -58,9 +60,37 @@ fn array<const N: usize>(bytes: Vec<u8>) -> [u8; N] {
     bytes.try_into().expect("asked for this length")
 }
 
+type Section = fn(&mut Random, &mut Vec<u8>) -> std::io::Result<()>;
+
+/// Every section is made in this many parts, each with random numbers of its own.
+const PARTS: usize = 8;
+
 fn main() -> std::io::Result<()> {
-    let mut r = Random(0x9E37_79B9_7F4A_7C15);
-    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+    let sections: [Section; 8] = [poses, rights, filtered, chat, logins, bundles, ids, names];
+    let parts = sections.iter().flat_map(|section| [*section; PARTS]);
+    let parts: Vec<Section> = parts.chain([few as Section]).collect();
+    let mut out = std::io::stdout().lock();
+    let words = wordfilter::default_words_vec();
+    writeln!(out, "words|{}", list(&words))?;
+    std::thread::scope(|scope| {
+        let working: Vec<_> = (1..)
+            .zip(parts)
+            .map(|(seed, make)| {
+                scope.spawn(move || {
+                    let mut lines = Vec::new();
+                    let mut random = Random(0x9E37_79B9_7F4A_7C15_u64.wrapping_mul(2 * seed + 1));
+                    make(&mut random, &mut lines).map(|()| lines)
+                })
+            })
+            .collect();
+        for part in working {
+            out.write_all(&part.join().expect("no case may panic")?)?;
+        }
+        out.flush()
+    })
+}
+
+fn poses(r: &mut Random, out: &mut Vec<u8>) -> std::io::Result<()> {
     let high = AvatarQuality::High.payload_size();
     let all = [
         AvatarQuality::VeryLow,
@@ -69,7 +99,7 @@ fn main() -> std::io::Result<()> {
         AvatarQuality::High,
     ];
 
-    for _ in 0..10_000 {
+    for _ in 0..10_000 / PARTS {
         let pose = r.bytes(high);
         let lower = all[..3].iter().rev();
         let lower: String = lower
@@ -92,12 +122,10 @@ fn main() -> std::io::Result<()> {
         let (before, after, change) = (hex(before), hex(after), hex(change));
         writeln!(out, "delta|{index}|{before}|{after}|{change}")?;
     }
-    for interval in -100..4000 {
-        let byte = encode_avatar_interval(interval, 50);
-        let decoded = decode_avatar_interval(byte, 50);
-        writeln!(out, "interval|{interval}|{byte}/{decoded}")?;
-    }
+    Ok(())
+}
 
+fn rights(r: &mut Random, out: &mut Vec<u8>) -> std::io::Result<()> {
     let mut nodes: Vec<String> = permission_bitset::INDEX_TO_NODE
         .iter()
         .map(ToString::to_string)
@@ -110,7 +138,7 @@ fn main() -> std::io::Result<()> {
         ]
         .map(Into::into),
     );
-    for _ in 0..10_000 {
+    for _ in 0..10_000 / PARTS {
         let mut some = |one_in| -> Vec<String> {
             let chosen = nodes.iter().filter(|_| r.one_in(one_in));
             chosen.cloned().collect()
@@ -125,10 +153,12 @@ fn main() -> std::io::Result<()> {
             hex(bits)
         )?;
     }
+    Ok(())
+}
 
+fn filtered(r: &mut Random, out: &mut Vec<u8>) -> std::io::Result<()> {
     let words = wordfilter::default_words_vec();
-    writeln!(out, "words|{}", list(&words))?;
-    for _ in 0..30_000 {
+    for _ in 0..30_000 / PARTS {
         let mut text = String::new();
         for _ in 0..=r.below(5) {
             let word = r.pick(&words).clone();
@@ -152,7 +182,11 @@ fn main() -> std::io::Result<()> {
         let filtered = wordfilter::filter(&text, &words);
         writeln!(out, "filter|{}|{}", hex(&text), hex(filtered))?;
     }
-    for number in 0..30_000 {
+    Ok(())
+}
+
+fn chat(r: &mut Random, out: &mut Vec<u8>) -> std::io::Result<()> {
+    for number in 0..30_000 / PARTS {
         let mut body = Vec::new();
         let length = r.below(700);
         while body.len() < length {
@@ -177,21 +211,11 @@ fn main() -> std::io::Result<()> {
         });
         writeln!(out, "chat|{}|{relayed}", hex(message))?;
     }
+    Ok(())
+}
 
-    for sender in [0u16, 1, 255, 256, 300, 65535] {
-        for length in [0, 1, 40] {
-            let frame = r.bytes(length);
-            let message = hex(build_server_voice(sender, 5, 2, &frame));
-            writeln!(out, "voice|{sender}|{}|{message}", hex(frame))?;
-        }
-        let pose = r.bytes(high);
-        let mut message = build_avatar_relay(sender, 9, &pose, &[]);
-        let channel = avatar_channel(AvatarQuality::High, false, sender);
-        message[interval_offset(channel, sender)] = 3;
-        writeln!(out, "pose|{sender}|{}|{}", hex(pose), hex(message))?;
-    }
-
-    for _ in 0..500 {
+fn logins(r: &mut Random, out: &mut Vec<u8>) -> std::io::Result<()> {
+    for _ in 0..504 / PARTS {
         let (own, other) = (array(r.bytes(32)), array(r.bytes(32)));
         let client = basis_crypto::public_key(&other);
         let server = basis_crypto::public_key(&own);
@@ -207,8 +231,11 @@ fn main() -> std::io::Result<()> {
         let output = [hex(transcript), hex(key)].join("/");
         writeln!(out, "login|{did}|{id}|{}|{output}", input.join("|"))?;
     }
+    Ok(())
+}
 
-    for _ in 0..5000 {
+fn bundles(r: &mut Random, out: &mut Vec<u8>) -> std::io::Result<()> {
+    for _ in 0..5000 / PARTS {
         let mut groups = Vec::new();
         for channel in [6u8, 10, 12, 30] {
             if r.one_in(2) {
@@ -240,8 +267,11 @@ fn main() -> std::io::Result<()> {
         let messages: Vec<String> = messages.collect();
         writeln!(out, "bundle|{packed}|{}", messages.join(","))?;
     }
+    Ok(())
+}
 
-    for _ in 0..20_000 {
+fn ids(r: &mut Random, out: &mut Vec<u8>) -> std::io::Result<()> {
+    for _ in 0..20_000 / PARTS {
         let digits = |r: &mut Random, count: usize, pool: &[u8]| -> String {
             (0..count).map(|_| char::from(*r.pick(pool))).collect()
         };
@@ -249,25 +279,25 @@ fn main() -> std::io::Result<()> {
         let case = if r.one_in(2) { &lower[..] } else { &upper[..] };
         let id = match r.below(7) {
             0 => {
-                let plain = digits(&mut r, 32, case);
+                let plain = digits(r, 32, case);
                 let (a, rest) = plain.split_at(8);
                 let parts = [&rest[..4], &rest[4..8], &rest[8..12], &rest[12..]];
                 format!("{a}-{}", parts.join("-"))
             }
-            1 => digits(&mut r, 32, case),
+            1 => digits(r, 32, case),
             2 => {
                 let count = 1 + r.below(21);
-                digits(&mut r, count, b"0123456789")
+                digits(r, count, b"0123456789")
             }
             3 => {
                 let count = r.below(70);
-                digits(&mut r, count, case)
+                digits(r, count, case)
             }
             4 => {
                 let count = r.below(60);
-                format!("did:key:{}", digits(&mut r, count, b"z6MkabcXYZ123"))
+                format!("did:key:{}", digits(r, count, b"z6MkabcXYZ123"))
             }
-            5 => digits(&mut r, 32, b"0123456789abCD-"),
+            5 => digits(r, 32, b"0123456789abCD-"),
             _ => r.text(40),
         };
         let mut w = Writer::new();
@@ -276,8 +306,11 @@ fn main() -> std::io::Result<()> {
         assert_eq!(back, id);
         writeln!(out, "id|{}|{}", hex(id), hex(w.as_slice()))?;
     }
+    Ok(())
+}
 
-    for _ in 0..30_000 {
+fn names(r: &mut Random, out: &mut Vec<u8>) -> std::io::Result<()> {
+    for _ in 0..30_000 / PARTS {
         let name = r.text(30);
         let clean = dotnet::sanitize_display_name(&name);
         writeln!(out, "name|{}|{}", hex(name), hex(clean))?;
@@ -299,15 +332,39 @@ fn main() -> std::io::Result<()> {
             _ => r.text(20),
         };
         writeln!(out, "link|{}|{}", hex(&link), share::is_plain_link(&link))?;
-        let folder = shared_folder(&mut r);
+        let folder = shared_folder(r);
         let kinds = share::folder_item_kinds(&folder);
         let kinds = kinds.map_or("error".into(), hex);
         writeln!(out, "folder|{}|{kinds}", hex(folder))?;
-        let setting = shared_setting(&mut r);
+        let setting = shared_setting(r);
         let valid = share::is_setting(&setting);
         writeln!(out, "setting|{}|{valid}", hex(setting))?;
     }
-    out.flush()
+    Ok(())
+}
+
+/// Cases that are not drawn at random, or hardly.
+fn few(r: &mut Random, out: &mut Vec<u8>) -> std::io::Result<()> {
+    let high = AvatarQuality::High.payload_size();
+    for interval in -100..4000 {
+        let byte = encode_avatar_interval(interval, 50);
+        let decoded = decode_avatar_interval(byte, 50);
+        writeln!(out, "interval|{interval}|{byte}/{decoded}")?;
+    }
+
+    for sender in [0u16, 1, 255, 256, 300, 65535] {
+        for length in [0, 1, 40] {
+            let frame = r.bytes(length);
+            let message = hex(build_server_voice(sender, 5, 2, &frame));
+            writeln!(out, "voice|{sender}|{}|{message}", hex(frame))?;
+        }
+        let pose = r.bytes(high);
+        let mut message = build_avatar_relay(sender, 9, &pose, &[]);
+        let channel = avatar_channel(AvatarQuality::High, false, sender);
+        message[interval_offset(channel, sender)] = 3;
+        writeln!(out, "pose|{sender}|{}|{}", hex(pose), hex(message))?;
+    }
+    Ok(())
 }
 
 fn field(r: &mut Random, usual: &str) -> String {
