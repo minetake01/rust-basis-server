@@ -6,6 +6,7 @@ mod bee;
 pub mod bundle_queue;
 mod connect_guard;
 pub mod content_keys;
+mod files;
 mod inbound;
 pub mod moderation;
 pub mod mutes;
@@ -15,6 +16,5 @@ pub mod reliable;
 mod storage;
 mod traffic;
 pub mod transport;
-mod xml;
 
 pub use transport::{run, Server};

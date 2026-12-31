@@ -1,13 +1,13 @@
 //! Log files and client error reports on disk: C# `BasisServerLogBundleService` and the writing
 //! half of `BasisNetworkHandleErrorReport`.
 
-use super::base_dir;
 use basis_config::ServerConfig;
+use basis_files::program_folder;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 fn crash_reports() -> PathBuf {
-    base_dir().join("CrashReports")
+    program_folder().join("CrashReports")
 }
 
 /// Every file below `folder` with its path relative to it.

@@ -1,5 +1,6 @@
 //! C#-compatible permissions.xml store and effective permission resolution.
 
+use basis_files::xml::{attribute, escape_attribute};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -219,7 +220,7 @@ impl PermissionStore {
                 (false, "Users") => section = Section::Users,
                 (false, "SeededDefaults") => section = Section::Seeded,
                 (false, "Group") => {
-                    let value = attr(body, "name");
+                    let value = attribute(body, "name");
                     match section {
                         Section::Groups => {
                             if !value.is_empty() {
@@ -244,7 +245,7 @@ impl PermissionStore {
                     }
                 }
                 (false, "User") => {
-                    let uuid = attr(body, "uuid");
+                    let uuid = attribute(body, "uuid");
                     if !uuid.is_empty() {
                         store
                             .users
@@ -258,7 +259,7 @@ impl PermissionStore {
                 }
                 (false, "Parent") => {
                     if let Some(group_name) = group.as_ref() {
-                        let parent = attr(body, "name");
+                        let parent = attribute(body, "name");
                         if !parent.is_empty() {
                             if let Some(existing) = store.groups.get_mut(&fold(group_name)) {
                                 existing.parents.insert(&parent);
@@ -267,7 +268,7 @@ impl PermissionStore {
                     }
                 }
                 (false, "Node") => {
-                    let mut value = attr(body, "value");
+                    let mut value = attribute(body, "value");
                     if value.is_empty() {
                         continue;
                     }
@@ -431,39 +432,59 @@ impl PermissionStore {
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)?;
-            }
-        }
+        basis_files::create_folder_of(path)?;
         let mut xml =
             String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<Permissions>\n  <Groups>\n");
         for group in self.groups.values() {
-            xml.push_str(&format!("    <Group name=\"{}\">\n", escape(&group.name)));
+            xml.push_str(&format!(
+                "    <Group name=\"{}\">\n",
+                escape_attribute(&group.name)
+            ));
             for parent in group.parents.iter() {
-                xml.push_str(&format!("      <Parent name=\"{}\" />\n", escape(parent)));
+                xml.push_str(&format!(
+                    "      <Parent name=\"{}\" />\n",
+                    escape_attribute(parent)
+                ));
             }
             for node in group.nodes.iter() {
-                xml.push_str(&format!("      <Node value=\"{}\" />\n", escape(node)));
+                xml.push_str(&format!(
+                    "      <Node value=\"{}\" />\n",
+                    escape_attribute(node)
+                ));
             }
             xml.push_str("    </Group>\n");
         }
         xml.push_str("  </Groups>\n  <Users>\n");
         for user in self.users.values() {
-            xml.push_str(&format!("    <User uuid=\"{}\">\n", escape(&user.uuid)));
+            xml.push_str(&format!(
+                "    <User uuid=\"{}\">\n",
+                escape_attribute(&user.uuid)
+            ));
             for group in user.groups.iter() {
-                xml.push_str(&format!("      <Group name=\"{}\" />\n", escape(group)));
+                xml.push_str(&format!(
+                    "      <Group name=\"{}\" />\n",
+                    escape_attribute(group)
+                ));
             }
             for node in user.nodes.iter() {
-                xml.push_str(&format!("      <Node value=\"{}\" />\n", escape(node)));
+                xml.push_str(&format!(
+                    "      <Node value=\"{}\" />\n",
+                    escape_attribute(node)
+                ));
             }
             xml.push_str("    </User>\n");
         }
         xml.push_str("  </Users>\n  <SeededDefaults>\n");
         for (group, nodes) in self.seeded.values() {
-            xml.push_str(&format!("    <Group name=\"{}\">\n", escape(group)));
+            xml.push_str(&format!(
+                "    <Group name=\"{}\">\n",
+                escape_attribute(group)
+            ));
             for node in nodes.iter() {
-                xml.push_str(&format!("      <Node value=\"{}\" />\n", escape(node)));
+                xml.push_str(&format!(
+                    "      <Node value=\"{}\" />\n",
+                    escape_attribute(node)
+                ));
             }
             xml.push_str("    </Group>\n");
         }
@@ -530,74 +551,6 @@ fn apply_nodes(nodes: &Names, decisions: &mut HashMap<String, (String, bool)>) {
             .or_insert_with(|| (node.to_string(), allow));
         decision.1 &= allow;
     }
-}
-
-fn escape(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
-        // As they are, a reader would take them for spaces.
-        .replace('\t', "&#x9;")
-        .replace('\n', "&#xA;")
-        .replace('\r', "&#xD;")
-}
-
-/// Undoes [`escape`], and whatever else another program may have written.
-fn unescape(value: &str) -> String {
-    let mut parts = value.split('&');
-    let mut out = parts.next().unwrap_or_default().to_string();
-    for part in parts {
-        let known = part.split_once(';').and_then(|(name, rest)| {
-            let c = match name {
-                "amp" => '&',
-                "lt" => '<',
-                "gt" => '>',
-                "quot" => '"',
-                "apos" => '\'',
-                _ => {
-                    let number = name.strip_prefix('#')?;
-                    let code = match number.strip_prefix('x') {
-                        Some(hex) => u32::from_str_radix(hex, 16),
-                        None => number.parse(),
-                    };
-                    char::from_u32(code.ok()?)?
-                }
-            };
-            Some((c, rest))
-        });
-        match known {
-            Some((c, rest)) => {
-                out.push(c);
-                out.push_str(rest);
-            }
-            None => {
-                out.push('&');
-                out.push_str(part);
-            }
-        }
-    }
-    out
-}
-
-fn attr(tag: &str, key: &str) -> String {
-    let needle = format!("{key}=");
-    let Some(start) = tag.find(&needle) else {
-        return String::new();
-    };
-    let rest = &tag[start + needle.len()..];
-    let Some(quote) = rest.chars().next() else {
-        return String::new();
-    };
-    if quote != '"' && quote != '\'' {
-        return String::new();
-    }
-    let rest = &rest[quote.len_utf8()..];
-    rest.find(quote)
-        .map(|end| unescape(&rest[..end]))
-        .unwrap_or_default()
 }
 
 fn migrate_legacy_node(node: &str) -> String {

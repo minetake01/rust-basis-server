@@ -1,13 +1,12 @@
 //! The default library: one XML file per item in `defaultlibrary/` next to the program, as C#
 //! `BasisDefaultLibraryLoader` keeps it.
 
-use super::base_dir;
-use crate::xml;
+use basis_files::{program_folder, xml};
 use basis_protocol::ServerLibraryItem;
 use std::path::PathBuf;
 
 fn folder() -> PathBuf {
-    let own = base_dir().join("defaultlibrary");
+    let own = program_folder().join("defaultlibrary");
     let current = PathBuf::from("defaultlibrary");
     // Earlier versions kept it in the working directory.
     if !own.exists() && current.exists() {
@@ -57,11 +56,8 @@ pub fn save(item: &ServerLibraryItem) -> std::io::Result<String> {
         xml::element("Mode", &item.mode.to_string()),
         xml::element("Url", &item.url),
         xml::element("Password", &item.password),
-    ]
-    .join("\n  ");
-    let kind = "BasisDefaultLibraryConfiguration";
-    let document =
-        format!("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<{kind}>\n  {fields}\n</{kind}>");
+    ];
+    let document = xml::document("BasisDefaultLibraryConfiguration", &fields);
     xml::check(&document)?;
     std::fs::write(folder.join(&name), document)?;
     Ok(name)

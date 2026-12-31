@@ -1,9 +1,8 @@
 //! C#-compatible banned_players.xml persistence.
 
-use crate::xml;
+use basis_files::xml;
 use std::collections::HashMap;
 use std::net::IpAddr;
-use std::path::Path;
 
 #[derive(Debug, Clone, Default)]
 struct BannedPlayer {
@@ -19,10 +18,6 @@ pub struct BanStore {
 }
 
 impl BanStore {
-    pub fn load(path: &Path) -> Self {
-        Self::parse(&std::fs::read_to_string(path).unwrap_or_default())
-    }
-
     pub fn parse(text: &str) -> Self {
         let read = |record: &str| {
             let with_ip = xml::text(record, "HasBannedIp") == "true";
@@ -72,7 +67,8 @@ impl BanStore {
         self.players.len() != before
     }
 
-    pub fn save(&self, path: &Path) {
+    /// Contents of the file.
+    pub fn text(&self) -> String {
         let record = |(uuid, player): (&String, &BannedPlayer)| {
             let with_ip = !player.ip.is_empty();
             vec![
@@ -83,8 +79,7 @@ impl BanStore {
                 xml::element("TimeOfBan", &player.time),
             ]
         };
-        let list = xml::list("BannedPlayer", self.players.iter().map(record));
-        xml::write(path, &list);
+        xml::list("BannedPlayer", self.players.iter().map(record))
     }
 }
 
@@ -98,10 +93,7 @@ mod tests {
         let mut store = BanStore::parse(xml);
         let ip = "192.0.2.1".parse().unwrap();
         store.ban("did:key:b", "harassment", Some(ip));
-        let path = std::env::temp_dir().join(format!("basis-bans-{}.xml", std::process::id()));
-        store.save(&path);
-        let mut loaded = BanStore::load(&path);
-        let _ = std::fs::remove_file(path);
+        let mut loaded = BanStore::parse(&store.text());
         assert_eq!(loaded.reason("did:key:a"), Some("spam & <b>"));
         assert_eq!(loaded.reason("did:key:b"), Some("harassment"));
         assert!(loaded.is_ip_banned("::ffff:192.0.2.1".parse().unwrap()));

@@ -149,10 +149,13 @@ crates/
   basis-crypto/          key exchange, login transcript, packet encryption
   basis-protocol/        messages, compression, word filter
   basis-avatar/          avatar poses: quality levels and deltas
+  basis-files/           files the server keeps, and their XML
   basis-config/          config.xml and environment
   basis-permissions/     permissions.xml
   basis-setup/           first-start wizard
   basis-logging/         console and log files
+  basis-process/         memory and processor use of this process
+  basis-status/          what the three below see of the server, and ask of it
   basis-health/          health endpoint and REST API
   basis-control/         basisctl control socket
   basis-p2p/             direct links between players

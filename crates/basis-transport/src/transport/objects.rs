@@ -4,6 +4,7 @@
 use super::preloads::{SWAP_CLEAR_ALL, SWAP_KEEP_ALL, SWAP_WORLDS};
 use super::*;
 use crate::content_keys::{self, SERVER};
+use basis_status::Request;
 
 /// Load strategies of C# `LocalLoadResource`.
 const SYNCHRONIZED: u8 = 2;
@@ -125,17 +126,15 @@ impl Server {
     pub(super) fn publish_worlds(&self) {
         let worlds = self.resources.values().filter(|loaded| loaded.mode == 1);
         let worlds = worlds
-            .map(|world| basis_health::WorldSnapshot {
-                net_id: world.id.clone(),
+            .map(|world| basis_status::World {
+                id: world.id.clone(),
                 url: world.url.clone(),
                 persistent: world.persistent,
                 admin_locked: world.admin_locked,
                 strategy: world.strategy,
             })
             .collect();
-        if let Ok(mut shown) = self.health_worlds.lock() {
-            *shown = worlds;
-        }
+        *self.status.worlds() = worlds;
     }
 
     /// C# `BasisServerHandleEvents.UnloadResource`. The kind of object comes from the stored
@@ -249,11 +248,9 @@ impl Server {
 
     // ---- worlds loaded by the server
 
-    pub(super) fn flush_world_commands(&mut self) {
-        let commands = self.world_commands.lock();
-        let commands = commands.map_or_else(|_| Vec::new(), |mut list| std::mem::take(&mut *list));
-        for command in commands {
-            self.run_world_command(command);
+    pub(super) fn carry_out_requests(&mut self) {
+        for request in self.status.take_requests() {
+            self.carry_out(request);
         }
         let now = Instant::now();
         let (due, waiting) = std::mem::take(&mut self.delayed_worlds)
@@ -265,21 +262,20 @@ impl Server {
         }
     }
 
-    fn run_world_command(&mut self, command: basis_health::WorldCommand) {
-        use basis_health::WorldCommand;
-        match command {
-            WorldCommand::Load {
-                net_id,
+    fn carry_out(&mut self, request: Request) {
+        match request {
+            Request::LoadWorld {
+                id,
                 url,
                 password,
                 persistent,
                 strategy,
             } => {
-                let world = Resource::by_server(&net_id, &url, &password, persistent, strategy);
+                let world = Resource::by_server(&id, &url, &password, persistent, strategy);
                 self.load_resource(world, SERVER);
             }
-            WorldCommand::Unload { net_id } => self.unload(&net_id, 1),
-            WorldCommand::Announce {
+            Request::UnloadWorld { id } => self.unload(&id, 1),
+            Request::Announce {
                 target: Some(uuid),
                 message,
             } => {
@@ -287,12 +283,12 @@ impl Server {
                     self.send_back(addr, &message);
                 }
             }
-            WorldCommand::Announce {
+            Request::Announce {
                 target: None,
                 message,
             } => self.announce(&message),
-            WorldCommand::Switch {
-                net_id,
+            Request::SwitchWorld {
+                id,
                 url,
                 password,
                 persistent,
@@ -302,11 +298,11 @@ impl Server {
                 if !announce.is_empty() {
                     self.announce(&announce);
                 }
-                let world = Resource::by_server(&net_id, &url, &password, persistent, SYNCHRONIZED);
+                let world = Resource::by_server(&id, &url, &password, persistent, SYNCHRONIZED);
                 let delay = Duration::from_secs(u64::from(delay_seconds));
                 self.delayed_worlds.push((Instant::now() + delay, world));
             }
-            WorldCommand::Clear => {
+            Request::ClearWorlds => {
                 for world in self.resource_ids(|object| object.mode == 1) {
                     self.replace_resource(&world);
                 }
@@ -811,17 +807,17 @@ mod tests {
     #[test]
     fn worlds_loaded_by_the_server_are_protected() {
         let (mut server, _, alice, _) = players();
-        let command = basis_health::WorldCommand::Load {
-            net_id: "rest".into(),
+        let command = Request::LoadWorld {
+            id: "rest".into(),
             url: "u".into(),
             password: String::new(),
             persistent: false,
             strategy: 0,
         };
-        server.world_commands.lock().unwrap().push(command);
-        server.flush_world_commands();
+        server.status.ask(command);
+        server.carry_out_requests();
         unload(&mut server, alice, "rest");
         assert_eq!(loaded(&server), ["rest"]);
-        assert!(server.health_worlds.lock().unwrap()[0].admin_locked);
+        assert!(server.status.worlds()[0].admin_locked);
     }
 }

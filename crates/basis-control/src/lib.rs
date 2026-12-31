@@ -7,9 +7,10 @@
 
 use basis_clock::Instant;
 use basis_logging::{info, warn};
+use basis_status::Status;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 #[cfg(unix)]
@@ -17,22 +18,11 @@ use std::os::unix::net::{UnixListener, UnixStream};
 #[cfg(windows)]
 use uds_windows::{UnixListener, UnixStream};
 
-/// Runtime values exposed by `run status`.
-#[derive(Clone, Debug)]
-pub struct ControlPlayer {
-    pub id: u16,
-    pub uuid: String,
-    pub display_name: String,
-}
-
 pub struct ControlConfig {
     pub path: PathBuf,
-    /// This and the limit change while the server runs.
-    pub server_name: Arc<Mutex<String>>,
-    pub peer_limit: Arc<AtomicUsize>,
+    pub status: Arc<Status>,
     pub port: u16,
     pub protocol: u16,
-    pub players: Arc<Mutex<Vec<ControlPlayer>>>,
     pub started: Instant,
 }
 
@@ -43,16 +33,12 @@ pub struct ControlServer {
 
 impl ControlServer {
     pub fn start(config: ControlConfig) -> Option<Self> {
-        if let Some(parent) = config.path.parent() {
-            if !parent.as_os_str().is_empty() {
-                if let Err(e) = std::fs::create_dir_all(parent) {
-                    warn!(
-                        "[basisctl] Control socket unavailable at {}: {e}",
-                        config.path.display()
-                    );
-                    return None;
-                }
-            }
+        if let Err(e) = basis_files::create_folder_of(&config.path) {
+            warn!(
+                "[basisctl] Control socket unavailable at {}: {e}",
+                config.path.display()
+            );
+            return None;
         }
         // A previous process may have left a stale socket. Binding over it fails, so
         // remove it first; an active server is detected by its greeting in `IsAnswering`
@@ -77,11 +63,9 @@ impl ControlServer {
 
         let shutdown = Arc::new(AtomicBool::new(false));
         let state = Arc::new(ControlState {
-            server_name: config.server_name,
+            status: config.status,
             port: config.port,
             protocol: config.protocol,
-            peer_limit: config.peer_limit,
-            players: config.players,
             started: config.started,
             shutdown: Arc::clone(&shutdown),
         });
@@ -116,11 +100,9 @@ impl Drop for ControlServer {
 }
 
 struct ControlState {
-    server_name: Arc<Mutex<String>>,
+    status: Arc<Status>,
     port: u16,
     protocol: u16,
-    peer_limit: Arc<AtomicUsize>,
-    players: Arc<Mutex<Vec<ControlPlayer>>>,
     started: Instant,
     shutdown: Arc<AtomicBool>,
 }
@@ -214,8 +196,8 @@ fn execute(command: &str, state: &ControlState) -> (i32, Vec<String>) {
     let root = command.split_whitespace().next().unwrap_or("");
     match root.to_lowercase().as_str() {
         "/status" => {
-            let name = state.server_name.lock().map(|name| name.clone());
-            let online = state.players.lock().map(|p| p.len()).unwrap_or(0);
+            let name = state.status.name().clone();
+            let online = state.status.players().len();
             let uptime = state.started.elapsed().as_secs();
             let days = uptime / 86_400;
             let hours = (uptime % 86_400) / 3_600;
@@ -224,9 +206,8 @@ fn execute(command: &str, state: &ControlState) -> (i32, Vec<String>) {
             (
                 0,
                 vec![format!(
-                    "I {}: {online} of {} players, UDP port {}, protocol v{}, up {days}d {hours:02}:{minutes:02}:{seconds:02}",
-                    name.unwrap_or_default(),
-                    state.peer_limit.load(Ordering::Relaxed),
+                    "I {name}: {online} of {} players, UDP port {}, protocol v{}, up {days}d {hours:02}:{minutes:02}:{seconds:02}",
+                    state.status.peer_limit.load(Ordering::Relaxed),
                     state.port,
                     state.protocol,
                 )],
@@ -245,7 +226,7 @@ fn execute(command: &str, state: &ControlState) -> (i32, Vec<String>) {
             .into(),
         ),
         "/players" => {
-            let players = state.players.lock().map(|p| p.clone()).unwrap_or_default();
+            let players = state.status.players().clone();
             let mut line = format!("I Connected Player count is {} ", players.len());
             for player in players {
                 line.push_str(&format!(
@@ -290,11 +271,7 @@ pub fn default_path() -> Option<PathBuf> {
             }
         }
     }
-    let base = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(Path::to_path_buf))
-        .unwrap_or_else(|| PathBuf::from("."));
-    Some(base.join("basis.sock"))
+    Some(basis_files::program_folder().join("basis.sock"))
 }
 
 #[cfg(test)]
@@ -311,11 +288,9 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let server = ControlServer::start(ControlConfig {
             path: path.clone(),
-            server_name: Arc::new(Mutex::new("Basis Server".into())),
+            status: Arc::new(Status::new("Basis Server", 16)),
             port: 4396,
             protocol: 59,
-            peer_limit: Arc::new(AtomicUsize::new(16)),
-            players: Arc::new(Mutex::new(Vec::new())),
             started: Instant::now(),
         })
         .expect("control socket");

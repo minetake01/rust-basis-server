@@ -7,4 +7,4 @@ license.workspace = true
 [dependencies]
 basis-config = { path = "../basis-config" }
 basis-logging = { path = "../basis-logging" }
-sysinfo = "0.33"
+basis-process = { path = "../basis-process" }

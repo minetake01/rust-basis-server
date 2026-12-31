@@ -1,4 +1,4 @@
-//! Text the way .NET writes it, for messages that must read the same from both servers.
+//! Text the way .NET writes and reads it, for messages that must read the same from both servers.
 
 /// `{scientific}` is Rust's `{:e}` form, which has the same shortest digits .NET uses.
 fn number(plain: String, scientific: String, largest_exponent: i32) -> String {
@@ -47,6 +47,34 @@ pub fn truncate(text: &str, max: usize) -> String {
         units <= max
     };
     text.chars().take_while(fits).collect()
+}
+
+/// Standard Base64 with its padding, as `Convert.FromBase64String` takes it.
+pub fn from_base64(input: &str) -> Option<Vec<u8>> {
+    let padding = input.bytes().rev().take_while(|b| *b == b'=').count();
+    if !input.len().is_multiple_of(4) || padding > 2 {
+        return None;
+    }
+    let digits = &input.as_bytes()[..input.len() - padding];
+    let mut out = Vec::with_capacity(input.len() / 4 * 3);
+    let (mut buffer, mut bits) = (0u32, 0);
+    for digit in digits {
+        let value = match digit {
+            b'A'..=b'Z' => digit - b'A',
+            b'a'..=b'z' => digit - b'a' + 26,
+            b'0'..=b'9' => digit - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        buffer = buffer << 6 | u32::from(value);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buffer >> bits) as u8);
+        }
+    }
+    Some(out)
 }
 
 /// Unicode category Format: characters that only affect how others look.

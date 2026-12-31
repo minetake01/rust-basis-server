@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::storage::{Limits, Request, Status};
+use basis_files::program_folder;
 
 const USE: &str = "basis.storage.use";
 const MAX_IN_FLIGHT: usize = 16;
@@ -20,7 +21,7 @@ pub(super) fn open(c: &ServerConfig) -> Option<Storage> {
     } else {
         name
     };
-    let storage = Storage::open(name, &base_dir().join(FOLDER));
+    let storage = Storage::open(name, &program_folder().join(FOLDER));
     if let Err(e) = &storage {
         error!("Player storage could not start the '{name}' backend, so it is off: {e}");
     }

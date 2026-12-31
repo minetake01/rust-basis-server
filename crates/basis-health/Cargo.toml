@@ -10,5 +10,7 @@ chrono.workspace = true
 rand.workspace = true
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2.workspace = true
-sysinfo = "0.33"
+basis-process = { path = "../basis-process" }
+basis-protocol = { path = "../basis-protocol" }
+basis-status = { path = "../basis-status" }
 

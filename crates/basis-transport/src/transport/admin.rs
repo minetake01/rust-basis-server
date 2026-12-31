@@ -749,10 +749,8 @@ impl Server {
     /// To be called whenever a setting has changed.
     pub(super) fn save_settings(&self, names: &[&str]) {
         let limit = self.config.peer_limit;
-        self.shown_peer_limit.store(limit, Ordering::Relaxed);
-        if let Ok(mut name) = self.shown_name.lock() {
-            name.clone_from(&self.config.server_name);
-        }
+        self.status.peer_limit.store(limit, Ordering::Relaxed);
+        self.status.name().clone_from(&self.config.server_name);
         if let Err(e) = self.config.save(names) {
             error!("Failed to persist server configuration: {e}");
         }
@@ -1497,10 +1495,7 @@ impl Server {
     }
 
     fn save_bans(&self) {
-        if self.config.has_file_support {
-            self.bans
-                .save(&data_file(&self.config, "banned_players.xml"));
-        }
+        Files(&self.config).save_bans(&self.bans);
     }
 
     fn mute(&mut self, uuid: &str, voice: bool, muted: bool) -> String {
@@ -1511,10 +1506,7 @@ impl Server {
             return "Target is protected".into();
         }
         self.mutes.apply(uuid, voice, muted);
-        if self.config.has_file_support {
-            self.mutes
-                .save(&data_file(&self.config, "muted_players.xml"));
-        }
+        Files(&self.config).save_mutes(&self.mutes);
         let session = self.session_of(uuid);
         if let Some((_, addr)) = session {
             let state = self.mute_state(uuid);
@@ -1555,16 +1547,8 @@ impl Server {
         if let Some(peer) = self.peers.get_mut(&addr) {
             peer.metadata.display_name = name.clone();
         }
-        if let Ok(mut players) = self.health_players.lock() {
-            for player in players.iter_mut().filter(|player| player.net_id == target) {
-                player.display_name = name.clone();
-            }
-        }
-        if let Ok(mut players) = self.control_players.lock() {
-            for player in players.iter_mut().filter(|player| player.id == target) {
-                player.display_name = name.clone();
-            }
-        }
+        let shown = |player: &mut basis_status::Player| player.display_name.clone_from(&name);
+        self.status.update_player(target, shown);
         let mut w = message(Mode::RenamePlayer);
         w.put_u16(target);
         w.put_string(&name);
@@ -1726,12 +1710,7 @@ impl Server {
                 false => (false, format!("No group named '{first}'.")),
             },
         };
-        if self.config.has_file_support {
-            let file = &self.permissions_file;
-            if let Err(e) = self.permissions.save(file) {
-                error!("Failed to save permissions to {}: {e}", file.display());
-            }
-        }
+        Files(&self.config).save_permissions(&self.permissions);
         if changed {
             let mut told = HashSet::new();
             for (_, addr) in self.players() {
@@ -1850,10 +1829,7 @@ impl Server {
     }
 
     fn save_allowlist(&self) {
-        if self.config.has_file_support {
-            let file = data_file(&self.config, "BasisAllowList.txt");
-            self.allowlist.save(&file);
-        }
+        Files(&self.config).save_allowlist(&self.allowlist);
     }
 
     fn send_allowlist(&mut self, to: SocketAddr) {
@@ -1888,7 +1864,7 @@ impl Server {
         }
         // A copied share link carries the password behind the '#'.
         let (url, fragment) = url.split_once('#').unwrap_or((url, ""));
-        let password = match basis_health::api::base64_decode(fragment) {
+        let password = match dotnet::from_base64(fragment) {
             Some(bytes) if password.is_empty() => String::from_utf8_lossy(&bytes).into_owned(),
             _ => password,
         };

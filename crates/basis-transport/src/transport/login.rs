@@ -108,7 +108,7 @@ impl Server {
         peer.remote_id = remote_id;
         peer.fragments.limit = megabytes(self.config.max_held_fragment_megabytes);
         self.peers.insert(addr, peer);
-        self.visitors.fetch_add(1, Ordering::Relaxed);
+        self.status.visitors.fetch_add(1, Ordering::Relaxed);
         self.send_connect_accept(addr, connect_time, conn, id);
         let outcome = login.and_then(|login| self.begin_login(addr, login));
         if let Err(reason) = outcome {
@@ -378,23 +378,14 @@ impl Server {
         for movement in self.movements.values_mut() {
             movement.show_to_newcomer();
         }
-        if let Ok(mut players) = self.control_players.lock() {
-            players.push(basis_control::ControlPlayer {
-                id,
-                uuid: uuid.clone(),
-                display_name: name.clone(),
-            });
-        }
-        if let Ok(mut players) = self.health_players.lock() {
-            let known = |text: String| if verified { text } else { String::new() };
-            players.push(basis_health::PlayerSnapshot {
-                net_id: id,
-                uuid: known(uuid),
-                display_name: known(name),
-                platform: known(platform),
-                position,
-            });
-        }
+        self.status.players().push(basis_status::Player {
+            id,
+            uuid,
+            display_name: name,
+            platform,
+            verified,
+            position,
+        });
         self.welcome(addr);
     }
 

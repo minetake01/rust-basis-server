@@ -1,7 +1,5 @@
 //! C#-compatible file-backed allowlist (BasisAllowList.txt), in the order players were added.
 
-use std::path::Path;
-
 #[derive(Debug, Clone, Default)]
 pub struct AllowList {
     entries: Vec<String>,
@@ -17,9 +15,9 @@ impl AllowList {
         (1..=Self::MAX_ID_LENGTH).contains(&length).then_some(id)
     }
 
-    pub fn load(path: &Path) -> Self {
+    pub fn parse(text: &str) -> Self {
         let mut list = Self::default();
-        for line in std::fs::read_to_string(path).unwrap_or_default().lines() {
+        for line in text.lines() {
             list.add(line);
         }
         list
@@ -56,11 +54,9 @@ impl AllowList {
         self.entries.len() != before
     }
 
-    pub fn save(&self, path: &Path) {
-        let lines: String = self.entries.iter().map(|id| format!("{id}\n")).collect();
-        if let Err(e) = basis_config::replace_file(path, &lines) {
-            basis_logging::error!("Could not save {}: {e}", path.display());
-        }
+    /// Contents of the file.
+    pub fn text(&self) -> String {
+        self.entries.iter().map(|id| format!("{id}\n")).collect()
     }
 }
 
@@ -70,15 +66,12 @@ mod tests {
 
     #[test]
     fn allowlist_keeps_its_order_and_persists() {
-        let path = std::env::temp_dir().join(format!("basis-allowlist-{}.txt", std::process::id()));
         let mut list = AllowList::default();
         assert!(list.add(" did:key:b\r\n") && list.add("did:key:a"));
         assert!(!list.add("did:key:b") && !list.add(" ") && !list.add(&"x".repeat(257)));
-        list.save(&path);
-        let mut loaded = AllowList::load(&path);
+        let mut loaded = AllowList::parse(&list.text());
         assert_eq!(loaded.entries(), ["did:key:b", "did:key:a"]);
         assert!(loaded.remove("did:key:b") && !loaded.remove("did:key:b"));
         assert!(!loaded.is_allowed("did:key:b"));
-        let _ = std::fs::remove_file(path);
     }
 }

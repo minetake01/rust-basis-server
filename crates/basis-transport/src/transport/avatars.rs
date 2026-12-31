@@ -294,10 +294,9 @@ impl Server {
             return;
         }
         peer.position = position;
-        if let (Some(position), Ok(mut players)) = (position, self.health_players.lock()) {
-            for player in players.iter_mut().filter(|p| p.net_id == peer.id) {
-                player.position = position;
-            }
+        if let Some(position) = position {
+            let place = |player: &mut basis_status::Player| player.position = position;
+            self.status.update_player(peer.id, place);
         }
     }
 

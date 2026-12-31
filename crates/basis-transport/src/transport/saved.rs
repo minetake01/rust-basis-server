@@ -4,7 +4,8 @@
 
 use super::*;
 use crate::content_keys::{self, SERVER};
-use crate::xml;
+use crate::files;
+use basis_files::{program_folder, xml};
 use basis_protocol::dotnet;
 
 const FOLDER: &str = "initialresources";
@@ -80,9 +81,7 @@ fn write(resource: &Resource, password: &str) -> String {
     fields.push(flag("ModifyScale", resource.modify_scale));
     fields.push(flag("Static", resource.is_static));
     fields.push(flag("StaticAdminLocked", resource.static_admin));
-    let kind = "BasisLoadableConfiguration";
-    let fields = fields.join("\n  ");
-    format!("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<{kind}>\n  {fields}\n</{kind}>")
+    xml::document("BasisLoadableConfiguration", &fields)
 }
 
 /// Ids come from clients, so only harmless ones become part of a file name.
@@ -102,10 +101,8 @@ fn file_name(id: &str) -> String {
 
 fn replace_file(file: &std::path::Path, content: &str) -> io::Result<()> {
     xml::check(content)?;
-    if let Some(folder) = file.parent() {
-        std::fs::create_dir_all(folder)?;
-    }
-    basis_config::replace_file(file, content)
+    basis_files::create_folder_of(file)?;
+    basis_files::replace(file, content)
 }
 
 fn unique_id() -> String {
@@ -129,7 +126,7 @@ impl Server {
         }
         if !folder.exists() {
             let example = folder.join("ExampleConfigdisabled.xml[remove]");
-            xml::write(&example, EXAMPLE);
+            files::write(&example, EXAMPLE);
         }
         let files = std::fs::read_dir(&folder).into_iter().flatten().flatten();
         let mut files: Vec<PathBuf> = files
@@ -411,7 +408,7 @@ fn saved_state(resource: &Resource, saved: bool) -> Vec<u8> {
 }
 
 pub(super) fn default_folder() -> PathBuf {
-    base_dir().join(FOLDER)
+    program_folder().join(FOLDER)
 }
 
 #[cfg(test)]

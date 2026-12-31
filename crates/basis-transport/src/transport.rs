@@ -4,6 +4,7 @@ use crate::bee::KeyMaker;
 use crate::bundle_queue::{BundleQueue, Bundling};
 use crate::connect_guard::{self, ConnectGuard};
 use crate::content_keys;
+use crate::files::Files;
 use crate::inbound::Inbound;
 use crate::moderation::BanStore;
 use crate::mutes::MuteStore;
@@ -15,9 +16,10 @@ use crate::traffic::Traffic;
 use basis_avatar::repack;
 use basis_clock::Instant;
 use basis_config::ServerConfig;
-use basis_health::{HealthConfig, HealthStats};
+use basis_health::HealthConfig;
 use basis_logging::{debug, error, info, warn};
 use basis_protocol::*;
+use basis_status::Status;
 use basis_wire::{Reader, Writer};
 use ed25519_dalek::{Signature, Verifier};
 use std::collections::{HashMap, HashSet};
@@ -25,8 +27,10 @@ use std::hash::{Hash, Hasher};
 use std::io;
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+#[cfg(test)]
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 mod admin;
@@ -376,111 +380,9 @@ fn json_escape(value: &str) -> String {
     out
 }
 
-fn parse_admins_xml(content: &str) -> HashSet<String> {
-    let mut admins = HashSet::new();
-    for chunk in content.split("<string>").skip(1) {
-        if let Some(end) = chunk.find("</string>") {
-            let value = chunk[..end].trim();
-            if !value.is_empty() {
-                admins.insert(value.to_string());
-            }
-        }
-    }
-    admins
-}
-
-/// The folder of the program, where C# keeps its data.
-fn base_dir() -> PathBuf {
-    let program = std::env::current_exe().ok();
-    program
-        .and_then(|path| path.parent().map(PathBuf::from))
-        .unwrap_or_else(|| ".".into())
-}
-
-/// A file next to config.xml. One an earlier version left in the working directory is used on.
-fn data_file(config: &ServerConfig, name: &str) -> PathBuf {
-    let folder = std::path::Path::new(&config.config_path).parent();
-    let own = folder.unwrap_or(std::path::Path::new("")).join(name);
-    if own.exists() {
-        return own;
-    }
-    ["config", "Configuration"]
-        .iter()
-        .map(|legacy| std::path::Path::new(legacy).join(name))
-        .find(|path| path.exists())
-        .unwrap_or(own)
-}
-
 fn limit_repeated_lines(config: &ServerConfig) {
     let seconds = config.repeated_log_interval_seconds.max(0) as u64;
     basis_logging::set_repeat_interval(Duration::from_secs(seconds));
-}
-
-fn load_admins(config: &ServerConfig) -> HashSet<String> {
-    if !config.has_file_support {
-        return HashSet::new();
-    }
-    let path = data_file(config, "admins.xml");
-    if let Ok(content) = std::fs::read_to_string(&path) {
-        return parse_admins_xml(&content);
-    }
-    info!("Creating a new admin list...");
-    let empty = "<?xml version=\"1.0\"?>\n<ArrayOfString>\n</ArrayOfString>\n";
-    crate::xml::write(&path, empty);
-    HashSet::new()
-}
-
-/// C# `BasisBanList`, a list the operator edits; only used in the BanList mode.
-fn load_ban_list(config: &ServerConfig) -> HashSet<String> {
-    if !config.has_file_support {
-        return HashSet::new();
-    }
-    let text = std::fs::read_to_string(data_file(config, "BasisBanList.txt"));
-    let text = text.unwrap_or_default();
-    let ids = text.lines().map(str::trim).filter(|id| !id.is_empty());
-    ids.map(str::to_string).collect()
-}
-
-/// Loads permissions.xml and adds the C# built-in groups to it. They are what give `admin` its
-/// `*` node and `default` the resource-load nodes, so a file that only names the admin works too.
-fn load_permissions(config: &ServerConfig) -> (basis_permissions::PermissionStore, PathBuf) {
-    let path = data_file(config, "permissions.xml");
-    if config.has_file_support && path.exists() {
-        match basis_permissions::PermissionStore::load(&path) {
-            Ok(mut store) => {
-                store.ensure_defaults();
-                return (store, path);
-            }
-            Err(e) => warn!("Failed to load {}: {e}", path.display()),
-        }
-    }
-    (basis_permissions::PermissionStore::with_defaults(), path)
-}
-
-fn load_blocked_words(config: &ServerConfig) -> Vec<String> {
-    if !config.has_file_support {
-        return Vec::new();
-    }
-    let path = data_file(config, "chat_word_filter.txt");
-    let words: Vec<String> = match std::fs::read_to_string(&path) {
-        Ok(content) => content
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty() && !line.starts_with('#'))
-            .map(str::to_string)
-            .collect(),
-        Err(_) => {
-            let defaults = basis_protocol::wordfilter::default_file_contents();
-            crate::xml::write(&path, &defaults);
-            info!("Created default chat word filter file: {}", path.display());
-            basis_protocol::wordfilter::default_words_vec()
-        }
-    };
-    info!(
-        "Loaded {} words into chat filter (using homoglyph + trigram detection)",
-        words.len()
-    );
-    words
 }
 
 /// A connection the server has ended, until the client confirms it.
@@ -507,7 +409,6 @@ pub struct Server {
     admissions: u64,
     // Rights and moderation.
     permissions: basis_permissions::PermissionStore,
-    permissions_file: PathBuf,
     allowlist: AllowList,
     ban_list: HashSet<String>,
     /// Who may come back while the server is closed to everybody else.
@@ -562,17 +463,10 @@ pub struct Server {
     /// What objects were loaded with. Clients only learn that the server has the keys.
     custody: HashMap<String, String>,
     traffic: Traffic,
-    // Shared with the health endpoint, the REST API and basisctl.
-    stats: Arc<HealthStats>,
+    /// Shared with the health endpoint, the REST API and basisctl.
+    status: Arc<Status>,
     telemetry: basis_telemetry::Telemetry,
-    visitors: Arc<AtomicUsize>,
-    shown_peer_limit: Arc<AtomicUsize>,
-    shown_name: Arc<Mutex<String>>,
     control: Option<basis_control::ControlServer>,
-    control_players: Arc<Mutex<Vec<basis_control::ControlPlayer>>>,
-    health_players: basis_health::Players,
-    health_worlds: basis_health::Worlds,
-    world_commands: basis_health::WorldCommands,
     info_last_seen: HashMap<IpAddr, Instant>,
     info_tokens: f64,
     info_last_refill: Instant,
@@ -593,40 +487,29 @@ impl Server {
             warn!("Packets may be cut up on the way: {e}");
         }
         let socket_v6 = bind_v6(&config, socket.local_addr()?.port());
-        let stats = Arc::new(HealthStats::new());
-        let visitors = Arc::new(AtomicUsize::new(0));
-        let shown_peer_limit = Arc::new(AtomicUsize::new(config.peer_limit));
-        let shown_name = Arc::new(Mutex::new(config.server_name.clone()));
-        let health_players = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let health_worlds = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let world_commands = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let status = Arc::new(Status::new(&config.server_name, config.peer_limit));
         basis_health::start(
             HealthConfig {
                 host: config.health_host.clone(),
                 port: config.health_port,
                 path: config.health_path.clone(),
-                capacity: Arc::clone(&shown_peer_limit),
                 enable_statistics: config.enable_statistics,
                 version: PROTOCOL_VERSION.to_string(),
             },
-            Arc::clone(&stats),
-            Arc::clone(&visitors),
+            Arc::clone(&status),
         );
         if config.api_enabled && !config.api_key.is_empty() {
             basis_health::api::start(
                 &config.api_host,
                 config.api_port,
                 &config.api_key,
-                basis_health::api::Control {
-                    players: Arc::clone(&health_players),
-                    worlds: Arc::clone(&health_worlds),
-                    commands: Arc::clone(&world_commands),
-                },
+                Arc::clone(&status),
             )?;
         }
+        let files = Files(&config);
         let mut telemetry = basis_telemetry::Telemetry::new();
         telemetry.log_startup(&config, std::mem::size_of::<Peer>(), RX_BUFFER_BYTES);
-        let admins = load_admins(&config);
+        let admins = files.admins();
         let admin_list: Vec<&str> = admins.iter().map(String::as_str).collect();
         info!("Loaded Admins {} {}", admins.len(), admin_list.join(", "));
         if config.use_auth_identity {
@@ -638,25 +521,20 @@ impl Server {
         info!("Server Worker Threads Booted");
         let library = library::load();
         info!("Default library loaded with {} item(s).", library.len());
-        let control_players = Arc::new(Mutex::new(Vec::new()));
         let control = if config.control_socket {
             basis_control::default_path().and_then(|path| {
                 basis_control::ControlServer::start(basis_control::ControlConfig {
                     path,
-                    server_name: Arc::clone(&shown_name),
-                    peer_limit: Arc::clone(&shown_peer_limit),
+                    status: Arc::clone(&status),
                     port: config.port,
                     protocol: PROTOCOL_VERSION,
-                    players: Arc::clone(&control_players),
                     started: Instant::now(),
                 })
             })
         } else {
             None
         };
-        let (permissions, permissions_file) = load_permissions(&config);
-        let saved = config.has_file_support;
-        let file = |name| data_file(&config, name);
+        let permissions = files.permissions();
         let now = Instant::now();
         let mut server = Self {
             socket,
@@ -667,17 +545,12 @@ impl Server {
             closing: HashMap::new(),
             admissions: 0,
             permissions,
-            permissions_file,
-            allowlist: if saved {
-                AllowList::load(&file("BasisAllowList.txt"))
-            } else {
-                AllowList::default()
-            },
-            ban_list: load_ban_list(&config),
+            allowlist: files.allowlist(),
+            ban_list: files.ban_list(),
             rejoin: None,
-            bans: BanStore::load(&file("banned_players.xml")),
-            mutes: MuteStore::load(&file("muted_players.xml")),
-            blocked_words: load_blocked_words(&config),
+            bans: files.bans(),
+            mutes: files.mutes(),
+            blocked_words: files.blocked_words(),
             crash_seen: HashMap::new(),
             headless_audio_off: false,
             opus_packet_loss: 10,
@@ -716,16 +589,9 @@ impl Server {
             key_fetches: HashMap::new(),
             custody: HashMap::new(),
             traffic: Traffic::default(),
-            stats,
+            status,
             telemetry,
-            visitors,
-            shown_peer_limit,
-            shown_name,
             control,
-            control_players,
-            health_players,
-            health_worlds,
-            world_commands,
             info_last_seen: HashMap::new(),
             info_tokens: 200.0,
             info_last_refill: now,
@@ -792,7 +658,7 @@ impl Server {
     fn take_peer(&mut self, addr: SocketAddr) -> Option<Peer> {
         let peer = self.peers.remove(&addr)?;
         let id = peer.id;
-        self.visitors.fetch_sub(1, Ordering::Relaxed);
+        self.status.visitors.fetch_sub(1, Ordering::Relaxed);
         self.peer_ids.release(id, Instant::now());
         self.announce_mode.remove(&id);
         self.shout_mode.remove(&id);
@@ -805,12 +671,7 @@ impl Server {
         for other in self.peers.values_mut() {
             other.voice_recipients.retain(|hearer| *hearer != id);
         }
-        if let Ok(mut players) = self.control_players.lock() {
-            players.retain(|player| player.id != id);
-        }
-        if let Ok(mut players) = self.health_players.lock() {
-            players.retain(|player| player.net_id != id);
-        }
+        self.status.players().retain(|player| player.id != id);
         Some(peer)
     }
 
@@ -916,13 +777,17 @@ impl Server {
             }
             self.update_avatars(iteration);
             self.reap_auth_timeouts();
-            self.flush_world_commands();
+            self.carry_out_requests();
             let before_receive = Instant::now();
             let received = inbound.next(UPDATE_INTERVAL);
             let after_receive = Instant::now();
             if let Some((mut datagram, addr)) = received? {
-                self.stats.rx_packets.fetch_add(1, Ordering::Relaxed);
-                self.stats
+                self.status
+                    .counters
+                    .rx_packets
+                    .fetch_add(1, Ordering::Relaxed);
+                self.status
+                    .counters
                     .rx_bytes
                     .fetch_add(datagram.len() as u64, Ordering::Relaxed);
                 if self.open_inbound(addr, &mut datagram) {
@@ -973,17 +838,21 @@ impl Server {
             sent.wire_bytes,
             sent.single_messages,
         );
-        let failures = self.stats.send_failures.swap(0, Ordering::Relaxed);
+        let failures = self
+            .status
+            .counters
+            .send_failures
+            .swap(0, Ordering::Relaxed);
         self.telemetry.record_send_failures(failures);
         self.telemetry.report(basis_telemetry::Counters {
             online,
             peer_limit: self.config.peer_limit,
             pending_auth: self.peers.len() - online,
             reliable_queue,
-            rx_packets: self.stats.rx_packets.load(Ordering::Relaxed),
-            tx_packets: self.stats.tx_packets.load(Ordering::Relaxed),
-            rx_bytes: self.stats.rx_bytes.load(Ordering::Relaxed),
-            tx_bytes: self.stats.tx_bytes.load(Ordering::Relaxed),
+            rx_packets: self.status.counters.rx_packets.load(Ordering::Relaxed),
+            tx_packets: self.status.counters.tx_packets.load(Ordering::Relaxed),
+            rx_bytes: self.status.counters.rx_bytes.load(Ordering::Relaxed),
+            tx_bytes: self.status.counters.tx_bytes.load(Ordering::Relaxed),
         });
     }
 
@@ -1508,10 +1377,17 @@ impl Server {
         if let Err(e) = &sent {
             // Reliable packets are repeated, and an address nobody answers from times out.
             debug!("sending to {addr} failed: {e}");
-            self.stats.send_failures.fetch_add(1, Ordering::Relaxed);
+            self.status
+                .counters
+                .send_failures
+                .fetch_add(1, Ordering::Relaxed);
         }
-        self.stats.tx_packets.fetch_add(1, Ordering::Relaxed);
-        self.stats
+        self.status
+            .counters
+            .tx_packets
+            .fetch_add(1, Ordering::Relaxed);
+        self.status
+            .counters
             .tx_bytes
             .fetch_add(data.len() as u64, Ordering::Relaxed);
         #[cfg(not(test))]
@@ -1769,16 +1645,6 @@ mod tests {
     }
 
     #[test]
-    fn admins_xml_parses_string_array() {
-        let parsed = parse_admins_xml(
-            "<ArrayOfString><string>did:key:one</string><string> did:key:two </string></ArrayOfString>",
-        );
-        assert!(parsed.contains("did:key:one"));
-        assert!(parsed.contains("did:key:two"));
-        assert_eq!(parsed.len(), 2);
-    }
-
-    #[test]
     fn crash_report_json_escapes_control_and_quotes() {
         assert_eq!(
             json_escape("quote\" slash\\ newline\n"),
@@ -1911,50 +1777,6 @@ mod tests {
         pkt[10] = 0;
         pkt[11..15].copy_from_slice(&0i32.to_le_bytes());
         assert_eq!(hex::encode(&pkt), "065a028b0e0731df08000000000000");
-    }
-
-    #[test]
-    fn permissions_load_next_to_config_and_receive_csharp_defaults() {
-        let dir = std::env::temp_dir().join(format!(
-            "basis-transport-permissions-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let config_path = dir.join("config.xml");
-        let permissions_path = dir.join("permissions.xml");
-        std::fs::write(
-            &permissions_path,
-            r#"<?xml version="1.0" encoding="utf-8"?>
-<Permissions>
-  <Groups>
-    <Group name="admin"><Parent name="default" /></Group>
-  </Groups>
-  <Users>
-    <User uuid="did:key:admin"><Group name="admin" /></User>
-  </Users>
-</Permissions>"#,
-        )
-        .unwrap();
-
-        let config = ServerConfig {
-            config_path: config_path.display().to_string(),
-            ..ServerConfig::default()
-        };
-        let (store, loaded_from) = load_permissions(&config);
-        assert_eq!(loaded_from, permissions_path);
-
-        let admin = store.effective("did:key:admin");
-        assert!(admin.has(basis_permissions::NODE_ALL));
-        assert!(admin.has("basis.resource.load.world"));
-        assert!(admin.has("basis.resource.load.prop"));
-
-        let regular = store.effective("did:key:regular");
-        assert!(!regular.has(basis_permissions::NODE_ALL));
-        assert!(regular.has("basis.resource.load.world"));
-        assert!(regular.has("basis.resource.load.prop"));
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn quiet_server() -> Server {

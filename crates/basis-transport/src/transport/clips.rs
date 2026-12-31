@@ -125,7 +125,7 @@ impl Clips {
         for entry in std::fs::read_dir(&root)?.flatten() {
             let name = entry.file_name();
             let owner = name.to_str().and_then(|name| name.parse::<u32>().ok());
-            if owner.is_some_and(|owner| owner != own && !basis_health::is_running(owner)) {
+            if owner.is_some_and(|owner| owner != own && !basis_process::is_running(owner)) {
                 let _ = std::fs::remove_dir_all(entry.path());
             }
         }

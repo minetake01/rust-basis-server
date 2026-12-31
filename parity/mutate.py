@@ -43,10 +43,10 @@ FAULTS = [
     ('far players keep attached data', PARTS + 'avatars.rs', 'if far && c.strip_additional_at_low_quality', 'if !FAULT && far && c.strip_additional_at_low_quality', ['movement']),
     ('chat is not filtered', PARTS + 'events.rs', 'let text = basis_protocol::wordfilter::filter(&text, &self.blocked_words);', 'let text = if FAULT { text } else { basis_protocol::wordfilter::filter(&text, &self.blocked_words) };', ['chat']),
     ('answers are lost when a player moves', TRANSPORT, 'peer.endpoint = addr;', 'peer.endpoint = addr;\n                if FAULT {\n                    peer.admitted += 1000;\n                }', ['while storing']),
-    ('names of groups change in the file', 'crates/basis-permissions/src/store.rs', 'unescape(&rest[..end])', 'if FAULT { rest[..end].to_string() } else { unescape(&rest[..end]) }', ['restart']),
-    ('operators see the settings of the start', PARTS + 'admin.rs', 'self.shown_peer_limit.store(limit, Ordering::Relaxed);', 'if !FAULT {\n            self.shown_peer_limit.store(limit, Ordering::Relaxed);\n        }', ['what is shown']),
+    ('names of groups change in the file', 'crates/basis-files/src/xml.rs', 'unescape(value, named_or_numbered)', 'if FAULT { value.to_string() } else { unescape(value, named_or_numbered) }', ['restart']),
+    ('operators see the settings of the start', PARTS + 'admin.rs', 'self.status.peer_limit.store(limit, Ordering::Relaxed);', 'if !FAULT {\n            self.status.peer_limit.store(limit, Ordering::Relaxed);\n        }', ['what is shown']),
     ('repeated log lines are all written', 'crates/basis-logging/src/lib.rs', 'if now < *next {', 'if !FAULT && now < *next {', ['repeated log']),
-    ('files are overwritten in place', 'crates/basis-config/src/config.rs', 'std::fs::rename(&temporary, path)', 'if FAULT {\n        return std::fs::remove_file(&temporary).and_then(|()| std::fs::write(path, content));\n    }\n    std::fs::rename(&temporary, path)', ['how files']),
+    ('files are overwritten in place', 'crates/basis-files/src/lib.rs', 'std::fs::rename(&temporary, path)', 'if FAULT {\n        return std::fs::remove_file(&temporary).and_then(|()| std::fs::write(path, content));\n    }\n    std::fs::rename(&temporary, path)', ['how files']),
     ('players are not told that the server stops', TRANSPORT, 'self.say_goodbye();', 'if !FAULT {\n                    self.say_goodbye();\n                }', ['control']),
     ('a default differs', 'crates/basis-config/src/config.rs', '&TEMPLATE.replace(TEMPLATE_UUID, &new_server_uuid())', '&TEMPLATE.replace(TEMPLATE_UUID, &new_server_uuid()).replace("<WorldsLocked>true<", if FAULT { "<WorldsLocked>false<" } else { "<WorldsLocked>true<" })', ['files of']),
 ]

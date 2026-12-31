@@ -1,8 +1,7 @@
 //! C#-compatible muted_players.xml persistence.
 
-use crate::xml;
+use basis_files::xml;
 use std::collections::HashMap;
-use std::path::Path;
 
 #[derive(Debug, Clone, Default)]
 pub struct MutedPlayer {
@@ -18,10 +17,6 @@ pub struct MuteStore {
 }
 
 impl MuteStore {
-    pub fn load(path: &Path) -> Self {
-        Self::parse(&std::fs::read_to_string(path).unwrap_or_default())
-    }
-
     pub fn parse(text: &str) -> Self {
         let mut players = HashMap::new();
         for record in xml::records(text, "MutedPlayer") {
@@ -76,7 +71,8 @@ impl MuteStore {
         }
     }
 
-    pub fn save(&self, path: &Path) {
+    /// Contents of the file.
+    pub fn text(&self) -> String {
         let flag = |value| if value { "true" } else { "false" };
         let record = |player: &MutedPlayer| {
             vec![
@@ -86,8 +82,7 @@ impl MuteStore {
                 xml::element("TimeOfMute", &player.time_of_mute),
             ]
         };
-        let list = xml::list("MutedPlayer", self.players.values().map(record));
-        xml::write(path, &list);
+        xml::list("MutedPlayer", self.players.values().map(record))
     }
 }
 
@@ -105,12 +100,7 @@ mod tests {
         assert!(store.is_text_muted("did:key:a"));
         store.apply("did:key:a", true, false);
         assert_eq!(store.state("did:key:a"), (false, true));
-        let path = std::env::current_dir()
-            .unwrap()
-            .join(format!("basis-mute-test-{}.xml", std::process::id()));
-        store.save(&path);
-        let loaded = MuteStore::load(&path);
+        let loaded = MuteStore::parse(&store.text());
         assert_eq!(loaded.state("did:key:a"), (false, true));
-        let _ = std::fs::remove_file(path);
     }
 }
