@@ -1,6 +1,5 @@
-//! NetDataReader/NetDataWriter-compatible primitives and the localized unsafe fast path.
+//! NetDataReader/NetDataWriter-compatible primitives.
 
-pub mod fast;
 pub mod wire;
 
 pub use wire::{Reader, WireError, WireResult, Writer};

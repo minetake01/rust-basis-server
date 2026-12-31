@@ -1,6 +1,6 @@
 ---- MODULE Login ----
 \* How logins of one identity are admitted: `Server::admit` and `Server::begin_login` in
-\* basis-transport/src/transport/login.rs, after C# `BasisDIDAuthIdentity.TryAdmit`.
+\* basis-transport/src/server/login.rs, after C# `BasisDIDAuthIdentity.TryAdmit`.
 EXTENDS Naturals, FiniteSets
 \* All connections claim the same DID. Only Owners hold its key.
 CONSTANTS Owners, Attackers, Limit, Policy

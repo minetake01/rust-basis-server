@@ -8,8 +8,8 @@
 
 use basis_config::ServerConfig;
 use basis_logging::info;
+use basis_process::{Memory, Observer, Usage};
 use std::time::{Duration, Instant};
-use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
 const REPORT_INTERVAL: Duration = Duration::from_secs(30);
 
@@ -28,8 +28,7 @@ pub struct Counters {
 pub struct Telemetry {
     started: Instant,
     last_report: Instant,
-    system: System,
-    pid: Pid,
+    process: Observer,
     loops: u64,
     busy_ns: u64,
     wait_ns: u64,
@@ -56,15 +55,13 @@ impl Default for Telemetry {
 
 impl Telemetry {
     pub fn new() -> Self {
-        let mut system = System::new();
-        let pid = Pid::from_u32(std::process::id());
-        system.refresh_memory();
-        system.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), true, refresh_kind());
+        let mut process = Observer::new();
+        // The share of the processor is measured from here.
+        process.usage();
         Self {
             started: Instant::now(),
             last_report: Instant::now(),
-            system,
-            pid,
+            process,
             loops: 0,
             busy_ns: 0,
             wait_ns: 0,
@@ -91,9 +88,7 @@ impl Telemetry {
         peer_bytes: usize,
         receive_buffer_bytes: usize,
     ) {
-        let cores = std::thread::available_parallelism()
-            .map(|count| count.get())
-            .unwrap_or(1);
+        let cores = basis_process::cores();
         let profile = if cfg!(debug_assertions) {
             "debug"
         } else {
@@ -105,12 +100,12 @@ impl Telemetry {
             cpu_features(),
         );
 
-        let (rss, available, total) = self.memory();
+        let (memory, usage) = self.look();
         info!(
             "[MEM] RSS {}; {} available of {}; system allocator",
-            human_bytes(rss as f64),
-            human_bytes(available as f64),
-            human_bytes(total as f64),
+            human_bytes(usage.memory_bytes as f64),
+            human_bytes(memory.available as f64),
+            human_bytes(memory.total as f64),
         );
         info!(
             "[POP] peer limit {}; Peer {} B fixed + heap; receive buffer {} KiB",
@@ -182,15 +177,9 @@ impl Telemetry {
             self.busy_ns as f64 / total_ns as f64 * 100.0
         };
         let loop_hz = self.loops as f64 / window;
-        let (rss, available, total) = self.memory();
-        let cores = std::thread::available_parallelism()
-            .map(|count| count.get())
-            .unwrap_or(1);
-        let cpu = self
-            .system
-            .process(self.pid)
-            .map(|process| process.cpu_usage())
-            .unwrap_or(0.0);
+        let (memory, usage) = self.look();
+        let cores = basis_process::cores();
+        let cpu = usage.cpu_percent;
 
         let rx_packets = counters.rx_packets.saturating_sub(self.last_rx_packets) as f64 / window;
         let tx_packets = counters.tx_packets.saturating_sub(self.last_tx_packets) as f64 / window;
@@ -208,9 +197,9 @@ impl Telemetry {
             cpu,
             cpu / cores as f32,
             cores,
-            human_bytes(rss as f64),
-            human_bytes(total as f64),
-            human_bytes(available as f64),
+            human_bytes(usage.memory_bytes as f64),
+            human_bytes(memory.total as f64),
+            human_bytes(memory.available as f64),
             format_uptime(self.started.elapsed()),
         );
         info!(
@@ -262,29 +251,10 @@ impl Telemetry {
         self.last_tx_bytes = counters.tx_bytes;
     }
 
-    fn memory(&mut self) -> (u64, u64, u64) {
-        let pid = self.pid;
-        self.system.refresh_memory();
-        self.system.refresh_processes_specifics(
-            ProcessesToUpdate::Some(&[pid]),
-            true,
-            refresh_kind(),
-        );
-        let rss = self
-            .system
-            .process(pid)
-            .map(|process| process.memory())
-            .unwrap_or(0);
-        (
-            rss,
-            self.system.available_memory(),
-            self.system.total_memory(),
-        )
+    fn look(&mut self) -> (Memory, Usage) {
+        let memory = self.process.memory();
+        (memory, self.process.usage().unwrap_or_default())
     }
-}
-
-fn refresh_kind() -> ProcessRefreshKind {
-    ProcessRefreshKind::nothing().with_cpu().with_memory()
 }
 
 fn cpu_features() -> String {

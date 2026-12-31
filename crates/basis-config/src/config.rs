@@ -442,32 +442,14 @@ pub fn description(name: &str) -> String {
         .map_or_else(String::new, |text| text.trim().to_string())
 }
 
-/// Puts `content` in the place of a file. Even if the server dies meanwhile, what is there is
-/// either the former content or all of the new one.
-pub fn replace_file(path: &Path, content: &str) -> std::io::Result<()> {
-    let mut temporary = path.as_os_str().to_owned();
-    temporary.push(".tmp");
-    std::fs::write(&temporary, content)?;
-    // Whom the operator has kept from reading the file must not read the new one either.
-    #[cfg(unix)]
-    if let Ok(former) = std::fs::metadata(path) {
-        std::fs::set_permissions(&temporary, former.permissions())?;
-    }
-    std::fs::rename(&temporary, path)
-}
-
 /// C# first-boot behaviour: write the shipped default configuration before loading it.
 /// Returns true when the file was created.
 pub fn ensure_default_file(path: &Path) -> std::io::Result<bool> {
     if path.exists() {
         return Ok(false);
     }
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
-        }
-    }
-    replace_file(path, &TEMPLATE.replace(TEMPLATE_UUID, &new_server_uuid()))?;
+    basis_files::create_folder_of(path)?;
+    basis_files::replace(path, &TEMPLATE.replace(TEMPLATE_UUID, &new_server_uuid()))?;
     Ok(true)
 }
 
@@ -540,10 +522,8 @@ fn transport_path(config_path: &str) -> PathBuf {
 pub fn load_transport(config: &mut ServerConfig) -> std::io::Result<()> {
     let path = transport_path(&config.config_path);
     if !path.exists() {
-        if let Some(folder) = path.parent() {
-            std::fs::create_dir_all(folder)?;
-        }
-        replace_file(&path, TRANSPORT_TEMPLATE)?;
+        basis_files::create_folder_of(&path)?;
+        basis_files::replace(&path, TRANSPORT_TEMPLATE)?;
     }
     let text = std::fs::read_to_string(&path)?;
     let document = roxmltree::Document::parse(&text).map_err(std::io::Error::other)?;
@@ -632,7 +612,7 @@ pub fn ensure_schema(path: &Path) -> std::io::Result<bool> {
         }
     }
     updated = set_element(&updated, "ConfigVersion", &current);
-    replace_file(path, &updated)?;
+    basis_files::replace(path, &updated)?;
     Ok(true)
 }
 
@@ -665,23 +645,14 @@ pub fn update_values(path: &Path, values: &[(&str, &str)]) -> std::io::Result<()
     for (tag, value) in values {
         text = set_element(&text, tag, value);
     }
-    replace_file(path, &text)
-}
-
-fn xml_escape(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
+    basis_files::replace(path, &text)
 }
 
 fn set_element(text: &str, tag: &str, value: &str) -> String {
     let replacement = if value.is_empty() {
         format!("<{tag} />")
     } else {
-        format!("<{tag}>{}</{tag}>", xml_escape(value))
+        format!("<{tag}>{}</{tag}>", basis_files::xml::escape(value))
     };
     if let Some(element) = extract_element(text, tag) {
         let start = element.as_ptr() as usize - text.as_ptr() as usize;
@@ -799,23 +770,6 @@ mod tests {
     }
 
     #[test]
-    fn a_changed_file_takes_the_place_of_the_former() {
-        let folder = std::env::temp_dir().join(format!("basis-replace-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
-        let path = folder.join("config.xml");
-        replace_file(&path, "former").unwrap();
-        let mut open = std::fs::File::open(&path).unwrap();
-        replace_file(&path, "new").unwrap();
-        let mut seen = String::new();
-        std::io::Read::read_to_string(&mut open, &mut seen).unwrap();
-        drop(open);
-        assert_eq!(seen, "former", "overwritten while somebody reads it");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
-        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
-        std::fs::remove_dir_all(folder).unwrap();
-    }
-
-    #[test]
     fn update_values_preserves_comments_and_updates_self_closing() {
         let path = std::env::current_dir()
             .unwrap()
@@ -921,7 +875,7 @@ mod tests {
                 } else if path.extension().is_some_and(|kind| kind == "rs") {
                     let text = std::fs::read_to_string(&path).unwrap().replace('\r', "");
                     let text = text.split("#[cfg(test)]\nmod tests").next().unwrap();
-                    let is_admin = path.ends_with("transport/admin.rs");
+                    let is_admin = path.ends_with("server/admin.rs");
                     if is_admin { &mut admin } else { &mut code }.push_str(text);
                 }
             }

@@ -2,21 +2,17 @@
 //! own port. It is off unless `ApiEnabled` is set and `ApiKey` is not empty.
 
 use crate::http::{self, Request, Response};
-use crate::{Players, WorldCommand, WorldCommands, Worlds};
+use basis_protocol::dotnet::from_base64;
+use basis_status::{Request as Order, Status};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::net::TcpListener;
+use std::sync::Arc;
 
 const MAX_MESSAGE_UNITS: usize = 512;
 
-pub struct Control {
-    pub players: Players,
-    pub worlds: Worlds,
-    pub commands: WorldCommands,
-}
-
 /// An error means the port could not be opened; C# does not start the server then either.
-pub fn start(host: &str, port: u16, key: &str, control: Control) -> std::io::Result<()> {
+pub fn start(host: &str, port: u16, key: &str, status: Arc<Status>) -> std::io::Result<()> {
     let listener = TcpListener::bind((host, port)).map_err(|e| {
         std::io::Error::other(format!(
             "The REST API could not listen on {host}:{port}: {e}"
@@ -25,19 +21,19 @@ pub fn start(host: &str, port: u16, key: &str, control: Control) -> std::io::Res
     basis_logging::info!("REST API started at http://{host}:{port}/api/");
     let key: [u8; 32] = Sha256::digest(key.as_bytes()).into();
     std::thread::spawn(move || {
-        http::serve(listener, move |request| respond(&key, &control, request))
+        http::serve(listener, move |request| respond(&key, &status, request))
     });
     Ok(())
 }
 
-fn respond(key: &[u8; 32], control: &Control, request: &Request) -> Response {
+fn respond(key: &[u8; 32], status: &Status, request: &Request) -> Response {
     if !is_authorized(key, request.header("authorization")) {
         return Response::empty(401).with("WWW-Authenticate", "Bearer realm=\"basis-server\"");
     }
     let segments: Vec<&str> = request.path.split('/').filter(|s| !s.is_empty()).collect();
     match segments.as_slice() {
         ["api", rest @ ..] if !rest.is_empty() => {
-            dispatch(control, request, rest).unwrap_or_else(|refusal| refusal)
+            dispatch(status, request, rest).unwrap_or_else(|refusal| refusal)
         }
         _ => Response::empty(404),
     }
@@ -59,26 +55,26 @@ fn is_authorized(key: &[u8; 32], header: Option<&str>) -> bool {
     key.iter().zip(token).fold(0, |diff, (a, b)| diff | (a ^ b)) == 0
 }
 
-fn dispatch(control: &Control, request: &Request, path: &[&str]) -> Result<Response, Response> {
+fn dispatch(status: &Status, request: &Request, path: &[&str]) -> Result<Response, Response> {
     let method = request.method.to_ascii_uppercase();
     let id = path.get(1).copied().unwrap_or_default();
     match (path[0], id, method.as_str()) {
-        ("announce", _, "POST") => announce(control, request, id),
+        ("announce", _, "POST") => announce(status, request, id),
         ("announce", ..) => Err(not_allowed("POST")),
-        ("players", _, "GET") => Ok(list_players(control)),
+        ("players", _, "GET") => Ok(list_players(status)),
         ("players", ..) => Err(not_allowed("GET")),
-        ("worlds", "switch", "POST") => switch_world(control, request),
+        ("worlds", "switch", "POST") => switch_world(status, request),
         ("worlds", "switch", _) => Err(not_allowed("POST")),
-        ("worlds", _, "GET") => Ok(list_worlds(control)),
-        ("worlds", _, "POST") => load_world(control, request),
-        ("worlds", "", "DELETE") => Ok(clear_worlds(control)),
-        ("worlds", _, "DELETE") => unload_world(control, id),
+        ("worlds", _, "GET") => Ok(list_worlds(status)),
+        ("worlds", _, "POST") => load_world(status, request),
+        ("worlds", "", "DELETE") => Ok(clear_worlds(status)),
+        ("worlds", _, "DELETE") => unload_world(status, id),
         ("worlds", ..) => Err(not_allowed("GET, POST, DELETE")),
         _ => Err(not_found("not found")),
     }
 }
 
-fn announce(control: &Control, request: &Request, uuid: &str) -> Result<Response, Response> {
+fn announce(status: &Status, request: &Request, uuid: &str) -> Result<Response, Response> {
     let body = read_body(request)?;
     let message = text(&body, "message")?.ok_or_else(|| bad("missing message"))?;
     if message.is_empty() {
@@ -86,32 +82,35 @@ fn announce(control: &Control, request: &Request, uuid: &str) -> Result<Response
     }
     limit(&message, "message")?;
     let target = (!uuid.is_empty()).then(|| uuid.to_string());
-    if target.is_some() && !lock(&control.players).iter().any(|p| p.uuid == uuid) {
+    if target.is_some() && !is_here(status, uuid) {
         return Err(not_found("player not found"));
     }
-    lock(&control.commands).push(WorldCommand::Announce { target, message });
+    status.ask(Order::Announce { target, message });
     Ok(ok(json!({"ok": true})))
 }
 
-fn list_players(control: &Control) -> Response {
-    let players: Vec<Value> = lock(&control.players)
+fn list_players(status: &Status) -> Response {
+    let players: Vec<Value> = status
+        .players()
         .iter()
         .map(|p| {
+            let known = |text: &str| if p.verified { text } else { "" }.to_string();
             json!({
-                "netId": p.net_id, "uuid": p.uuid, "displayName": p.display_name,
-                "platform": p.platform, "position": p.position,
+                "netId": p.id, "uuid": known(&p.uuid), "displayName": known(&p.display_name),
+                "platform": known(&p.platform), "position": p.position,
             })
         })
         .collect();
     ok(json!({ "players": players }))
 }
 
-fn list_worlds(control: &Control) -> Response {
-    let worlds: Vec<Value> = lock(&control.worlds)
+fn list_worlds(status: &Status) -> Response {
+    let worlds: Vec<Value> = status
+        .worlds()
         .iter()
         .map(|w| {
             json!({
-                "netId": w.net_id, "url": w.url, "persistent": w.persistent,
+                "netId": w.id, "url": w.url, "persistent": w.persistent,
                 "adminLocked": w.admin_locked, "strategy": w.strategy,
             })
         })
@@ -119,7 +118,7 @@ fn list_worlds(control: &Control) -> Response {
     ok(json!({ "worlds": worlds }))
 }
 
-fn load_world(control: &Control, request: &Request) -> Result<Response, Response> {
+fn load_world(status: &Status, request: &Request) -> Result<Response, Response> {
     let body = read_body(request)?;
     let (url, password) = url_and_password(&body)?;
     let strategy = match body.get("strategy") {
@@ -137,8 +136,8 @@ fn load_world(control: &Control, request: &Request) -> Result<Response, Response
         _ => 0,
     };
     let net_id = new_net_id();
-    lock(&control.commands).push(WorldCommand::Load {
-        net_id: net_id.clone(),
+    status.ask(Order::LoadWorld {
+        id: net_id.clone(),
         url,
         password,
         persistent: body.get("persistent") == Some(&Value::Bool(true)),
@@ -147,23 +146,23 @@ fn load_world(control: &Control, request: &Request) -> Result<Response, Response
     Ok(ok(json!({"ok": true, "netId": net_id})))
 }
 
-fn unload_world(control: &Control, net_id: &str) -> Result<Response, Response> {
-    if !lock(&control.worlds).iter().any(|w| w.net_id == net_id) {
+fn unload_world(status: &Status, net_id: &str) -> Result<Response, Response> {
+    if !status.worlds().iter().any(|w| w.id == net_id) {
         return Err(not_found("world not found"));
     }
-    lock(&control.commands).push(WorldCommand::Unload {
-        net_id: net_id.to_string(),
+    status.ask(Order::UnloadWorld {
+        id: net_id.to_string(),
     });
     Ok(ok(json!({"ok": true})))
 }
 
-fn clear_worlds(control: &Control) -> Response {
-    let unloaded = lock(&control.worlds).len();
-    lock(&control.commands).push(WorldCommand::Clear);
+fn clear_worlds(status: &Status) -> Response {
+    let unloaded = status.worlds().len();
+    status.ask(Order::ClearWorlds);
     ok(json!({"ok": true, "unloaded": unloaded}))
 }
 
-fn switch_world(control: &Control, request: &Request) -> Result<Response, Response> {
+fn switch_world(status: &Status, request: &Request) -> Result<Response, Response> {
     let body = read_body(request)?;
     let (url, password) = url_and_password(&body)?;
     let announce = text(&body, "announceMessage")?.unwrap_or_default();
@@ -177,8 +176,8 @@ fn switch_world(control: &Control, request: &Request) -> Result<Response, Respon
             as u32,
     };
     let net_id = new_net_id();
-    lock(&control.commands).push(WorldCommand::Switch {
-        net_id: net_id.clone(),
+    status.ask(Order::SwitchWorld {
+        id: net_id.clone(),
         url,
         password,
         persistent: body.get("persistent") == Some(&Value::Bool(true)),
@@ -188,8 +187,9 @@ fn switch_world(control: &Control, request: &Request) -> Result<Response, Respon
     Ok(ok(json!({"ok": true, "netId": net_id})))
 }
 
-fn lock<T>(shared: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    shared.lock().unwrap_or_else(|e| e.into_inner())
+fn is_here(status: &Status, uuid: &str) -> bool {
+    let players = status.players();
+    players.iter().any(|p| p.verified && p.uuid == uuid)
 }
 
 /// C# `Guid.NewGuid().ToString("N")`.
@@ -262,40 +262,12 @@ fn split_fragment(raw: &str) -> (String, Option<String>) {
     };
     let fragment = &raw[at + skip..];
     let password = (!fragment.is_empty()).then(|| {
-        base64_decode(fragment).map_or_else(
+        from_base64(fragment).map_or_else(
             || fragment.to_string(),
             |bytes| String::from_utf8_lossy(&bytes).into_owned(),
         )
     });
     (raw[..at].to_string(), password)
-}
-
-/// Standard Base64 with its padding, as C# `Convert.FromBase64String` takes it.
-pub fn base64_decode(input: &str) -> Option<Vec<u8>> {
-    let padding = input.bytes().rev().take_while(|b| *b == b'=').count();
-    if !input.len().is_multiple_of(4) || padding > 2 {
-        return None;
-    }
-    let digits = &input.as_bytes()[..input.len() - padding];
-    let mut out = Vec::with_capacity(input.len() / 4 * 3);
-    let (mut buffer, mut bits) = (0u32, 0);
-    for digit in digits {
-        let value = match digit {
-            b'A'..=b'Z' => digit - b'A',
-            b'a'..=b'z' => digit - b'a' + 26,
-            b'0'..=b'9' => digit - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            _ => return None,
-        };
-        buffer = buffer << 6 | u32::from(value);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((buffer >> bits) as u8);
-        }
-    }
-    Some(out)
 }
 
 fn ok(body: Value) -> Response {

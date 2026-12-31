@@ -125,7 +125,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: proven.txt
-          key: proven-${{ hashFiles('.github/workflows/ci.yml', 'verification/**', 'crates/basis-wire/**', 'crates/basis-clock/**', 'crates/basis-transport/src/reliable.rs', 'crates/basis-protocol/src/lz4.rs') }}
+          key: proven-${{ hashFiles('.github/workflows/ci.yml', 'verification/**', 'crates/basis-wire/**', 'crates/basis-clock/**', 'crates/basis-transport/src/net/reliable.rs', 'crates/basis-protocol/src/lz4.rs') }}
 
       - name: Install the provers
         if: steps.proven.outputs.cache-hit != 'true'

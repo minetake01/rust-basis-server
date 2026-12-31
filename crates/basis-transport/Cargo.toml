@@ -14,6 +14,9 @@ basis-protocol = { path = "../basis-protocol" }
 basis-crypto = { path = "../basis-crypto" }
 basis-avatar = { path = "../basis-avatar" }
 basis-permissions = { path = "../basis-permissions" }
+basis-files = { path = "../basis-files" }
+basis-process = { path = "../basis-process" }
+basis-status = { path = "../basis-status" }
 basis-config = { path = "../basis-config" }
 basis-logging = { path = "../basis-logging" }
 basis-health = { path = "../basis-health" }

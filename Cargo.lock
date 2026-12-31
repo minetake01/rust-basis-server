@@ -79,6 +79,7 @@ name = "basis-config"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "basis-files",
  "roxmltree",
 ]
 
@@ -87,7 +88,9 @@ name = "basis-control"
 version = "0.1.0"
 dependencies = [
  "basis-clock",
+ "basis-files",
  "basis-logging",
+ "basis-status",
  "uds_windows",
 ]
 
@@ -103,15 +106,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "basis-files"
+version = "0.1.0"
+
+[[package]]
 name = "basis-health"
 version = "0.1.0"
 dependencies = [
  "basis-logging",
+ "basis-process",
+ "basis-protocol",
+ "basis-status",
  "chrono",
  "rand",
  "serde_json",
  "sha2",
- "sysinfo",
 ]
 
 [[package]]
@@ -132,6 +141,16 @@ dependencies = [
 [[package]]
 name = "basis-permissions"
 version = "0.1.0"
+dependencies = [
+ "basis-files",
+]
+
+[[package]]
+name = "basis-process"
+version = "0.1.0"
+dependencies = [
+ "sysinfo",
+]
 
 [[package]]
 name = "basis-protocol"
@@ -153,6 +172,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "basis-config",
+ "basis-files",
  "basis-logging",
  "basis-permissions",
  "basis-setup",
@@ -169,12 +189,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "basis-status"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+]
+
+[[package]]
 name = "basis-telemetry"
 version = "0.1.0"
 dependencies = [
  "basis-config",
  "basis-logging",
- "sysinfo",
+ "basis-process",
 ]
 
 [[package]]
@@ -188,11 +215,14 @@ dependencies = [
  "basis-config",
  "basis-control",
  "basis-crypto",
+ "basis-files",
  "basis-health",
  "basis-logging",
  "basis-p2p",
  "basis-permissions",
+ "basis-process",
  "basis-protocol",
+ "basis-status",
  "basis-telemetry",
  "basis-wire",
  "cbc",

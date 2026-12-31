@@ -3,7 +3,14 @@
 use basis_config::ServerConfig;
 use basis_logging::LogConfig;
 use std::io::IsTerminal;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// As people write it, without the prefix Windows puts in front.
+fn full_path(path: &Path) -> String {
+    let full = path.canonicalize().unwrap_or_else(|_| path.into());
+    let full = full.display().to_string();
+    full.strip_prefix(r"\\?\").unwrap_or(&full).to_string()
+}
 
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -13,32 +20,17 @@ fn main() -> anyhow::Result<()> {
         .iter()
         .find_map(|a| a.strip_prefix("--config=").map(PathBuf::from))
         .unwrap_or_else(|| {
-            std::env::current_exe()
-                .ok()
-                .and_then(|p| p.parent().map(|p| p.join("config").join("config.xml")))
-                .unwrap_or_else(|| PathBuf::from("config/config.xml"))
+            let folder = basis_files::program_folder().join("config");
+            folder.join("config.xml")
         });
     let config_created =
         basis_config::ensure_default_file(&config_path).map_err(anyhow::Error::from)?;
     if config_created {
-        let display = config_path
-            .canonicalize()
-            .unwrap_or_else(|_| config_path.clone());
-        let display = display.display().to_string();
-        println!(
-            "{} not found, creating with default values",
-            display.strip_prefix(r"\\?\").unwrap_or(&display)
-        );
-    }
-    if !config_created && basis_config::ensure_schema(&config_path).map_err(anyhow::Error::from)? {
-        let display = config_path
-            .canonicalize()
-            .unwrap_or_else(|_| config_path.clone());
-        let display = display.display().to_string();
-        println!(
-            "{} is from an older version; adding missing settings.",
-            display.strip_prefix(r"\\?\").unwrap_or(&display)
-        );
+        let shown = full_path(&config_path);
+        println!("{shown} not found, creating with default values");
+    } else if basis_config::ensure_schema(&config_path).map_err(anyhow::Error::from)? {
+        let shown = full_path(&config_path);
+        println!("{shown} is from an older version; adding missing settings.");
     }
     basis_config::apply_file(&mut config, &config_path)?;
     config.config_path = config_path.display().to_string();
@@ -105,10 +97,7 @@ fn main() -> anyhow::Result<()> {
     let log_dir = if args.iter().any(|a| a.starts_with("--log-dir=")) {
         PathBuf::from(&config.log_dir)
     } else {
-        std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(|p| p.join("Logs")))
-            .unwrap_or_else(|| PathBuf::from(&config.log_dir))
+        basis_files::program_folder().join("Logs")
     };
     config.log_dir = log_dir.display().to_string();
     basis_logging::init(LogConfig {
@@ -133,18 +122,15 @@ fn main() -> anyhow::Result<()> {
         .unwrap_or_else(|| PathBuf::from("permissions.xml"));
     let mut seeded_admins = 0;
     if config_created {
-        if let Ok(admins) = std::env::var("BasisFirstAdmin") {
+        if let Ok(list) = std::env::var("BasisFirstAdmin") {
+            let admins = basis_permissions::split_admins(&list);
             match basis_permissions::seed_first_admins(&permissions, &admins) {
                 Ok(0) => basis_logging::warn!(
                     "[Setup] $BasisFirstAdmin was set but contained no usable UUIDs."
                 ),
                 Ok(count) => {
                     seeded_admins = count;
-                    for uuid in admins
-                        .split([',', ';', ' ', '\t', '\r', '\n'])
-                        .map(str::trim)
-                        .filter(|value| !value.is_empty())
-                    {
+                    for uuid in &admins {
                         basis_logging::info!("[Setup] Added admin: {uuid}");
                     }
                     basis_logging::info!(
@@ -157,7 +143,7 @@ fn main() -> anyhow::Result<()> {
     }
 
     if config_created && interactive && seeded_admins == 0 {
-        basis_setup::run(&config_path, &mut config, &permissions)?;
+        basis_setup::run(&mut config, &permissions)?;
     }
 
     if config_created && !interactive && seeded_admins == 0 {

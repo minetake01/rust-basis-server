@@ -1,20 +1,15 @@
 //! C# first-boot setup wizard. Interactive only; the headless path in the binary
 //! prints the no-admin warning and seeds `BasisFirstAdmin` without this module.
 
-use basis_config::{update_values, ServerConfig};
+use basis_config::ServerConfig;
 use basis_logging::{info, warn};
 use std::io::{self, BufRead, Write};
 use std::path::Path;
 
-pub fn run(
-    config_path: &Path,
-    config: &mut ServerConfig,
-    permissions_path: &Path,
-) -> io::Result<()> {
+pub fn run(config: &mut ServerConfig, permissions_path: &Path) -> io::Result<()> {
     let stdin = io::stdin();
     let stdout = io::stdout();
     run_with_io(
-        config_path,
         config,
         permissions_path,
         &mut stdin.lock(),
@@ -23,25 +18,18 @@ pub fn run(
 }
 
 pub fn run_with_io<R: BufRead, W: Write>(
-    config_path: &Path,
     config: &mut ServerConfig,
     permissions_path: &Path,
     reader: &mut R,
     writer: &mut W,
 ) -> io::Result<()> {
     print_intro();
-    if let Some(settings) = settings_walkthrough(config, config_path, reader, writer)? {
-        config.server_name = settings.name;
-        config.server_motd = settings.motd;
-        config.company_name = settings.company;
-        config.product_name = settings.product;
-        config.port = settings.port;
-        config.password = settings.password;
-        config.peer_limit = settings.peer_limit;
-    }
+    settings_walkthrough(config, reader, writer)?;
     let admins = prompt_admins(reader, writer)?;
     if !admins.is_empty() {
-        let _ = basis_permissions::seed_first_admins(permissions_path, &admins.join(","));
+        let list = admins.join(",");
+        let uuids = basis_permissions::split_admins(&list);
+        let _ = basis_permissions::seed_first_admins(permissions_path, &uuids);
     }
     if admins.is_empty() {
         info!("[Setup] First-time setup complete - no admin configured. Starting server...");
@@ -63,22 +51,11 @@ fn print_intro() {
     info!("you designate an admin before the server starts.");
 }
 
-struct Settings {
-    name: String,
-    motd: String,
-    company: String,
-    product: String,
-    port: u16,
-    password: String,
-    peer_limit: usize,
-}
-
 fn settings_walkthrough<R: BufRead, W: Write>(
-    config: &ServerConfig,
-    config_path: &Path,
+    config: &mut ServerConfig,
     reader: &mut R,
     writer: &mut W,
-) -> io::Result<Option<Settings>> {
+) -> io::Result<()> {
     info!("");
     info!("--- Server settings ---");
     info!("Press Enter to keep the [current] value, or type a new one.");
@@ -135,33 +112,31 @@ fn settings_walkthrough<R: BufRead, W: Write>(
 
     if !confirm_default_yes(reader, writer, "Save these settings and start the server?")? {
         info!("[Setup] Settings discarded - keeping config.xml defaults.");
-        return Ok(None);
+        return Ok(());
     }
 
-    let port_text = port.to_string();
-    let peer_text = peer_limit.to_string();
-    update_values(
-        config_path,
-        &[
-            ("ServerName", &name),
-            ("ServerMotd", &motd),
-            ("CompanyName", &company),
-            ("ProductName", &product),
-            ("SetPort", &port_text),
-            ("Password", &password),
-            ("PeerLimit", &peer_text),
-        ],
-    )?;
-    info!("[Setup] Settings saved to config.xml.");
-    Ok(Some(Settings {
-        name,
-        motd,
-        company,
-        product,
+    let entered = ServerConfig {
+        server_name: name,
+        server_motd: motd,
+        company_name: company,
+        product_name: product,
         port,
         password,
         peer_limit,
-    }))
+        ..config.clone()
+    };
+    entered.save(&[
+        "ServerName",
+        "ServerMotd",
+        "CompanyName",
+        "ProductName",
+        "SetPort",
+        "Password",
+        "PeerLimit",
+    ])?;
+    *config = entered;
+    info!("[Setup] Settings saved to config.xml.");
+    Ok(())
 }
 
 fn print_admin_help() {
@@ -356,19 +331,15 @@ mod tests {
         let config_path = dir.join("config.xml");
         let permissions = dir.join("permissions.xml");
         basis_config::ensure_default_file(&config_path).unwrap();
-        let mut config = ServerConfig::default();
+        let mut config = ServerConfig {
+            config_path: config_path.display().to_string(),
+            ..ServerConfig::default()
+        };
         let mut input = Cursor::new(
             b"Rust Server\nhello\nAcme\nWorld\n4500\nsecret\n32\ny\nskip\ny\n".to_vec(),
         );
         let mut output = Vec::new();
-        run_with_io(
-            &config_path,
-            &mut config,
-            &permissions,
-            &mut input,
-            &mut output,
-        )
-        .unwrap();
+        run_with_io(&mut config, &permissions, &mut input, &mut output).unwrap();
         let text = std::fs::read_to_string(&config_path).unwrap();
         assert!(text.contains("<ServerName>Rust Server</ServerName>"));
         assert!(text.contains("<ServerMotd>hello</ServerMotd>"));
@@ -394,17 +365,13 @@ mod tests {
         let config_path = dir.join("config.xml");
         let permissions = dir.join("permissions.xml");
         basis_config::ensure_default_file(&config_path).unwrap();
-        let mut config = ServerConfig::default();
+        let mut config = ServerConfig {
+            config_path: config_path.display().to_string(),
+            ..ServerConfig::default()
+        };
         let mut input = Cursor::new(b"\n\n\n\n\n\n\ny\ndid:key:z6MkTest\n\n".to_vec());
         let mut output = Vec::new();
-        run_with_io(
-            &config_path,
-            &mut config,
-            &permissions,
-            &mut input,
-            &mut output,
-        )
-        .unwrap();
+        run_with_io(&mut config, &permissions, &mut input, &mut output).unwrap();
         let text = std::fs::read_to_string(&permissions).unwrap();
         assert!(text.contains("uuid=\"did:key:z6MkTest\""));
         assert!(text.contains("<Group name=\"admin\" />"));

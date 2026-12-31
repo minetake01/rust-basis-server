@@ -1,60 +1,53 @@
 //! C#-compatible permissions.xml store and effective permission resolution.
 
+use crate::nodes;
+use basis_files::xml::{attribute, escape_attribute};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-pub const NODE_ALL: &str = "*";
-pub const NODE_HELP: &str = "basis.command.help";
-pub const NODE_CHAT_LOCK_BYPASS: &str = "basis.chat.lockbypass";
-pub const NODE_VOICE_LOCK_BYPASS: &str = "basis.voice.lockbypass";
-pub const NODE_RESOURCE_LOCK_BYPASS_AVATAR: &str = "basis.resource.lockbypass.avatar";
-pub const NODE_RESOURCE_LOCK_BYPASS_PROP: &str = "basis.resource.lockbypass.prop";
-pub const NODE_RESOURCE_LOCK_BYPASS_WORLD: &str = "basis.resource.lockbypass.world";
-pub const NODE_RESOURCE_LOCK_BYPASS_SERVER: &str = "basis.resource.lockbypass.server";
-
 const DEFAULT_NODES: &[&str] = &[
-    NODE_HELP,
-    "basis.resource.load.prop",
-    "basis.resource.unload.prop",
-    "basis.resource.load.avatar",
-    "basis.resource.unload.avatar",
-    "basis.resource.load.world",
-    "basis.resource.unload.world",
-    "basis.ownership.transfer",
-    "basis.ownership.remove",
-    "basis.ownership.get",
-    "basis.contentshare.delete",
-    "basis.contentshare.create",
-    "basis.storage.use",
-    "basis.screenshare",
+    nodes::HELP,
+    nodes::LOAD_PROP,
+    nodes::UNLOAD_PROP,
+    nodes::LOAD_AVATAR,
+    nodes::UNLOAD_AVATAR,
+    nodes::LOAD_WORLD,
+    nodes::UNLOAD_WORLD,
+    nodes::TRANSFER_OWNERSHIP,
+    nodes::REMOVE_OWNERSHIP,
+    nodes::GET_OWNERSHIP,
+    nodes::DELETE_SHARE,
+    nodes::CREATE_SHARE,
+    nodes::USE_STORAGE,
+    nodes::SHARE_SCREEN,
 ];
 
 const MODERATOR_NODES: &[&str] = &[
-    "basis.moderation",
-    "basis.moderation.ban",
-    "basis.moderation.kick",
-    "basis.moderation.ipban",
-    "basis.moderation.unban",
-    "basis.moderation.unbanip",
-    "basis.moderation.message",
-    "basis.moderation.messageall",
-    "basis.moderation.teleport",
-    "basis.moderation.announce",
-    "basis.moderation.globallock",
-    "basis.moderation.headlessaudio",
-    "basis.moderation.opusbitrate",
-    "basis.moderation.fullqualitybroadcast",
-    "basis.moderation.forceavatar",
-    "basis.moderation.locomotion",
-    "basis.moderation.mute",
-    "basis.moderation.rename",
-    "basis.permissions.view",
-    NODE_RESOURCE_LOCK_BYPASS_AVATAR,
-    NODE_RESOURCE_LOCK_BYPASS_PROP,
-    NODE_RESOURCE_LOCK_BYPASS_WORLD,
-    NODE_RESOURCE_LOCK_BYPASS_SERVER,
-    NODE_CHAT_LOCK_BYPASS,
-    NODE_VOICE_LOCK_BYPASS,
+    nodes::MODERATION,
+    nodes::BAN,
+    nodes::KICK,
+    nodes::IP_BAN,
+    nodes::UNBAN,
+    nodes::UNBAN_IP,
+    nodes::MESSAGE,
+    nodes::MESSAGE_ALL,
+    nodes::TELEPORT,
+    nodes::ANNOUNCE,
+    nodes::GLOBAL_LOCK,
+    nodes::HEADLESS_AUDIO,
+    nodes::OPUS_BITRATE,
+    nodes::FULL_QUALITY,
+    nodes::FORCE_AVATAR,
+    nodes::LOCOMOTION,
+    nodes::MUTE,
+    nodes::RENAME,
+    nodes::VIEW_PERMISSIONS,
+    nodes::BYPASS_AVATAR_LOCK,
+    nodes::BYPASS_PROP_LOCK,
+    nodes::BYPASS_WORLD_LOCK,
+    nodes::BYPASS_SERVER_LOCK,
+    nodes::BYPASS_CHAT_LOCK,
+    nodes::BYPASS_VOICE_LOCK,
 ];
 
 /// Names that differ only in case are the same name, as with C# `OrdinalIgnoreCase`.
@@ -134,7 +127,7 @@ impl PermissionStore {
     pub fn ensure_defaults(&mut self) {
         self.seed_group("default", None, DEFAULT_NODES);
         self.seed_group("moderator", Some("default"), MODERATOR_NODES);
-        self.seed_group("admin", Some("moderator"), &[NODE_ALL]);
+        self.seed_group("admin", Some("moderator"), &[nodes::ALL]);
     }
 
     fn seed_group(&mut self, name: &str, parent: Option<&str>, nodes: &[&str]) {
@@ -219,7 +212,7 @@ impl PermissionStore {
                 (false, "Users") => section = Section::Users,
                 (false, "SeededDefaults") => section = Section::Seeded,
                 (false, "Group") => {
-                    let value = attr(body, "name");
+                    let value = attribute(body, "name");
                     match section {
                         Section::Groups => {
                             if !value.is_empty() {
@@ -244,7 +237,7 @@ impl PermissionStore {
                     }
                 }
                 (false, "User") => {
-                    let uuid = attr(body, "uuid");
+                    let uuid = attribute(body, "uuid");
                     if !uuid.is_empty() {
                         store
                             .users
@@ -258,7 +251,7 @@ impl PermissionStore {
                 }
                 (false, "Parent") => {
                     if let Some(group_name) = group.as_ref() {
-                        let parent = attr(body, "name");
+                        let parent = attribute(body, "name");
                         if !parent.is_empty() {
                             if let Some(existing) = store.groups.get_mut(&fold(group_name)) {
                                 existing.parents.insert(&parent);
@@ -267,7 +260,7 @@ impl PermissionStore {
                     }
                 }
                 (false, "Node") => {
-                    let mut value = attr(body, "value");
+                    let mut value = attribute(body, "value");
                     if value.is_empty() {
                         continue;
                     }
@@ -431,39 +424,59 @@ impl PermissionStore {
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)?;
-            }
-        }
+        basis_files::create_folder_of(path)?;
         let mut xml =
             String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<Permissions>\n  <Groups>\n");
         for group in self.groups.values() {
-            xml.push_str(&format!("    <Group name=\"{}\">\n", escape(&group.name)));
+            xml.push_str(&format!(
+                "    <Group name=\"{}\">\n",
+                escape_attribute(&group.name)
+            ));
             for parent in group.parents.iter() {
-                xml.push_str(&format!("      <Parent name=\"{}\" />\n", escape(parent)));
+                xml.push_str(&format!(
+                    "      <Parent name=\"{}\" />\n",
+                    escape_attribute(parent)
+                ));
             }
             for node in group.nodes.iter() {
-                xml.push_str(&format!("      <Node value=\"{}\" />\n", escape(node)));
+                xml.push_str(&format!(
+                    "      <Node value=\"{}\" />\n",
+                    escape_attribute(node)
+                ));
             }
             xml.push_str("    </Group>\n");
         }
         xml.push_str("  </Groups>\n  <Users>\n");
         for user in self.users.values() {
-            xml.push_str(&format!("    <User uuid=\"{}\">\n", escape(&user.uuid)));
+            xml.push_str(&format!(
+                "    <User uuid=\"{}\">\n",
+                escape_attribute(&user.uuid)
+            ));
             for group in user.groups.iter() {
-                xml.push_str(&format!("      <Group name=\"{}\" />\n", escape(group)));
+                xml.push_str(&format!(
+                    "      <Group name=\"{}\" />\n",
+                    escape_attribute(group)
+                ));
             }
             for node in user.nodes.iter() {
-                xml.push_str(&format!("      <Node value=\"{}\" />\n", escape(node)));
+                xml.push_str(&format!(
+                    "      <Node value=\"{}\" />\n",
+                    escape_attribute(node)
+                ));
             }
             xml.push_str("    </User>\n");
         }
         xml.push_str("  </Users>\n  <SeededDefaults>\n");
         for (group, nodes) in self.seeded.values() {
-            xml.push_str(&format!("    <Group name=\"{}\">\n", escape(group)));
+            xml.push_str(&format!(
+                "    <Group name=\"{}\">\n",
+                escape_attribute(group)
+            ));
             for node in nodes.iter() {
-                xml.push_str(&format!("      <Node value=\"{}\" />\n", escape(node)));
+                xml.push_str(&format!(
+                    "      <Node value=\"{}\" />\n",
+                    escape_attribute(node)
+                ));
             }
             xml.push_str("    </Group>\n");
         }
@@ -532,80 +545,12 @@ fn apply_nodes(nodes: &Names, decisions: &mut HashMap<String, (String, bool)>) {
     }
 }
 
-fn escape(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
-        // As they are, a reader would take them for spaces.
-        .replace('\t', "&#x9;")
-        .replace('\n', "&#xA;")
-        .replace('\r', "&#xD;")
-}
-
-/// Undoes [`escape`], and whatever else another program may have written.
-fn unescape(value: &str) -> String {
-    let mut parts = value.split('&');
-    let mut out = parts.next().unwrap_or_default().to_string();
-    for part in parts {
-        let known = part.split_once(';').and_then(|(name, rest)| {
-            let c = match name {
-                "amp" => '&',
-                "lt" => '<',
-                "gt" => '>',
-                "quot" => '"',
-                "apos" => '\'',
-                _ => {
-                    let number = name.strip_prefix('#')?;
-                    let code = match number.strip_prefix('x') {
-                        Some(hex) => u32::from_str_radix(hex, 16),
-                        None => number.parse(),
-                    };
-                    char::from_u32(code.ok()?)?
-                }
-            };
-            Some((c, rest))
-        });
-        match known {
-            Some((c, rest)) => {
-                out.push(c);
-                out.push_str(rest);
-            }
-            None => {
-                out.push('&');
-                out.push_str(part);
-            }
-        }
-    }
-    out
-}
-
-fn attr(tag: &str, key: &str) -> String {
-    let needle = format!("{key}=");
-    let Some(start) = tag.find(&needle) else {
-        return String::new();
-    };
-    let rest = &tag[start + needle.len()..];
-    let Some(quote) = rest.chars().next() else {
-        return String::new();
-    };
-    if quote != '"' && quote != '\'' {
-        return String::new();
-    }
-    let rest = &rest[quote.len_utf8()..];
-    rest.find(quote)
-        .map(|end| unescape(&rest[..end]))
-        .unwrap_or_default()
-}
-
 fn migrate_legacy_node(node: &str) -> String {
     // C# PermissionXml.MigrateLegacyNode: retired spellings are rewritten on load so an
     // existing grant/deny keeps working. The negated form must migrate too, or the deny
     // silently stops denying.
     const LEGACY: &str = "basis.moderation.shout";
-    const CURRENT: &str = "basis.moderation.announce";
+    const CURRENT: &str = nodes::ANNOUNCE;
     match node.strip_prefix('-') {
         Some(value) if value.eq_ignore_ascii_case(LEGACY) => format!("-{CURRENT}"),
         Some(_) => node.to_string(),
@@ -637,7 +582,7 @@ impl EffectivePermissions {
             }
         }
         self.decisions
-            .get(NODE_ALL)
+            .get(nodes::ALL)
             .is_some_and(|(_, allowed)| *allowed)
     }
 
@@ -778,15 +723,15 @@ mod tests {
         store.ensure_defaults();
 
         let admin = store.effective("did:key:admin");
-        assert!(admin.has(NODE_ALL));
+        assert!(admin.has(nodes::ALL));
         assert!(admin.has("basis.resource.load.world"));
         assert!(admin.has("basis.resource.load.prop"));
-        assert!(admin.has(NODE_RESOURCE_LOCK_BYPASS_WORLD));
+        assert!(admin.has(nodes::BYPASS_WORLD_LOCK));
 
         let default = store.effective("did:key:anyone");
         assert!(default.has("basis.resource.load.world"));
         assert!(default.has("basis.resource.load.prop"));
-        assert!(!default.has(NODE_ALL));
+        assert!(!default.has(nodes::ALL));
     }
 
     #[test]
@@ -838,7 +783,7 @@ mod tests {
         assert!(store.groups.contains_key("DEFAULT"));
         assert!(store.groups.contains_key("MODERATOR"));
         assert!(store.groups.contains_key("ADMIN"));
-        assert!(store.effective("did:key:any").has(NODE_HELP));
+        assert!(store.effective("did:key:any").has(nodes::HELP));
     }
 
     #[test]

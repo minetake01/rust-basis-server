@@ -14,6 +14,7 @@ virtual-time = ["basis-transport/virtual-time"]
 
 [dependencies]
 anyhow.workspace = true
+basis-files = { path = "../../crates/basis-files" }
 basis-config = { path = "../../crates/basis-config" }
 basis-permissions = { path = "../../crates/basis-permissions" }
 basis-setup = { path = "../../crates/basis-setup" }

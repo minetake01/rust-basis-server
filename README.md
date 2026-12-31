@@ -120,7 +120,7 @@ Needs Python 3, the .NET 10 SDK and, for the first build, `Basis Server/` of the
 
 | Tool | What it shows |
 |---|---|
-| Kani | reading any value from a message cannot crash or leave the message, the unchecked reads agree with checked ones, and the sequence numbers and acknowledgements of the transport are those of LiteNetLib; on the code itself |
+| Kani | reading any value from a message cannot crash or leave the message, and the sequence numbers and acknowledgements of the transport are those of LiteNetLib; on the code itself |
 | Dafny | a compressed (LZ4) block of any length is unpacked within its limits and comes back as it was; on a transcript of `lz4.rs` whose hash is checked |
 | TLA+ | in whatever order logins happen, nobody gets in without the key and nobody without it can keep the owner out; on a model with three owners' sessions and two attackers |
 
@@ -149,18 +149,24 @@ crates/
   basis-crypto/          key exchange, login transcript, packet encryption
   basis-protocol/        messages, compression, word filter
   basis-avatar/          avatar poses: quality levels and deltas
+  basis-files/           files the server keeps, and their XML
   basis-config/          config.xml and environment
   basis-permissions/     permissions.xml
   basis-setup/           first-start wizard
   basis-logging/         console and log files
+  basis-process/         memory and processor use of this process
+  basis-status/          what the health endpoint, the REST API and basisctl see and ask
   basis-health/          health endpoint and REST API
   basis-control/         basisctl control socket
   basis-p2p/             direct links between players
   basis-telemetry/       figures of this process
-  basis-transport/       UDP transport and server state
+  basis-transport/       the server
+    net/                 UDP transport: LiteNetLib packets and connections
+    files/               lists next to config.xml
+    server/              what players can do, one file or folder for each feature
 parity/                  comparison with the official server
 verification/            proofs
 ```
 
-`unsafe` is limited to three files: `basis-wire/src/fast.rs`, `basis-protocol/src/zstd_dict.rs` and
-`basis-transport/src/path_mtu.rs`.
+`unsafe` is limited to two files: `basis-protocol/src/zstd_dict.rs` and
+`basis-transport/src/net/path_mtu.rs`.
