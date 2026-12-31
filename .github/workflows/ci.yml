@@ -51,6 +51,18 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
+      # Drive C is slow there: unpacking the dependencies takes three times as long, and the first
+      # start of rustc and of the linker several seconds each. So the former go to D, and the latter
+      # are started now, while the checkout and the cache are still on their way.
+      - name: Get Windows going
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          "CARGO_HOME=D:\cargo" >> $env:GITHUB_ENV
+          New-Item -ItemType Directory D:\warm-up | Out-Null
+          'fn main() {}' > D:\warm-up\main.rs
+          Start-Process pwsh -WorkingDirectory D:\warm-up -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command', 'cargo -V; rustc main.rs'
+
       - name: Checkout
         uses: actions/checkout@v4
 
