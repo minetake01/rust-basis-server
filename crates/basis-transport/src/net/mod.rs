@@ -2,7 +2,9 @@
 
 pub mod connect_guard;
 pub mod inbound;
+pub mod packet;
 pub mod path_mtu;
 pub mod peer_ids;
 pub mod reliable;
 pub mod traffic;
+pub mod transport;

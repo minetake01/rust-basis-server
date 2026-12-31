@@ -69,14 +69,13 @@ fn puck_event(op: u8, player: u16, body: &[u8]) -> Vec<u8> {
 
 impl Server {
     /// Everyone but the sender, or exactly the listed players.
-    fn relay_targets(&self, from: SocketAddr, recipients: &[u16]) -> Vec<SocketAddr> {
+    fn relay_targets(&self, from: u16, recipients: &[u16]) -> Vec<u16> {
         self.players()
             .into_iter()
-            .filter(|(id, addr)| match recipients {
-                [] => *addr != from,
+            .filter(|id| match recipients {
+                [] => *id != from,
                 listed => listed.contains(id),
             })
-            .map(|(_, addr)| addr)
             .collect()
     }
 
@@ -88,13 +87,7 @@ impl Server {
         .max(1)
     }
 
-    pub(super) fn relay_scene(
-        &mut self,
-        from: SocketAddr,
-        channel: u8,
-        scene: &SceneData,
-        delivery: u8,
-    ) {
+    pub(super) fn relay_scene(&mut self, from: u16, channel: u8, scene: &SceneData, delivery: u8) {
         let index = Some(scene.message_index);
         let is_image = self.net_ids.get(images::SHARE_ID).copied() == index;
         let is_clip = !is_image && self.net_ids.get(clips::SHARE_ID).copied() == index;
@@ -108,7 +101,7 @@ impl Server {
             if self.is_blocked_clip(from, &scene.payload) {
                 return;
             }
-            let for_server = clips::is_for_server(self.peers[&from].id, &scene.recipients);
+            let for_server = clips::is_for_server(from, &scene.recipients);
             self.observe_clip(from, &scene.payload, for_server);
             if for_server {
                 return;
@@ -136,7 +129,7 @@ impl Server {
         for to in self.relay_targets(from, &scene.recipients) {
             // A clip message naming its own sender is meant for the server's cache.
             if !(is_clip && to == from) {
-                self.send_as(to, channel, &relay, delivery);
+                self.net.send(to, channel, &relay, delivery);
             }
         }
     }
@@ -148,7 +141,7 @@ impl Server {
 
     pub(super) fn relay_avatar_data(
         &mut self,
-        from: SocketAddr,
+        from: u16,
         channel: u8,
         avatar: &AvatarData,
         delivery: u8,
@@ -167,16 +160,12 @@ impl Server {
         }
         let relay = build_server_avatar_data(peer.id, avatar);
         for to in self.relay_targets(from, &avatar.recipients) {
-            self.send_as(to, channel, &relay, delivery);
+            self.net.send(to, channel, &relay, delivery);
         }
     }
 
-    pub(super) fn handle_camera_state(
-        &mut self,
-        from: SocketAddr,
-        payload: &[u8],
-    ) -> Result<(), String> {
-        let owner = self.peers[&from].id;
+    pub(super) fn handle_camera_state(&mut self, from: u16, payload: &[u8]) -> Result<(), String> {
+        let owner = from;
         let mut r = Reader::new(payload);
         let pose = if r.get_bool()? {
             Some(r.get_bytes(POSE_BYTES)?)
@@ -196,11 +185,11 @@ impl Server {
 
     pub(super) fn handle_camera_position(
         &mut self,
-        from: SocketAddr,
+        from: u16,
         payload: &[u8],
     ) -> Result<(), String> {
         let pose = Reader::new(payload).get_bytes(POSE_BYTES)?;
-        let camera = self.cameras.get_mut(&self.peers[&from].id);
+        let camera = self.cameras.get_mut(&from);
         if let Some(camera) = camera.filter(|camera| camera.changed.is_some()) {
             camera.pose = pose.to_vec();
             camera.changed = Some(Instant::now());
@@ -213,13 +202,13 @@ impl Server {
         if self.cameras.is_empty() {
             return;
         }
-        let players: Vec<(u16, SocketAddr, [f32; 3], bool)> = self
+        let players: Vec<(u16, [f32; 3], bool)> = self
             .peers
             .values()
             .filter(|peer| peer.authenticated)
             .filter_map(|peer| {
                 let direct = peer.capabilities & capability::DIRECT_CAMERA != 0;
-                Some((peer.id, peer.endpoint, peer.position?, direct))
+                Some((peer.id, peer.position?, direct))
             })
             .collect();
         let base = self.config.reduction_interval;
@@ -230,11 +219,11 @@ impl Server {
             let Some(changed) = camera.changed else {
                 continue;
             };
-            let Some((_, _, origin, owner_direct)) = players.iter().find(|p| p.0 == owner) else {
+            let Some((_, origin, owner_direct)) = players.iter().find(|p| p.0 == owner) else {
                 continue;
             };
             let message = [&owner.to_le_bytes()[..], &camera.pose].concat();
-            for (id, addr, position, direct) in &players {
+            for (id, position, direct) in &players {
                 if *id == owner || (*owner_direct && *direct && self.p2p.is_offloaded(owner, *id)) {
                     continue;
                 }
@@ -249,23 +238,20 @@ impl Server {
                     }
                 }
                 camera.sent.insert(*id, now);
-                outgoing.push((*addr, message.clone()));
+                outgoing.push((*id, message.clone()));
             }
         }
         for (to, message) in outgoing {
-            self.send_as(to, CAMERA_POSITION_CHANNEL, &message, SEQUENCED);
+            self.net
+                .send(to, CAMERA_POSITION_CHANNEL, &message, SEQUENCED);
         }
     }
 
-    pub(super) fn handle_puck_share(
-        &mut self,
-        from: SocketAddr,
-        payload: &[u8],
-    ) -> Result<(), String> {
+    pub(super) fn handle_puck_share(&mut self, from: u16, payload: &[u8]) -> Result<(), String> {
         let [_, op, body @ ..] = payload else {
             return Ok(());
         };
-        let sender = self.peers[&from].id;
+        let sender = from;
         if *op == PUCK_SHARED {
             let Some(shared) = body.first().map(|value| *value != 0) else {
                 return Ok(());
@@ -305,14 +291,14 @@ impl Server {
             };
             let event = puck_event(*op, sender, &body[2..]);
             for to in self.relay_targets(from, &[owner]) {
-                self.send_as(to, EVENTS_CHANNEL, &event, delivery);
+                self.net.send(to, EVENTS_CHANNEL, &event, delivery);
             }
         }
         Ok(())
     }
 
     /// Cameras and shared content for a player who just joined.
-    pub(super) fn send_relay_state(&mut self, to: SocketAddr) {
+    pub(super) fn send_relay_state(&mut self, to: u16) {
         let mut messages = Vec::new();
         for (owner, camera) in self.cameras.iter().filter(|(_, c)| c.changed.is_some()) {
             let state = camera_state(*owner, Some(&camera.pose));
@@ -325,15 +311,11 @@ impl Server {
             messages.push((CONTENT_SHARE_CHANNEL, sphere.message.clone()));
         }
         for (channel, message) in messages {
-            self.send_as(to, channel, &message, RELIABLE_ORDERED);
+            self.net.send(to, channel, &message, RELIABLE_ORDERED);
         }
     }
 
-    pub(super) fn handle_content_share(
-        &mut self,
-        from: SocketAddr,
-        payload: &[u8],
-    ) -> Result<(), String> {
+    pub(super) fn handle_content_share(&mut self, from: u16, payload: &[u8]) -> Result<(), String> {
         let mut r = Reader::new(payload);
         match r.get_u8() {
             Ok(SHARE_SUB_CLEANUP) => {
@@ -349,7 +331,7 @@ impl Server {
         Ok(())
     }
 
-    fn handle_share_drop(&mut self, from: SocketAddr, share: &ContentShare) {
+    fn handle_share_drop(&mut self, from: u16, share: &ContentShare) {
         if !self.may(from, nodes::CREATE_SHARE) {
             return;
         }
@@ -436,8 +418,8 @@ impl Server {
         self.spheres.insert(share.sphere_id.clone(), sphere);
     }
 
-    fn handle_share_cleanup(&mut self, from: SocketAddr, id: &str) {
-        let requester = self.peers[&from].id;
+    fn handle_share_cleanup(&mut self, from: u16, id: &str) {
+        let requester = from;
         let Some(sphere) = self.spheres.get(id) else {
             // Only the requester still shows it.
             let cleanup = build_share_cleanup(requester, id);
@@ -537,17 +519,18 @@ impl Server {
 mod tests {
     use super::super::tests::*;
     use super::*;
+    use crate::net::packet::{self, CHANNELED_HEADER};
 
     const POSE: [u8; POSE_BYTES] = [7; POSE_BYTES];
 
     /// `(delivery, payload)` of the messages sent to `to` on `channel`.
-    fn received(server: &Server, to: SocketAddr, channel: u8) -> Vec<(u8, Vec<u8>)> {
+    fn received(server: &Server, to: u16, channel: u8) -> Vec<(u8, Vec<u8>)> {
         drain_outbox(server)
             .into_iter()
             .filter(|(addr, _)| *addr == to)
             .filter_map(|(_, p)| match p[0] & 0x1F {
-                PROP_UNRELIABLE if p[1] == channel => Some((UNRELIABLE, p[2..].to_vec())),
-                PROP_CHANNELED if p[3] / 4 == channel => {
+                packet::UNRELIABLE if p[1] == channel => Some((UNRELIABLE, p[2..].to_vec())),
+                packet::CHANNELED if p[3] / 4 == channel => {
                     Some((p[3] % 4, p[CHANNELED_HEADER..].to_vec()))
                 }
                 _ => None,
@@ -555,8 +538,8 @@ mod tests {
             .collect()
     }
 
-    fn send(server: &mut Server, from: SocketAddr, channel: u8, payload: &[u8]) {
-        server.dispatch_app(from, channel, payload, RELIABLE_ORDERED);
+    fn send(server: &mut Server, from: u16, channel: u8, payload: &[u8]) {
+        server.dispatch(from, channel, payload, RELIABLE_ORDERED);
     }
 
     fn share(id: &str, kind: u8, url: &str, password: &str) -> Vec<u8> {
@@ -577,7 +560,7 @@ mod tests {
         w.into_vec()
     }
 
-    fn drop_sphere(server: &mut Server, from: SocketAddr, id: &str) {
+    fn drop_sphere(server: &mut Server, from: u16, id: &str) {
         let message = share(id, SHARE_PROP, "https://e.io/a", "pw");
         send(server, from, CONTENT_SHARE_CHANNEL, &message);
         assert!(server.spheres.contains_key(id));
@@ -597,7 +580,7 @@ mod tests {
                 UNRELIABLE,
             ] {
                 for message in [&to_bob[..], &to_all] {
-                    server.dispatch_app(alice, channel, message, delivery);
+                    server.dispatch(alice, channel, message, delivery);
                     let expected = [(delivery, vec![2, 0, 9, 0, 42])];
                     assert_eq!(received(&server, bob, channel), expected);
                 }
@@ -605,7 +588,7 @@ mod tests {
         }
         // [player][link][index][recipients: 1 and 2][payload]
         let avatar = [5, 0, 1, 2, 2, 0, 1, 0, 1, 0, 42];
-        server.dispatch_app(alice, DIRECT_AVATAR_CHANNEL, &avatar, UNRELIABLE);
+        server.dispatch(alice, DIRECT_AVATAR_CHANNEL, &avatar, UNRELIABLE);
         let sent = drain_outbox(&server);
         assert_eq!(sent.len(), 1, "a recipient listed twice gets it once");
         assert_eq!(
@@ -622,7 +605,7 @@ mod tests {
         assert!(drain_outbox(&server).is_empty());
         let mut relayed = 0;
         for _ in 0..40 {
-            server.peers.get_mut(&bob).unwrap().senders.clear();
+            server.net.drop_queues(bob);
             send(&mut server, alice, SCENE_CHANNEL, &message(1_000_000));
             relayed += usize::from(!drain_outbox(&server).is_empty());
         }

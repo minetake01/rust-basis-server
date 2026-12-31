@@ -46,14 +46,14 @@ impl Server {
         self.may_despite(self.config.avatar_hosting_locked, player)
     }
 
-    pub(super) fn handle_hosting(&mut self, from: SocketAddr, body: &[u8]) {
+    pub(super) fn handle_hosting(&mut self, from: u16, body: &[u8]) {
         // What cannot be read is ignored.
         let _ = self.answer_hosting(from, body);
         self.flush_hosting();
     }
 
-    fn answer_hosting(&mut self, from: SocketAddr, body: &[u8]) -> Result<(), String> {
-        let me = self.peers[&from].id;
+    fn answer_hosting(&mut self, from: u16, body: &[u8]) -> Result<(), String> {
+        let me = from;
         let mut limits = self.hosting_limits();
         let mut r = Reader::new(body);
         match r.get_u8()? {
@@ -102,12 +102,12 @@ impl Server {
             ASK_SHARE => {
                 let (owner, url) = (r.get_u16()?, r.get_string()?);
                 let length = url.encode_utf16().count();
-                let addr = self.player(owner).filter(|_| owner != me);
-                let Some(addr) = addr.filter(|_| (1..=MAX_URL).contains(&length)) else {
+                let peer = self.player(owner).filter(|_| owner != me);
+                let Some(peer) = peer.filter(|_| (1..=MAX_URL).contains(&length)) else {
                     return Ok(());
                 };
                 let may_ask = self.may_despite(self.config.avatar_share_requests_locked, me);
-                let understood = self.peers[&addr].version >= SHARE_ASK_VERSION;
+                let understood = peer.version >= SHARE_ASK_VERSION;
                 if !limits.enabled || !may_ask || !self.may_host(owner) || !understood {
                     self.answer_share(me, owner, &url, None);
                 } else if self.remember_ask(me, owner, &url) {
@@ -187,8 +187,11 @@ impl Server {
             self.send_plugin(player, &message);
         }
         loop {
-            let players = self.players().into_iter().map(|(id, _)| id);
-            let waiting = |id| self.waiting(id, PLUGIN_RELIABLE_CHANNEL, RELIABLE_ORDERED);
+            let players = self.players().into_iter();
+            let waiting = |id| {
+                self.net
+                    .waiting(id, PLUGIN_RELIABLE_CHANNEL, RELIABLE_ORDERED)
+            };
             let free: HashSet<u16> = players.filter(|id| waiting(*id) < MAX_QUEUED).collect();
             let pieces = self.hosting.pump(|player| free.contains(&player));
             if pieces.is_empty() {
@@ -208,18 +211,18 @@ mod tests {
 
     const ID: Id = [7; 16];
 
-    fn say(server: &mut Server, from: SocketAddr, op: u8, body: impl Fn(&mut Writer)) {
+    fn say(server: &mut Server, from: u16, op: u8, body: impl Fn(&mut Writer)) {
         let mut w = hosting::message(op);
         body(&mut w);
         drain_outbox(server);
         server.handle_plugin_message(from, w.as_slice()).unwrap();
     }
 
-    fn heard(server: &Server, to: SocketAddr) -> Vec<Vec<u8>> {
+    fn heard(server: &Server, to: u16) -> Vec<Vec<u8>> {
         sent_on(server, to, PLUGIN_RELIABLE_CHANNEL)
     }
 
-    fn offer(server: &mut Server, from: SocketAddr) -> bool {
+    fn offer(server: &mut Server, from: u16) -> bool {
         say(server, from, OFFER, |w| {
             w.put_bytes(&ID);
             w.put_i64(1000);

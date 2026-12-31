@@ -3,7 +3,6 @@
 use basis_protocol::bundle::{build_groups, Zstd};
 use basis_protocol::COMPRESSED_AVATAR_BUNDLE_CHANNEL;
 use std::collections::HashMap;
-use std::net::SocketAddr;
 
 /// Channel and content.
 pub type Message = (u8, Vec<u8>);
@@ -20,7 +19,7 @@ pub struct Bundling {
 
 #[derive(Default)]
 pub struct BundleQueue {
-    pending: HashMap<SocketAddr, Vec<Message>>,
+    pending: HashMap<u16, Vec<Message>>,
     pub totals: Totals,
 }
 
@@ -50,19 +49,19 @@ fn bundle(messages: &[Message], zstd: Zstd) -> Option<Vec<u8>> {
 }
 
 impl BundleQueue {
-    pub fn push(&mut self, target: SocketAddr, channel: u8, content: Vec<u8>) {
+    pub fn push(&mut self, target: u16, channel: u8, content: Vec<u8>) {
         self.pending
             .entry(target)
             .or_default()
             .push((channel, content));
     }
 
-    pub fn targets(&self) -> Vec<SocketAddr> {
+    pub fn targets(&self) -> Vec<u16> {
         self.pending.keys().copied().collect()
     }
 
     /// Takes the messages for one receiver, as bundles where that pays off.
-    pub fn take(&mut self, target: SocketAddr, bundling: Option<&Bundling>) -> Vec<Message> {
+    pub fn take(&mut self, target: u16, bundling: Option<&Bundling>) -> Vec<Message> {
         let mut messages = self.pending.remove(&target).unwrap_or_default();
         let totals = &mut self.totals;
         let Some(b) = bundling else {
@@ -126,10 +125,6 @@ mod tests {
         },
     };
 
-    fn addr(port: u16) -> SocketAddr {
-        SocketAddr::from(([127, 0, 0, 1], port))
-    }
-
     /// Everything that arrives, whether bundled or not.
     fn received(sent: Vec<Message>) -> Vec<Message> {
         let unpack = |message: Message| match message {
@@ -163,23 +158,23 @@ mod tests {
                         }
                     })
                     .collect();
-                queue.push(addr(1), channel, content.clone());
+                queue.push(1, channel, content.clone());
                 expected.push((channel, content));
             }
             expected.sort_by_key(|(channel, _)| *channel);
-            assert_eq!(received(queue.take(addr(1), Some(&BUNDLING))), expected);
+            assert_eq!(received(queue.take(1, Some(&BUNDLING))), expected);
         }
     }
 
     #[test]
     fn few_or_small_messages_stay_single_and_receivers_apart() {
         let mut queue = BundleQueue::default();
-        queue.push(addr(1), 12, vec![1; 40]);
-        queue.push(addr(2), 12, vec![2; 2]);
-        queue.push(addr(2), 12, vec![3; 2]);
-        let one = queue.take(addr(1), Some(&BUNDLING));
+        queue.push(1, 12, vec![1; 40]);
+        queue.push(2, 12, vec![2; 2]);
+        queue.push(2, 12, vec![3; 2]);
+        let one = queue.take(1, Some(&BUNDLING));
         assert_eq!(one, [(12, vec![1; 40])]);
-        let small = queue.take(addr(2), Some(&BUNDLING));
+        let small = queue.take(2, Some(&BUNDLING));
         assert_eq!(small, [(12, vec![2; 2]), (12, vec![3; 2])]);
         assert!(queue.targets().is_empty());
     }

@@ -13,11 +13,7 @@ const SYNCHRONIZED_CLEAR_ALL: u8 = 4;
 const SYNCHRONIZED_KEEP_ALL: u8 = 5;
 
 impl Server {
-    pub(super) fn handle_load_resource(
-        &mut self,
-        from: SocketAddr,
-        payload: &[u8],
-    ) -> Result<(), String> {
+    pub(super) fn handle_load_resource(&mut self, from: u16, payload: &[u8]) -> Result<(), String> {
         if !self.is_verified(from) || !self.allowed(from, Limit::LoadResource) {
             return Ok(());
         }
@@ -130,7 +126,7 @@ impl Server {
     /// record: the one in the request is only repeated to the others.
     pub(super) fn handle_unload_resource(
         &mut self,
-        from: SocketAddr,
+        from: u16,
         payload: &[u8],
     ) -> Result<(), String> {
         let (mode, id) = parse_unload_resource(payload)?;
@@ -140,7 +136,7 @@ impl Server {
         Ok(())
     }
 
-    fn may_unload(&self, from: SocketAddr, id: &str) -> bool {
+    fn may_unload(&self, from: u16, id: &str) -> bool {
         let Some(target) = self.resources.get(id) else {
             info!("resources.unload.gone" => "Nothing to unload, already gone: [{id}]");
             return false;
@@ -268,8 +264,8 @@ impl Server {
                 target: Some(uuid),
                 message,
             } => {
-                if let Some((_, addr)) = self.session_of(&uuid) {
-                    self.send_back(addr, &message);
+                if let Some(id) = self.session_of(&uuid) {
+                    self.send_back(id, &message);
                 }
             }
             Request::Announce {
@@ -312,7 +308,7 @@ impl Server {
     /// Asks for the owner of an object, or takes it; an object nobody owns goes to whoever asks.
     pub(super) fn handle_ownership(
         &mut self,
-        from: SocketAddr,
+        from: u16,
         payload: &[u8],
         take: bool,
     ) -> Result<(), String> {
@@ -325,7 +321,7 @@ impl Server {
             return Ok(());
         }
         let (_, object) = parse_ownership(payload)?;
-        let id = self.peers[&from].id;
+        let id = from;
         let most = self.config.max_ownership_entries;
         let full = most > 0 && self.ownership.len() >= most as usize;
         let owner = match self.ownership.get_mut(&object) {
@@ -355,14 +351,14 @@ impl Server {
 
     pub(super) fn handle_release_ownership(
         &mut self,
-        from: SocketAddr,
+        from: u16,
         payload: &[u8],
     ) -> Result<(), String> {
         if !self.may(from, nodes::REMOVE_OWNERSHIP) {
             return Ok(());
         }
         let (_, object) = parse_ownership(payload)?;
-        let id = self.peers[&from].id;
+        let id = from;
         if self.ownership.get(&object) == Some(&id) {
             self.ownership.remove(&object);
             let notice = build_ownership(id, &object);
@@ -373,7 +369,7 @@ impl Server {
 
     // ---- network ids
 
-    pub(super) fn handle_net_id(&mut self, from: SocketAddr, payload: &[u8]) -> Result<(), String> {
+    pub(super) fn handle_net_id(&mut self, from: u16, payload: &[u8]) -> Result<(), String> {
         if payload.is_empty() {
             return Ok(());
         }
@@ -400,7 +396,7 @@ impl Server {
             // Said once: the count then is above the limit.
             if *own == most {
                 *own += 1;
-                let id = self.peers[&from].id;
+                let id = from;
                 error!("netid.66" => "Peer {id} reached the per-player network-id limit ({most}); dropping registration for {name} and further ids this session.");
             }
             return Ok(());
@@ -462,19 +458,19 @@ mod tests {
         Resource::by_server(id, "u", "", false, strategy).build()
     }
 
-    fn players() -> (Server, SocketAddr, SocketAddr, SocketAddr) {
+    fn players() -> (Server, u16, u16, u16) {
         let (mut server, admin, alice, bob) = server_with_players();
         server.config.worlds_locked = false;
         (server, admin, alice, bob)
     }
 
-    fn load(server: &mut Server, from: SocketAddr, id: &str, strategy: u8) {
+    fn load(server: &mut Server, from: u16, id: &str, strategy: u8) {
         server
             .handle_load_resource(from, &world(id, strategy))
             .unwrap();
     }
 
-    fn unload(server: &mut Server, from: SocketAddr, id: &str) {
+    fn unload(server: &mut Server, from: u16, id: &str) {
         server
             .handle_unload_resource(from, &build_unload_resource(1, id))
             .unwrap();

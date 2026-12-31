@@ -53,7 +53,7 @@ impl Server {
         }
     }
 
-    pub(super) fn handle_storage(&mut self, from: SocketAddr, payload: &[u8]) {
+    pub(super) fn handle_storage(&mut self, from: u16, payload: &[u8]) {
         let Some(request) = Request::read(payload) else {
             return;
         };
@@ -68,7 +68,7 @@ impl Server {
             Some(_) if !peer.verified || !permitted => Some(Status::Denied),
             Some(_) if peer.storing >= MAX_IN_FLIGHT => Some(Status::Busy),
             Some(storage) => {
-                let (ticket, address) = (peer.admitted, from.ip());
+                let (ticket, address) = (peer.admitted, self.net.address(from).ip());
                 let queued = storage.submit(ticket, address, &peer.did, request, limits);
                 peer.storing += usize::from(queued.is_ok());
                 queued.err()
@@ -84,7 +84,7 @@ impl Server {
     }
 
     /// Who gives the number 0 wants no answer.
-    fn answer_storage(&mut self, to: SocketAddr, reply: &[u8]) {
+    fn answer_storage(&mut self, to: u16, reply: &[u8]) {
         if reply[1..3] != [0, 0] {
             self.send_reliable(to, STORAGE_CHANNEL, reply);
         }
@@ -101,8 +101,8 @@ impl Server {
             let mut peers = self.peers.values_mut();
             if let Some(peer) = peers.find(|peer| peer.authenticated && peer.admitted == admitted) {
                 peer.storing -= 1;
-                let addr = peer.endpoint;
-                self.answer_storage(addr, &reply);
+                let id = peer.id;
+                self.answer_storage(id, &reply);
             }
         }
     }
@@ -112,11 +112,12 @@ impl Server {
 mod tests {
     use super::super::tests::*;
     use super::*;
+    use crate::net::transport::moved;
 
     const GET: [u8; 9] = [0, 7, 0, 1, 0, b's', 1, 0, b'k'];
 
     /// The status in the answer to a question for one value.
-    fn ask(server: &mut Server, from: SocketAddr) -> u8 {
+    fn ask(server: &mut Server, from: u16) -> u8 {
         drain_outbox(server);
         server.handle_storage(from, &GET);
         let started = Instant::now();
@@ -152,13 +153,16 @@ mod tests {
         server.handle_storage(alice, &GET);
         let elsewhere: SocketAddr = "192.0.2.7:9".parse().unwrap();
         server.handle_datagram(&moved(0, 0, 2), elsewhere).unwrap();
-        assert_eq!(server.player(2), Some(elsewhere));
+        assert_eq!(server.net.address(alice), elsewhere);
         let started = Instant::now();
-        while server.peers[&elsewhere].storing > 0 {
+        while server.peers[&alice].storing > 0 {
             assert!(started.elapsed() < Duration::from_secs(10));
             server.update_storage(Instant::now());
         }
-        assert_eq!(sent_on(&server, elsewhere, STORAGE_CHANNEL).len(), 1);
+        assert_eq!(
+            sent_on(&server, 9u16.wrapping_sub(5000), STORAGE_CHANNEL).len(),
+            1
+        );
     }
 
     #[test]

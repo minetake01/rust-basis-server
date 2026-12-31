@@ -164,8 +164,8 @@ fn announcement(sharer: u16, session: &Session) -> Vec<u8> {
 }
 
 impl Server {
-    pub(super) fn handle_screen_control(&mut self, from: SocketAddr, body: &[u8]) {
-        let sender = self.peers[&from].id;
+    pub(super) fn handle_screen_control(&mut self, from: u16, body: &[u8]) {
+        let sender = from;
         let mut r = Reader::new(body);
         match r.get_u8() {
             Ok(START) => self.start_screen(from, sender, &mut r),
@@ -210,7 +210,7 @@ impl Server {
         }
     }
 
-    fn start_screen(&mut self, from: SocketAddr, sender: u16, r: &mut Reader<'_>) {
+    fn start_screen(&mut self, from: u16, sender: u16, r: &mut Reader<'_>) {
         let (info, pose) = (read_info(r), read_pose(r));
         let most = self.config.screen_share_max_concurrent;
         let full = most > 0 && self.screens.len() >= most as usize;
@@ -343,7 +343,7 @@ impl Server {
     }
 
     fn tell_all_but(&mut self, except: Option<u16>, message: &[u8]) {
-        for (player, _) in self.players() {
+        for player in self.players() {
             if Some(player) != except {
                 self.send_plugin(player, message);
             }
@@ -380,13 +380,13 @@ impl Server {
     fn screen_backlog(&self, player: u16) -> usize {
         let video = VIDEO_LANES.iter();
         video
-            .map(|channel| self.waiting(player, *channel, RELIABLE_UNORDERED))
+            .map(|channel| self.net.waiting(player, *channel, RELIABLE_UNORDERED))
             .sum::<usize>()
-            + self.waiting(player, AUDIO_LANE, RELIABLE_ORDERED)
+            + self.net.waiting(player, AUDIO_LANE, RELIABLE_ORDERED)
     }
 
-    pub(super) fn handle_screen_media(&mut self, from: SocketAddr, body: &[u8]) {
-        let sharer = self.peers[&from].id;
+    pub(super) fn handle_screen_media(&mut self, from: u16, body: &[u8]) {
+        let sharer = from;
         let Some(chunk) = Chunk::read(body) else {
             return;
         };
@@ -465,15 +465,15 @@ impl Server {
         let ids = [MEDIA_ID.to_le_bytes(), sharer.to_le_bytes()].concat();
         let message = [&ids[..], body].concat();
         for target in targets {
-            if let Some(addr) = self.player(target) {
-                self.send_as(addr, lane, &message, delivery);
+            if self.is_here(target) {
+                self.net.send(target, lane, &message, delivery);
             }
         }
         wants_key
     }
 
     fn takes_media(&self, player: u16) -> bool {
-        self.player(player).is_some() && self.is_subscribed(player, MEDIA_ID)
+        self.is_subscribed(player, MEDIA_ID)
     }
 
     fn audio_targets(&self, session: &Session) -> Vec<u16> {
@@ -538,6 +538,7 @@ fn drop_chunk(session: &mut Session, chunk: &Chunk) -> bool {
 mod tests {
     use super::super::tests::*;
     use super::*;
+    use crate::net::packet::{self, CHANNELED_HEADER};
 
     fn info(title: &str) -> Vec<u8> {
         let mut w = Writer::new();
@@ -554,20 +555,20 @@ mod tests {
         values.iter().flat_map(|v| v.to_le_bytes()).collect()
     }
 
-    fn say(server: &mut Server, from: SocketAddr, op: u8, body: &[u8]) {
+    fn say(server: &mut Server, from: u16, op: u8, body: &[u8]) {
         drain_outbox(server);
         server
             .handle_plugin_message(from, &control(op, body))
             .unwrap();
     }
 
-    fn start(server: &mut Server, from: SocketAddr) {
+    fn start(server: &mut Server, from: u16) {
         say(server, from, START, &[info("Desk"), pose(0.0)].concat());
     }
 
-    fn heard(server: &Server, to: SocketAddr) -> Vec<Vec<u8>> {
+    fn heard(server: &Server, to: u16) -> Vec<Vec<u8>> {
         let sent = drain_outbox(server).into_iter();
-        let own = sent.filter(|(addr, p)| *addr == to && p[0] & 0x1F == PROP_CHANNELED);
+        let own = sent.filter(|(addr, p)| *addr == to && p[0] & 0x1F == packet::CHANNELED);
         own.map(|(_, p)| p[CHANNELED_HEADER..].to_vec()).collect()
     }
 

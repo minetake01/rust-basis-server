@@ -533,7 +533,7 @@ const PEER_LIMIT_MAX: i32 = u16::MAX as i32;
 
 impl Server {
     /// Messages a player gets on arrival, in the order C# sends them.
-    pub(super) fn send_admin_state(&mut self, to: SocketAddr) {
+    pub(super) fn send_admin_state(&mut self, to: u16) {
         use Mode::*;
         let Some(peer) = self.peers.get(&to) else {
             return;
@@ -718,7 +718,7 @@ impl Server {
         w.into_vec()
     }
 
-    fn is_protection_editor(&self, addr: SocketAddr) -> bool {
+    fn is_protection_editor(&self, addr: u16) -> bool {
         let capable = |peer: &Peer| peer.capabilities & capability::PROTECTION_SETTINGS != 0;
         self.peers.get(&addr).is_some_and(capable) && self.may(addr, nodes::CONFIGURATION)
     }
@@ -734,7 +734,7 @@ impl Server {
     }
 
     /// Tells one player something; C# `SendBackMessage`.
-    pub(super) fn send_back(&mut self, to: SocketAddr, words: &str) {
+    pub(super) fn send_back(&mut self, to: u16, words: &str) {
         if !words.is_empty() {
             self.send_reliable(to, ADMIN_CHANNEL, &text(Mode::Message, words));
         }
@@ -750,17 +750,13 @@ impl Server {
         }
     }
 
-    pub(super) fn handle_admin_request(
-        &mut self,
-        from: SocketAddr,
-        payload: &[u8],
-    ) -> Result<(), String> {
+    pub(super) fn handle_admin_request(&mut self, from: u16, payload: &[u8]) -> Result<(), String> {
         let mut r = Reader::new(payload);
         if !self.is_verified(from) {
             self.send_back(from, "UUID not found");
             return Ok(());
         }
-        let me = self.peers[&from].id;
+        let me = from;
         // C# reads an empty request as the first mode.
         let Some(&mode) = MODES.get(usize::from(r.get_u8().unwrap_or(0))) else {
             return Ok(());
@@ -805,7 +801,8 @@ impl Server {
                 if lifted { "Unbanned" } else { "Failed" }.to_string()
             }
             Mode::Message => {
-                if let Some(target) = self.player(r.get_u16()?) {
+                let target = r.get_u16()?;
+                if self.is_here(target) {
                     self.send_back(target, &r.get_string()?);
                 }
                 return Ok(());
@@ -822,7 +819,8 @@ impl Server {
                 return Ok(());
             }
             Mode::TeleportPlayer => {
-                if let Some(target) = self.player(r.get_u16()?) {
+                let target = r.get_u16()?;
+                if self.is_here(target) {
                     let mut w = message(mode);
                     w.put_u16(me);
                     self.send_reliable(target, ADMIN_CHANNEL, w.as_slice());
@@ -972,7 +970,7 @@ impl Server {
         Ok(())
     }
 
-    fn toggle_lock(&mut self, from: SocketAddr, lock: &Lock) {
+    fn toggle_lock(&mut self, from: u16, lock: &Lock) {
         let value = (lock.value)(&mut self.config);
         *value = !*value;
         let on = *value;
@@ -1010,12 +1008,7 @@ impl Server {
     }
 
     /// Requests that set server-wide values.
-    fn change_setting(
-        &mut self,
-        from: SocketAddr,
-        mode: Mode,
-        r: &mut Reader<'_>,
-    ) -> Result<(), String> {
+    fn change_setting(&mut self, from: u16, mode: Mode, r: &mut Reader<'_>) -> Result<(), String> {
         let missing = |what: &str| format!("Failed to set {what}: missing ");
         // What is broadcast after or before the admin gets the reply.
         let reply_first = |server: &mut Self, reply: String, state: Mode| {
@@ -1056,7 +1049,7 @@ impl Server {
                 let state = if disallow { "DISALLOWED" } else { "ALLOWED" };
                 self.send_back(from, &format!("Headless clients {were} {state}."));
                 if disallow {
-                    for (_, addr) in self.players() {
+                    for addr in self.players() {
                         if self.peers[&addr].metadata.is_headless() {
                             self.disconnect_peer(addr, HEADLESS_DISALLOWED);
                         }
@@ -1104,9 +1097,9 @@ impl Server {
                 } else {
                     format!("Global Opus bitrate is now {bps} bps (per-user overrides still win).")
                 });
-                for (id, addr) in self.players() {
+                for id in self.players() {
                     let effective = self.bitrate_override(id);
-                    self.send_reliable(addr, ADMIN_CHANNEL, &effective);
+                    self.send_reliable(id, ADMIN_CHANNEL, &effective);
                 }
                 self.broadcast_state(Mode::GlobalGetOpusBitrateState);
             }
@@ -1124,9 +1117,9 @@ impl Server {
                     self.opus_user_bitrates.insert(target, bps);
                     format!("Opus bitrate override for player {target} is now {bps} bps.")
                 };
-                if let Some(addr) = self.player(target) {
+                if self.is_here(target) {
                     let effective = self.bitrate_override(target);
-                    self.send_reliable(addr, ADMIN_CHANNEL, &effective);
+                    self.send_reliable(target, ADMIN_CHANNEL, &effective);
                 }
                 self.send_back(from, &reply);
             }
@@ -1427,7 +1420,7 @@ impl Server {
         if !applied.is_empty() {
             self.save_settings(&applied);
             limit_repeated_lines(&self.config);
-            self.apply_transport_limits();
+            self.net.apply_limits(&self.config);
             self.apply_hosting_limits();
             self.reset_frame_duration();
             for state in [
@@ -1443,7 +1436,7 @@ impl Server {
             }
         }
         let settings = self.state(Mode::GlobalGetProtectionSettings);
-        for (_, addr) in self.players() {
+        for addr in self.players() {
             if self.is_protection_editor(addr) {
                 self.send_reliable(addr, ADMIN_CHANNEL, &settings);
             }
@@ -1465,20 +1458,18 @@ impl Server {
         if reason.is_empty() {
             return "Reason invalid".into();
         }
-        let Some((_, addr)) = self.session_of(uuid) else {
+        let Some(id) = self.session_of(uuid) else {
             return "Player not found".into();
         };
         if self.is_protected(uuid) {
             return "Target is protected".into();
         }
-        let ip = addr.ip().to_canonical();
-        let peer = &self.peers[&addr];
-        let (number, time) = (peer.connection_num, peer.connect_time);
-        self.send_disconnect_payload(addr, number, time, reason.as_bytes());
-        if let Some(peer) = self.peers.get_mut(&addr) {
+        let ip = self.net.address(id).ip().to_canonical();
+        self.net.disconnect(id, reason.as_bytes(), &self.config);
+        if let Some(peer) = self.peers.get_mut(&id) {
             peer.expelled = true;
         }
-        self.remove_peer(addr);
+        self.remove_peer(id);
         let with_ip = mode == Mode::IpAndBan;
         if mode != Mode::Kick {
             self.bans.ban(uuid, reason, with_ip.then_some(ip));
@@ -1505,9 +1496,9 @@ impl Server {
         self.mutes.apply(uuid, voice, muted);
         Files(&self.config).save_mutes(&self.mutes);
         let session = self.session_of(uuid);
-        if let Some((_, addr)) = session {
+        if let Some(id) = session {
             let state = self.mute_state(uuid);
-            self.send_reliable(addr, ADMIN_CHANNEL, &state);
+            self.send_reliable(id, ADMIN_CHANNEL, &state);
         }
         let kind = if voice { "Voice" } else { "Text chat" };
         let verb = if muted { "muted" } else { "unmuted" };
@@ -1518,7 +1509,7 @@ impl Server {
         format!("{kind} {verb} for {uuid}{offline}.")
     }
 
-    fn report_mutes(&mut self, to: SocketAddr, uuid: &str) {
+    fn report_mutes(&mut self, to: u16, uuid: &str) {
         if uuid.trim().is_empty() {
             return;
         }
@@ -1530,18 +1521,18 @@ impl Server {
         self.send_reliable(to, ADMIN_CHANNEL, w.as_slice());
     }
 
-    fn rename(&mut self, from: SocketAddr, target: u16, name: &str) -> String {
+    fn rename(&mut self, from: u16, target: u16, name: &str) -> String {
         let name = sanitize_display_name(name);
         if name.is_empty() {
             return "Name invalid".into();
         }
-        let Some(addr) = self.player(target) else {
+        let Some(peer) = self.player(target) else {
             return "Player not found".into();
         };
-        if addr != from && self.is_protected(&self.peers[&addr].did) {
+        if target != from && self.is_protected(&peer.did) {
             return "Target is protected".into();
         }
-        if let Some(peer) = self.peers.get_mut(&addr) {
+        if let Some(peer) = self.peers.get_mut(&target) {
             peer.metadata.display_name = name.clone();
         }
         let shown = |player: &mut basis_status::Player| player.display_name.clone_from(&name);
@@ -1549,7 +1540,7 @@ impl Server {
         let mut w = message(Mode::RenamePlayer);
         w.put_u16(target);
         w.put_string(&name);
-        w.put_u16(self.peers[&from].id);
+        w.put_u16(from);
         self.broadcast_reliable_all(ADMIN_CHANNEL, w.as_slice());
         format!("Player {target} renamed to '{name}'.")
     }
@@ -1557,24 +1548,24 @@ impl Server {
     /// Sends `order` to a player who is not protected.
     fn apply_to(
         &mut self,
-        from: SocketAddr,
+        from: u16,
         target: u16,
         own_allowed: bool,
         order: &[u8],
     ) -> Result<(), String> {
-        let addr = self.player(target).ok_or("Player not found")?;
-        let own = own_allowed && addr == from;
-        if !own && self.is_protected(&self.peers[&addr].did) {
+        let peer = self.player(target).ok_or("Player not found")?;
+        let own = own_allowed && target == from;
+        if !own && self.is_protected(&peer.did) {
             return Err("Target is protected".into());
         }
-        self.send_reliable(addr, ADMIN_CHANNEL, order);
+        self.send_reliable(target, ADMIN_CHANNEL, order);
         Ok(())
     }
 
     /// Sends `order` to everyone else who is not protected and says how many that were.
-    fn apply_to_others(&mut self, from: SocketAddr, order: &[u8]) -> String {
+    fn apply_to_others(&mut self, from: u16, order: &[u8]) -> String {
         let (mut sent, mut skipped) = (0, 0);
-        for (_, addr) in self.players() {
+        for addr in self.players() {
             if addr == from {
                 continue;
             }
@@ -1594,7 +1585,7 @@ impl Server {
     // ---- permissions
 
     /// Anybody may ask one yes/no question about a player who is here.
-    fn query_permission(&mut self, from: SocketAddr, r: &mut Reader<'_>) -> Result<(), String> {
+    fn query_permission(&mut self, from: u16, r: &mut Reader<'_>) -> Result<(), String> {
         const BY_GROUP: u8 = 1;
         let (target, kind, value) = (r.get_u16()?, r.get_u8()?, r.get_string()?);
         if !self.allowed(from, Limit::PermissionQuery) {
@@ -1602,22 +1593,18 @@ impl Server {
         }
         let valid = !value.trim().is_empty() && value.encode_utf16().count() <= 128;
         let value = if valid { value } else { String::new() };
-        let player = self
-            .player(target)
-            .filter(|addr| valid && self.is_verified(*addr));
-        let held = player.is_some_and(|addr| {
-            let uuid = &self.peers[&addr].did;
-            match kind {
-                BY_GROUP => self.permissions.is_in_group(uuid, &value),
-                _ => self.permissions.effective(uuid).has(&value),
-            }
+        let player = self.player(target).filter(|peer| valid && peer.verified);
+        let held = player.is_some_and(|peer| match kind {
+            BY_GROUP => self.permissions.is_in_group(&peer.did, &value),
+            _ => self.permissions.effective(&peer.did).has(&value),
         });
+        let known = player.is_some();
         let mut w = message(Mode::QueryPermissionResult);
         w.put_u16(target);
         w.put_u8(kind);
         w.put_string(&value);
         w.put_bool(held);
-        w.put_bool(player.is_some());
+        w.put_bool(known);
         self.send_reliable(from, ADMIN_CHANNEL, w.as_slice());
         Ok(())
     }
@@ -1710,7 +1697,7 @@ impl Server {
         Files(&self.config).save_permissions(&self.permissions);
         if changed {
             let mut told = HashSet::new();
-            for (_, addr) in self.players() {
+            for addr in self.players() {
                 let peer = &self.peers[&addr];
                 let affected = changed_user
                     .as_ref()
@@ -1812,7 +1799,7 @@ impl Server {
 
     fn allow_everyone(&mut self) -> String {
         let mut added = 0;
-        for (_, addr) in self.players() {
+        for addr in self.players() {
             let peer = &self.peers[&addr];
             if peer.verified && self.allowlist.add(&peer.did) {
                 added += 1;
@@ -1829,7 +1816,7 @@ impl Server {
         Files(&self.config).save_allowlist(&self.allowlist);
     }
 
-    fn send_allowlist(&mut self, to: SocketAddr) {
+    fn send_allowlist(&mut self, to: u16) {
         const PAGE: usize = 32;
         let entries = self.allowlist.entries().to_vec();
         let pages = entries.len().div_ceil(PAGE).max(1);
@@ -1917,7 +1904,7 @@ impl Server {
 
     // ---- logs
 
-    fn send_logs(&mut self, to: SocketAddr) {
+    fn send_logs(&mut self, to: u16) {
         const CHUNK: usize = 32 * 1024;
         const MAX_MEGABYTES: usize = 256;
         if !self.config.has_file_support {
@@ -1976,7 +1963,7 @@ mod tests {
     use super::super::tests::*;
     use super::*;
 
-    fn ask(server: &mut Server, from: SocketAddr, mode: Mode, fields: &[u8]) -> Vec<Vec<u8>> {
+    fn ask(server: &mut Server, from: u16, mode: Mode, fields: &[u8]) -> Vec<Vec<u8>> {
         drain_outbox(server);
         let request = [&[mode as u8][..], fields].concat();
         let _ = server.handle_admin_request(from, &request);

@@ -163,7 +163,7 @@ impl Server {
             requester,
             started: now,
             news: true,
-            waiting: self.players().iter().map(|(id, _)| (*id, now)).collect(),
+            waiting: self.players().into_iter().map(|id| (id, now)).collect(),
             ready: Players::new(),
             failed: Players::new(),
             skipped: Players::new(),
@@ -186,13 +186,9 @@ impl Server {
         true
     }
 
-    pub(super) fn handle_preload_ready(
-        &mut self,
-        from: SocketAddr,
-        payload: &[u8],
-    ) -> Result<(), String> {
+    pub(super) fn handle_preload_ready(&mut self, from: u16, payload: &[u8]) -> Result<(), String> {
         let (id, ready) = parse_preload_ready(payload)?;
-        let player = self.peers[&from].id;
+        let player = from;
         if let Some(load) = self.sync_loads.get_mut(&id) {
             load.forget(player);
             let list = if ready {
@@ -273,8 +269,8 @@ impl Server {
         });
     }
 
-    pub(super) fn handle_predownload(&mut self, from: SocketAddr, body: &[u8]) {
-        let player = self.peers[&from].id;
+    pub(super) fn handle_predownload(&mut self, from: u16, body: &[u8]) {
+        let player = from;
         let mut r = Reader::new(body);
         let (Ok(op), Ok(id)) = (r.get_u8(), r.get_string()) else {
             return;
@@ -316,7 +312,7 @@ impl Server {
         }
     }
 
-    fn cancel_download(&mut self, from: SocketAddr, id: &str) -> bool {
+    fn cancel_download(&mut self, from: u16, id: &str) -> bool {
         let peer = &self.peers[&from];
         let moderator = self.may(from, nodes::PROTECTION);
         let may = |creator: &str| {
@@ -348,9 +344,9 @@ impl Server {
                 *heard = Instant::now();
             }
         }
-        let Some(addr) = self.player(player) else {
+        if !self.is_here(player) {
             return;
-        };
+        }
         let (mut replay, mut known) = (Vec::new(), Vec::new());
         for session in &mut self.predownloads.sessions {
             let lists = [&session.pending, &session.ready, &session.failed];
@@ -363,10 +359,10 @@ impl Server {
             }
         }
         for message in replay {
-            self.send_reliable(addr, LOAD_RESOURCE_CHANNEL, &message);
+            self.send_reliable(player, LOAD_RESOURCE_CHANNEL, &message);
         }
         for message in known {
-            self.send_reliable(addr, PLUGIN_RELIABLE_CHANNEL, &message);
+            self.send_reliable(player, PLUGIN_RELIABLE_CHANNEL, &message);
         }
     }
 
@@ -462,12 +458,12 @@ mod tests {
 
     const STRATEGY: u8 = 3;
 
-    fn load(server: &mut Server, from: SocketAddr, id: &str, strategy: u8) {
+    fn load(server: &mut Server, from: u16, id: &str, strategy: u8) {
         let request = Resource::by_server(id, "https://a/x", "", false, strategy);
         server.handle_load_resource(from, &request.build()).unwrap();
     }
 
-    fn listeners() -> (Server, SocketAddr, SocketAddr, SocketAddr) {
+    fn listeners() -> (Server, u16, u16, u16) {
         let (mut server, admin, alice, bob) = server_with_players();
         server.config.worlds_locked = false;
         for addr in [admin, alice] {
@@ -476,7 +472,7 @@ mod tests {
         (server, admin, alice, bob)
     }
 
-    fn subscribe(server: &mut Server, addr: SocketAddr) {
+    fn subscribe(server: &mut Server, addr: u16) {
         let mut w = Writer::new();
         w.put_u8(REGISTRY_SUB_SUBSCRIBE);
         w.put_u16(1);
@@ -484,7 +480,7 @@ mod tests {
         server.handle_registry(addr, w.as_slice());
     }
 
-    fn say(server: &mut Server, from: SocketAddr, op: u8, id: &str, ready: Option<bool>) {
+    fn say(server: &mut Server, from: u16, op: u8, id: &str, ready: Option<bool>) {
         let mut w = Writer::new();
         w.put_bytes(&notice(op, id));
         if let Some(ready) = ready {
@@ -493,7 +489,7 @@ mod tests {
         server.handle_plugin_message(from, w.as_slice()).unwrap();
     }
 
-    fn news(server: &mut Server, to: SocketAddr, at: Instant) -> Vec<Vec<u8>> {
+    fn news(server: &mut Server, to: u16, at: Instant) -> Vec<Vec<u8>> {
         drain_outbox(server);
         server.update_downloads(at);
         sent_on(server, to, PLUGIN_RELIABLE_CHANNEL)

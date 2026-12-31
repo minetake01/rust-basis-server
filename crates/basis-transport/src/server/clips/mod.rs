@@ -188,9 +188,9 @@ pub(super) fn is_for_server(sender: u16, recipients: &[u16]) -> bool {
 }
 
 impl Server {
-    pub(super) fn is_blocked_clip(&self, from: SocketAddr, payload: &[u8]) -> bool {
+    pub(super) fn is_blocked_clip(&self, from: u16, payload: &[u8]) -> bool {
         let is_data = matches!(payload.first(), Some(&(OFFER | CHUNK)));
-        is_data && !self.may_share_clips(self.peers[&from].id)
+        is_data && !self.may_share_clips(from)
     }
 
     fn keeps_clips(&self) -> bool {
@@ -202,8 +202,8 @@ impl Server {
     }
 
     /// Looks at a message about clips that is being passed on.
-    pub(super) fn observe_clip(&mut self, from: SocketAddr, payload: &[u8], for_server: bool) {
-        let sender = self.peers[&from].id;
+    pub(super) fn observe_clip(&mut self, from: u16, payload: &[u8], for_server: bool) {
+        let sender = from;
         let Some((header, body)) = payload.split_at_checked(HEADER) else {
             return;
         };
@@ -489,6 +489,7 @@ impl Server {
 mod tests {
     use super::super::tests::*;
     use super::*;
+    use crate::net::reliable::Fragments;
 
     const INDEX: u16 = 6;
     const BYTES: usize = CHUNK_BYTES + 10;
@@ -510,7 +511,7 @@ mod tests {
         [&[CHUNK][..], &id, &index, &vec![index[0] + 1; length]].concat()
     }
 
-    fn say(server: &mut Server, from: SocketAddr, recipients: &[u16], payload: Vec<u8>) {
+    fn say(server: &mut Server, from: u16, recipients: &[u16], payload: Vec<u8>) {
         let scene = SceneData {
             message_index: INDEX,
             recipients: recipients.to_vec(),
@@ -520,26 +521,26 @@ mod tests {
         server.relay_scene(from, SCENE_CHANNEL, &scene, RELIABLE_ORDERED);
     }
 
-    fn ops(server: &Server, to: SocketAddr) -> Vec<(u16, u8)> {
+    fn ops(server: &Server, to: u16) -> Vec<(u16, u8)> {
         let sent = sent_on(server, to, DIRECT_SCENE_CHANNEL).into_iter();
         sent.map(|m| (u16::from_le_bytes([m[0], m[1]]), m[4]))
             .collect()
     }
 
-    fn room() -> (Server, SocketAddr, SocketAddr, SocketAddr) {
+    fn room() -> (Server, u16, u16, u16) {
         let (mut server, admin, alice, bob) = server_with_players();
         server.net_ids.insert(SHARE_ID.into(), INDEX);
         (server, admin, alice, bob)
     }
 
-    fn upload(server: &mut Server, alice: SocketAddr, id: Id) {
+    fn upload(server: &mut Server, alice: u16, id: Id) {
         say(server, alice, &[2], offer(id, BYTES, 0));
         say(server, alice, &[2], chunk(id, 1));
         say(server, alice, &[2], chunk(id, 0));
     }
 
     /// Every chunk `to` gets, reassembled from its fragments.
-    fn chunks(server: &mut Server, to: SocketAddr) -> Vec<Vec<u8>> {
+    fn chunks(server: &mut Server, to: u16) -> Vec<Vec<u8>> {
         drain_outbox(server);
         let start = Instant::now();
         for step in 0..3 {

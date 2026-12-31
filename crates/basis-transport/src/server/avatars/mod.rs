@@ -207,12 +207,12 @@ impl Server {
     }
 
     /// A full pose from a client: `[sequence][pose][additional?]`.
-    pub(super) fn handle_pose(&mut self, from: SocketAddr, payload: &[u8], additional: bool) {
+    pub(super) fn handle_pose(&mut self, from: u16, payload: &[u8], additional: bool) {
         let mut r = Reader::new(payload);
         let (Ok(sequence), Ok(pose)) = (r.get_u8(), Pose::read(&mut r, additional)) else {
             return;
         };
-        let id = self.peers[&from].id;
+        let id = from;
         if let Some(movement) = self.movements.get_mut(&id) {
             movement.uplink = Some((sequence, pose.payload.clone()));
         }
@@ -220,12 +220,12 @@ impl Server {
     }
 
     /// A delta, or a message about them: `[header][sequence][keyframe sequence][delta]`.
-    pub(super) fn handle_delta(&mut self, from: SocketAddr, payload: &[u8]) -> Result<(), String> {
+    pub(super) fn handle_delta(&mut self, from: u16, payload: &[u8]) -> Result<(), String> {
         let mut r = Reader::new(payload);
         let Ok(header) = r.get_u8() else {
             return Ok(());
         };
-        let id = self.peers[&from].id;
+        let id = from;
         if header & DELTA_CONTROL != 0 {
             if header == DELTA_KEYFRAME_REQUEST {
                 if let Ok(sender) = r.get_u16() {
@@ -280,7 +280,7 @@ impl Server {
         Ok(())
     }
 
-    fn move_player(&mut self, from: SocketAddr, sequence: u8, mut pose: Pose) {
+    fn move_player(&mut self, from: u16, sequence: u8, mut pose: Pose) {
         if self.config.additional_avatar_data_lock {
             pose.additional.clear();
         }
@@ -308,14 +308,14 @@ impl Server {
             return;
         }
         self.next_poses = now + TICK;
-        let receivers: Vec<(u16, SocketAddr, Option<[f32; 3]>)> = self
+        let receivers: Vec<(u16, Option<[f32; 3]>)> = self
             .peers
             .values()
             .filter(|peer| peer.authenticated)
-            .map(|peer| (peer.id, peer.endpoint, peer.position))
+            .map(|peer| (peer.id, peer.position))
             .collect();
         let mut movements = std::mem::take(&mut self.movements);
-        for (sender, addr, origin) in &receivers {
+        for (sender, origin) in &receivers {
             let Some(movement) = movements.get_mut(sender) else {
                 continue;
             };
@@ -324,8 +324,8 @@ impl Server {
             }
             movement.due = None;
             let full = self.full_quality.contains(sender);
-            for (receiver, to, position) in &receivers {
-                if to == addr || self.p2p.is_offloaded(*sender, *receiver) {
+            for (receiver, position) in &receivers {
+                if receiver == sender || self.p2p.is_offloaded(*sender, *receiver) {
                     continue;
                 }
                 let delivery = movement.deliveries.entry(*receiver).or_default();
@@ -364,7 +364,7 @@ impl Server {
                 if seen < movement.generation {
                     movement.due = next(now + wait, movement.due);
                 }
-                self.bundle_queue.push(*to, channel, message);
+                self.bundle_queue.push(*receiver, channel, message);
             }
         }
         self.movements = movements;
@@ -385,9 +385,9 @@ impl Server {
             zstd,
         });
         for target in self.bundle_queue.targets() {
-            if let (Some(b), Some(peer)) = (&mut bundling, self.peers.get(&target)) {
+            if let (Some(b), Some(largest)) = (&mut bundling, self.net.largest_packet(target)) {
                 // An unreliable packet cannot be split.
-                b.max_bytes = peer.path.size() - BUNDLE_HEADROOM;
+                b.max_bytes = largest - BUNDLE_HEADROOM;
             }
             for (channel, message) in self.bundle_queue.take(target, bundling.as_ref()) {
                 self.send_unreliable(target, channel, &message);
@@ -396,14 +396,10 @@ impl Server {
     }
 
     /// C# `SendAvatarMessageToClients`: another avatar, or new proportions for the current one.
-    pub(super) fn handle_avatar_change(
-        &mut self,
-        from: SocketAddr,
-        payload: &[u8],
-    ) -> Result<(), String> {
+    pub(super) fn handle_avatar_change(&mut self, from: u16, payload: &[u8]) -> Result<(), String> {
         let mut r = Reader::new(payload);
         let kind = r.get_u8()?;
-        let id = self.peers[&from].id;
+        let id = from;
         let mut w = Writer::new();
         w.put_u8(kind);
         w.put_u16(id);
@@ -441,6 +437,7 @@ impl Server {
 mod tests {
     use super::super::tests::*;
     use super::*;
+    use crate::net::packet;
 
     fn at(meters: f32) -> Vec<u8> {
         let mut payload = vec![0; 159];
@@ -454,20 +451,20 @@ mod tests {
     }
 
     /// Channel and message of every pose that goes out to `to` at `now`.
-    fn poses(server: &mut Server, to: SocketAddr, now: Instant) -> Vec<(u8, Vec<u8>)> {
+    fn poses(server: &mut Server, to: u16, now: Instant) -> Vec<(u8, Vec<u8>)> {
         server.config.bundle_compression = false;
         server.next_poses = now;
         drain_outbox(server);
         server.update_avatars(now);
         drain_outbox(server)
             .into_iter()
-            .filter(|(addr, p)| *addr == to && p[0] & 0x1F == PROP_UNRELIABLE)
+            .filter(|(addr, p)| *addr == to && p[0] & 0x1F == packet::UNRELIABLE)
             .map(|(_, packet)| (packet[1], packet[2..].to_vec()))
             .collect()
     }
 
     /// Two players who have seen each other, at some distance from the first message.
-    fn crowd() -> (Server, SocketAddr, SocketAddr) {
+    fn crowd() -> (Server, u16, u16) {
         let (mut server, alice, bob) = strangers();
         for movement in server.movements.values_mut() {
             for other in [2, 3] {
@@ -477,7 +474,7 @@ mod tests {
         (server, alice, bob)
     }
 
-    fn strangers() -> (Server, SocketAddr, SocketAddr) {
+    fn strangers() -> (Server, u16, u16) {
         let (mut server, admin, alice, bob) = server_with_players();
         leave(&mut server, admin);
         for addr in [alice, bob] {

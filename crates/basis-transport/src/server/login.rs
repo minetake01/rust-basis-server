@@ -2,116 +2,48 @@
 //! (`HandleConnectionRequest`, `OnNetworkAccepted`) and `BasisDIDAuthIdentity`.
 
 use super::*;
+use crate::net::connect_guard::network;
+use crate::net::transport::{Request, Screening};
 use basis_config::RestrictionMode;
 use basis_protocol::dotnet::sanitize_display_name;
 
 pub(super) const HEADLESS_DISALLOWED: &str = "Headless client disallowed by server.";
-/// In the size of the address in a connection request: a cookie follows it.
-const HAS_COOKIE: u8 = 0x80;
 /// C# `ServerReadyBatchMessage.MaxPayloadBytes`: a list of players is cut into messages of about this.
 const READY_BATCH_BYTES: usize = 32 * 1024;
 const OWNERSHIP_BATCH_BYTES: usize = 1100;
 
 impl Server {
-    pub(super) fn handle_connect_request(
-        &mut self,
-        data: &[u8],
-        addr: SocketAddr,
-        conn: u8,
-    ) -> Result<(), String> {
-        let mut r = Reader::new(data);
-        let _property = r.get_u8()?;
-        let protocol = r.get_i32()?;
-        if protocol != PROTOCOL_ID {
-            warn!("{addr} uses LiteNetLib protocol {protocol}, expected {PROTOCOL_ID}");
-            self.send_raw(&[PROP_INVALID_PROTOCOL], addr);
-            return Ok(());
+    pub(super) fn handle_request(&mut self, request: &Request<'_>) -> Result<(), String> {
+        let busy = self.has_many_logins();
+        match self.net.screen(request, busy, &self.config) {
+            Screening::Ignore => return Ok(()),
+            Screening::Consider => {}
+            Screening::Replace(former) => self.remove_peer(former),
         }
-        let connect_time = r.get_i64()?;
-        let remote_id = r.get_i32()?;
-        let address_size = r.get_u8()?;
-        r.get_bytes(usize::from(address_size & !HAS_COOKIE))?;
-        let cookie = if address_size & HAS_COOKIE != 0 {
-            r.get_bytes(connect_guard::COOKIE_BYTES)?
-        } else {
-            &[]
+        let mut r = Reader::new(request.data);
+        let version = match self.check_request(&mut r, request.address.ip()) {
+            Ok(version) => version,
+            Err(refusal) => {
+                self.net.refuse(request, &refusal.build(), &self.config);
+                return Ok(());
+            }
         };
-        let mut r = Reader::new(r.get_bytes(r.remaining())?);
-
-        if let Some(existing) = self.peers.get(&addr) {
-            if existing.connect_time == connect_time {
-                self.send_connect_accept(addr, connect_time, conn, existing.id);
-                return Ok(());
-            }
-            // LiteNetLib: an older request is a stray, a newer one replaces the connection.
-            if connect_time < existing.connect_time {
-                return Ok(());
-            }
-            self.remove_peer(addr);
-        } else {
-            let closing = self.closing.get(&addr);
-            if closing.is_some_and(|closing| connect_time < closing.connect_time) {
-                return Ok(());
-            }
-            let now = Instant::now();
-            let busy = self.has_many_logins();
-            if self.connect_guard.needs_cookie(&self.config, busy, now)
-                && !self.connect_guard.is_valid(cookie, addr, connect_time, now)
-            {
-                let cookie = self.connect_guard.cookie(addr, connect_time, now);
-                let time = connect_time.to_le_bytes();
-                let challenge = [&[PROP_CONNECT_COOKIE][..], &time, &cookie].concat();
-                self.send_raw(&challenge, addr);
-                return Ok(());
-            }
-            if !self.connect_guard.admit(addr.ip(), &self.config, now) {
-                return Ok(());
-            }
-        }
-        self.closing.remove(&addr);
-
-        let version = self.check_request(&mut r, addr.ip());
-        if let Err(refusal) = version {
-            let mut w = Writer::new();
-            let Refusal {
-                kind,
-                versions,
-                reason,
-            } = refusal;
-            if kind == 0 {
-                error!("connect.reject" => "Rejected for reason: {reason}");
-            } else {
-                error!("connect.rejectKind" => "Rejected (kind {kind}): {reason}");
-                w.put_u32(0xBA51_5CE1);
-                w.put_u8(kind);
-                w.put_u16(versions.0);
-                w.put_u16(versions.1);
-            }
-            w.put_string(&reason);
-            self.send_disconnect_payload(addr, conn, connect_time, w.as_slice());
-            return Ok(());
-        }
         let identity = self.config.use_auth_identity;
         let login = Login::read(&mut r, identity);
         if let (false, Err(reason)) = (identity, &login) {
             error!("connect.reject" => "Rejected for reason: {reason}");
-            self.send_disconnect(addr, conn, connect_time, reason);
+            self.net.refuse(request, &peers::text(reason), &self.config);
             return Ok(());
         }
-
-        let Some(id) = self.peer_ids.allocate(Instant::now()) else {
+        let Some(id) = self.net.accept(request, &self.config) else {
             return Ok(());
         };
-        let mut peer = Peer::new(addr, id, connect_time, conn, &self.config);
-        peer.version = version.unwrap_or_default();
-        peer.remote_id = remote_id;
-        peer.fragments.limit = megabytes(self.config.max_held_fragment_megabytes);
-        self.peers.insert(addr, peer);
-        self.status.visitors.fetch_add(1, Ordering::Relaxed);
-        self.send_connect_accept(addr, connect_time, conn, id);
-        let outcome = login.and_then(|login| self.begin_login(addr, login));
+        let mut peer = Peer::new(id);
+        peer.version = version;
+        self.peers.insert(id, peer);
+        let outcome = login.and_then(|login| self.begin_login(id, login));
         if let Err(reason) = outcome {
-            self.disconnect_peer(addr, reason);
+            self.disconnect_peer(id, reason);
         }
         Ok(())
     }
@@ -119,7 +51,7 @@ impl Server {
     /// Addresses with a login in progress, except this machine.
     fn pending_logins(&self) -> Vec<IpAddr> {
         let pending = self.peers.values().filter(|peer| !peer.authenticated);
-        let addresses = pending.map(|peer| peer.endpoint.ip());
+        let addresses = pending.map(|peer| self.net.address(peer.id).ip());
         addresses
             .filter(|ip| !ip.to_canonical().is_loopback())
             .collect()
@@ -194,7 +126,6 @@ impl Server {
             return true;
         }
         let pending = self.pending_logins();
-        let network = connect_guard::network;
         let same = pending
             .iter()
             .filter(|other| network(**other) == network(ip));
@@ -204,7 +135,7 @@ impl Server {
     }
 
     /// Takes in what the client says about itself. The error is the reason to disconnect it.
-    fn begin_login(&mut self, addr: SocketAddr, login: Login) -> Result<(), &'static str> {
+    fn begin_login(&mut self, id: u16, login: Login) -> Result<(), &'static str> {
         if self.config.disallow_headless && login.metadata.is_headless() {
             return Err(HEADLESS_DISALLOWED);
         }
@@ -217,30 +148,29 @@ impl Server {
         if identity {
             if let Some(reason) = self.bans.reason(&uuid) {
                 let reason = format!("Banned User!  Reason {reason}");
-                self.disconnect_peer(addr, &reason);
+                self.disconnect_peer(id, &reason);
                 return Ok(());
             }
         }
-        let peer = self.peers.get_mut(&addr).ok_or("")?;
+        let peer = self.peers.get_mut(&id).ok_or("")?;
         peer.did = uuid;
         peer.capabilities = login.capabilities;
         peer.avatar_change = login.avatar_change;
         peer.position = repack::decode_position(&login.pose.payload);
         peer.metadata = login.metadata;
-        let id = peer.id;
         self.movements
             .insert(id, avatars::Movement::new(login.pose));
         if !identity {
-            self.admit(addr);
+            self.admit(id);
             return Ok(());
         }
         let client_public = login.client_public.ok_or("Invalid connection key.")?;
-        self.send_challenge(addr, client_public, &login.payload_hash)
+        self.send_challenge(id, client_public, &login.payload_hash)
     }
 
     fn send_challenge(
         &mut self,
-        addr: SocketAddr,
+        id: u16,
         client_public: [u8; 32],
         payload_hash: &[u8; 32],
     ) -> Result<(), &'static str> {
@@ -250,8 +180,7 @@ impl Server {
         let nonce = basis_crypto::random_challenge();
         let server = &self.config.server_uuid;
         let challenge = build_challenge_v2(&nonce, &public, server);
-        let peer = self.peers.get_mut(&addr).ok_or("")?;
-        peer.inbound_cipher = Some(basis_crypto::PacketCipher::new(&key));
+        let peer = self.peers.get_mut(&id).ok_or("")?;
         peer.transcript = Some(basis_crypto::build_login_transcript(
             &peer.did,
             server,
@@ -260,15 +189,16 @@ impl Server {
             &public,
             payload_hash,
         ));
+        self.net.expect_sealed(id, &key);
         if self.config.log_connection_handshake {
-            info!("Processing connection from peer {}.", peer.id);
+            info!("Processing connection from peer {id}.");
             info!("Sending out Writer with size : {}", challenge.len());
         }
-        self.send_reliable(addr, AUTH_IDENTITY_CHANNEL, &challenge);
+        self.send_reliable(id, AUTH_IDENTITY_CHANNEL, &challenge);
         Ok(())
     }
 
-    pub(super) fn handle_auth_response(&mut self, addr: SocketAddr, payload: &[u8]) {
+    pub(super) fn handle_auth_response(&mut self, id: u16, payload: &[u8]) {
         let mut r = Reader::new(payload);
         let (signature, fragment) = match (r.get_bytes_with_length(), r.get_bytes_with_length()) {
             (Ok(signature), Ok(fragment)) => (signature, fragment),
@@ -279,11 +209,11 @@ impl Server {
                     "signature"
                 };
                 let reason = format!("Malformed auth response: bad {part} data");
-                self.disconnect_peer(addr, &reason);
+                self.disconnect_peer(id, &reason);
                 return;
             }
         };
-        let Some(peer) = self.peers.get(&addr).filter(|peer| !peer.authenticated) else {
+        let Some(peer) = self.peers.get(&id).filter(|peer| !peer.authenticated) else {
             return;
         };
         // Naming one of several keys is not supported.
@@ -292,7 +222,7 @@ impl Server {
             .as_deref()
             .filter(|_| matches!(fragment, b"" | b"N/A"))
         else {
-            self.disconnect_peer(addr, "Authentication failed.");
+            self.disconnect_peer(id, "Authentication failed.");
             return;
         };
         let signed = Signature::from_slice(signature).is_ok_and(|signature| {
@@ -300,38 +230,37 @@ impl Server {
                 .is_ok_and(|key| key.verify(transcript, &signature).is_ok())
         });
         if signed {
-            self.admit(addr);
+            self.admit(id);
         } else {
             error!("Authentication failed for {}.", peer.did);
-            self.disconnect_peer(addr, "was unable to authenticate!");
+            self.disconnect_peer(id, "was unable to authenticate!");
         }
     }
 
     /// Lets a player in whose identity is settled, unless the server is closed to them.
-    pub(super) fn admit(&mut self, addr: SocketAddr) {
-        let Some(peer) = self.peers.get(&addr).filter(|peer| !peer.authenticated) else {
+    pub(super) fn admit(&mut self, id: u16) {
+        let Some(peer) = self.peers.get(&id).filter(|peer| !peer.authenticated) else {
             return;
         };
-        let (id, uuid) = (peer.id, peer.did.clone());
+        let uuid = peer.did.clone();
         let verified = self.config.use_auth_identity;
         if verified {
             // C# `TryAdmit`: only sessions that proved the DID count, and the oldest makes room.
             let limit = self.config.how_many_duplicate_auth_can_exist;
             if limit == 0 {
-                self.disconnect_peer(addr, "To Many Auths From this DID!");
+                self.disconnect_peer(id, "To Many Auths From this DID!");
                 return;
             }
-            let mut sessions: Vec<(u64, SocketAddr)> = self
+            let mut sessions: Vec<(u64, u16)> = self
                 .peers
                 .values()
                 .filter(|peer| peer.authenticated && peer.did == uuid)
-                .map(|peer| (peer.admitted, peer.endpoint))
+                .map(|peer| (peer.admitted, peer.id))
                 .collect();
             sessions.sort_unstable();
             let surplus = (sessions.len() + 1).saturating_sub(limit);
             for (_, old) in sessions.into_iter().take(surplus) {
-                let old_id = self.peers[&old].id;
-                info!("Peer {old_id} replaced by a newer login of {uuid} on peer {id}.");
+                info!("Peer {old} replaced by a newer login of {uuid} on peer {id}.");
                 self.disconnect_peer(old, "Signed in again from another connection.");
             }
         }
@@ -351,17 +280,17 @@ impl Server {
                 && !self.is_staff(&uuid))
             .then_some("The server is locked \u{2014} only players already here may rejoin."),
         };
-        let name = sanitize_display_name(&self.peers[&addr].metadata.display_name);
+        let name = sanitize_display_name(&self.peers[&id].metadata.display_name);
         let closed = closed.or(name.is_empty().then_some("Choose a non-empty username."));
         if let Some(reason) = closed {
             info!("Rejecting peer {id} (UUID {uuid}): {reason}");
-            self.disconnect_peer(addr, reason);
+            self.disconnect_peer(id, reason);
             return;
         }
 
         self.admissions += 1;
         let admitted = self.admissions;
-        let Some(peer) = self.peers.get_mut(&addr) else {
+        let Some(peer) = self.peers.get_mut(&id) else {
             return;
         };
         peer.authenticated = true;
@@ -385,33 +314,30 @@ impl Server {
             verified,
             position,
         });
-        self.welcome(addr);
+        self.welcome(id);
     }
 
     /// Everything a player gets on arrival, and what the others learn about them.
-    fn welcome(&mut self, addr: SocketAddr) {
-        self.send_metadata(addr);
+    fn welcome(&mut self, id: u16) {
+        self.send_metadata(id);
         let supply = build_registry_supply(&Self::plugin_messages());
-        self.send_reliable(addr, REGISTRY_CONTROL_CHANNEL, &supply);
+        self.send_reliable(id, REGISTRY_CONTROL_CHANNEL, &supply);
         if !self.net_ids.is_empty() {
             let mut w = Writer::new();
             w.put_u16(self.net_ids.len() as u16);
             for (name, id) in &self.net_ids {
                 w.put_bytes(&build_net_id(name, *id));
             }
-            self.send_reliable(addr, NET_ID_ASSIGNS_CHANNEL, w.as_slice());
+            self.send_reliable(id, NET_ID_ASSIGNS_CHANNEL, w.as_slice());
         }
-        self.announce_arrival(addr);
-        let peer = &self.peers[&addr];
-        let (id, batched) = (
-            peer.id,
-            peer.capabilities & capability::BATCHED_OWNERSHIP != 0,
-        );
+        self.announce_arrival(id);
+        let peer = &self.peers[&id];
+        let batched = peer.capabilities & capability::BATCHED_OWNERSHIP != 0;
         for (channel, message) in self.resources_for_joiner(id) {
-            self.send_reliable(addr, channel, &message);
+            self.send_reliable(id, channel, &message);
         }
         if let Some(library) = self.library_message() {
-            self.send_reliable(addr, SERVER_LIBRARY_CHANNEL, &library);
+            self.send_reliable(id, SERVER_LIBRARY_CHANNEL, &library);
         }
         let batch_bytes = if batched { OWNERSHIP_BATCH_BYTES } else { 1 };
         let mut batches = vec![Vec::new()];
@@ -427,23 +353,23 @@ impl Server {
             }
         }
         for batch in batches.iter().filter(|batch| !batch.is_empty()) {
-            self.send_reliable(addr, CHANGE_CURRENT_OWNER_CHANNEL, batch);
+            self.send_reliable(id, CHANGE_CURRENT_OWNER_CHANNEL, batch);
         }
-        self.send_relay_state(addr);
+        self.send_relay_state(id);
         self.offer_all_images(id);
-        self.send_admin_state(addr);
+        self.send_admin_state(id);
     }
 
     /// Introduces the new player and those who are here to each other.
-    fn announce_arrival(&mut self, addr: SocketAddr) {
-        let newcomer = &self.peers[&addr];
+    fn announce_arrival(&mut self, id: u16) {
+        let newcomer = &self.peers[&id];
         let introduction = self.introduction(newcomer, newcomer.position);
         let batch = build_ready_batch(&[(newcomer.id, introduction)]);
         let viewer = newcomer.position;
         let mut lists: Vec<Vec<(u16, Vec<u8>)>> = vec![Vec::new()];
         let mut bytes = 0;
-        for (id, other) in self.players() {
-            if other == addr {
+        for other in self.players() {
+            if other == id {
                 continue;
             }
             let introduction = self.introduction(&self.peers[&other], viewer);
@@ -453,13 +379,13 @@ impl Server {
             }
             bytes += introduction.len() + 2;
             if let Some(list) = lists.last_mut() {
-                list.push((id, introduction));
+                list.push((other, introduction));
             }
         }
-        self.broadcast_except(addr, CREATE_REMOTE_PLAYERS_FOR_NEW_PEER_CHANNEL, &batch);
+        self.broadcast_except(id, CREATE_REMOTE_PLAYERS_FOR_NEW_PEER_CHANNEL, &batch);
         for list in lists.iter().filter(|list| !list.is_empty()) {
             let batch = build_ready_batch(list);
-            self.send_reliable(addr, CREATE_REMOTE_PLAYERS_FOR_NEW_PEER_CHANNEL, &batch);
+            self.send_reliable(id, CREATE_REMOTE_PLAYERS_FOR_NEW_PEER_CHANNEL, &batch);
         }
     }
 
@@ -491,8 +417,8 @@ impl Server {
         w.into_vec()
     }
 
-    pub(super) fn send_metadata(&mut self, addr: SocketAddr) {
-        let Some(peer) = self.peers.get(&addr) else {
+    pub(super) fn send_metadata(&mut self, id: u16) {
+        let Some(peer) = self.peers.get(&id) else {
             return;
         };
         let rights = self.permissions.effective(&peer.did);
@@ -514,7 +440,7 @@ impl Server {
             server_uuid: &c.server_uuid,
         };
         let message = message.build();
-        self.send_reliable(addr, METADATA_CHANNEL, &message);
+        self.send_reliable(id, METADATA_CHANNEL, &message);
     }
 }
 
@@ -533,6 +459,23 @@ impl Refusal {
             versions: (0, 0),
             reason,
         }
+    }
+
+    /// Writes it to the log, and as the client gets it.
+    fn build(&self) -> Vec<u8> {
+        let (kind, reason) = (self.kind, &self.reason);
+        let mut w = Writer::new();
+        if kind == 0 {
+            error!("connect.reject" => "Rejected for reason: {reason}");
+        } else {
+            error!("connect.rejectKind" => "Rejected (kind {kind}): {reason}");
+            w.put_u32(0xBA51_5CE1);
+            w.put_u8(kind);
+            w.put_u16(self.versions.0);
+            w.put_u16(self.versions.1);
+        }
+        w.put_string(reason);
+        w.into_vec()
     }
 
     fn full(reason: String) -> Self {

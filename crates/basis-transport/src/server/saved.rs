@@ -151,7 +151,7 @@ impl Server {
 
     pub(super) fn handle_modify_resource(
         &mut self,
-        from: SocketAddr,
+        from: u16,
         payload: &[u8],
     ) -> Result<(), String> {
         let request = ModifyResource::parse(payload)?;
@@ -173,7 +173,7 @@ impl Server {
         Ok(())
     }
 
-    fn set_static(&mut self, from: SocketAddr, mut request: ModifyResource) {
+    fn set_static(&mut self, from: u16, mut request: ModifyResource) {
         let moderator = self.may(from, nodes::PROTECTION);
         let peer = &self.peers[&from];
         let own = |creator: &str| peer.verified && !peer.did.is_empty() && peer.did == creator;
@@ -414,8 +414,9 @@ pub(super) fn default_folder() -> PathBuf {
 mod tests {
     use super::super::tests::*;
     use super::*;
+    use crate::net::packet::CHANNELED_HEADER;
 
-    fn modify(server: &mut Server, from: SocketAddr, request: ModifyResource) {
+    fn modify(server: &mut Server, from: u16, request: ModifyResource) {
         server
             .handle_modify_resource(from, &request.build())
             .unwrap();
@@ -429,7 +430,7 @@ mod tests {
         }
     }
 
-    fn told(server: &Server, to: SocketAddr) -> (String, Vec<ModifyResource>) {
+    fn told(server: &Server, to: u16) -> (String, Vec<ModifyResource>) {
         let sent = drain_outbox(server);
         let on = |channel: u8| {
             sent.iter()

@@ -26,10 +26,10 @@ fn event(kind: u8, player: u16, body: &[u8]) -> Vec<u8> {
 }
 
 impl Server {
-    pub(super) fn handle_event(&mut self, from: SocketAddr, payload: &[u8]) -> Result<(), String> {
+    pub(super) fn handle_event(&mut self, from: u16, payload: &[u8]) -> Result<(), String> {
         let mut r = Reader::new(payload);
         let kind = r.get_u8()?;
-        let id = self.peers[&from].id;
+        let id = from;
         match kind {
             SHUTTER => {
                 if self.allowed(from, Limit::Shutter) {
@@ -63,16 +63,16 @@ impl Server {
             }
             TEMP_BLOCK => {
                 let (target, blocked) = (r.get_u16()?, r.get_bool()?);
-                if let Some(to) = self.player(target) {
+                if self.is_here(target) {
                     let message = event(kind, id, &[u8::from(blocked)]);
-                    self.send_reliable(to, EVENTS_CHANNEL, &message);
+                    self.send_reliable(target, EVENTS_CHANNEL, &message);
                 }
             }
             RECORD_REQUEST | RECORD_CONSENT => {
                 let length = if kind == RECORD_CONSENT { 2 } else { 1 };
                 if let (Ok(target), Ok(body)) = (r.get_u16(), r.get_bytes(length)) {
-                    if let Some(to) = self.player(target) {
-                        self.send_reliable(to, EVENTS_CHANNEL, &event(kind, id, body));
+                    if self.is_here(target) {
+                        self.send_reliable(target, EVENTS_CHANNEL, &event(kind, id, body));
                     }
                 }
             }
@@ -84,7 +84,7 @@ impl Server {
         Ok(())
     }
 
-    fn handle_grab(&mut self, from: SocketAddr, r: &mut Reader<'_>) -> Result<(), String> {
+    fn handle_grab(&mut self, from: u16, r: &mut Reader<'_>) -> Result<(), String> {
         const START: u8 = 0;
         let op = r.get_u8()?;
         let length = match op {
@@ -100,16 +100,16 @@ impl Server {
         let grabbed = u16::from_le_bytes([body[0], body[1]]);
         let grabbed_at = self
             .player(grabbed)
-            .and_then(|addr| self.peers[&addr].position)
+            .and_then(|peer| peer.position)
             .filter(|_| op == START);
-        let head = [&[JIGGLE_GRAB, op][..], &self.peers[&from].id.to_le_bytes()].concat();
+        let head = [&[JIGGLE_GRAB, op][..], &from.to_le_bytes()].concat();
         let message = [&head[..], body].concat();
-        for (id, to) in self.players() {
+        for to in self.players() {
             let far = match (grabbed_at, self.peers[&to].position) {
                 (Some(there), Some(here)) => distance(there, here) > GRAB_RELEVANCE_METERS,
                 _ => false,
             };
-            if to != from && (id == grabbed || !far) {
+            if to != from && (to == grabbed || !far) {
                 self.send_reliable(to, EVENTS_CHANNEL, &message);
             }
         }
@@ -117,7 +117,7 @@ impl Server {
     }
 
     /// Stores an error a client ran into, once per player and kind.
-    fn handle_error_report(&mut self, from: SocketAddr, r: &mut Reader<'_>) {
+    fn handle_error_report(&mut self, from: u16, r: &mut Reader<'_>) {
         const MAX_PER_PLAYER: usize = 256;
         const MAX_PLAYERS: usize = 4096;
         let c = &self.config;
@@ -177,7 +177,7 @@ impl Server {
     /// players present now; later arrivals are heard by nobody until the client sends it again.
     pub(super) fn handle_voice_recipients(
         &mut self,
-        from: SocketAddr,
+        from: u16,
         payload: &[u8],
         large: bool,
         inverted: bool,
@@ -198,7 +198,7 @@ impl Server {
     }
 
     /// C# `UpdateVoiceReceiversBitfield`: bit N stands for player N.
-    pub(super) fn handle_voice_bitfield(&mut self, from: SocketAddr, payload: &[u8]) {
+    pub(super) fn handle_voice_bitfield(&mut self, from: u16, payload: &[u8]) {
         let Ok(bits) = Reader::new(payload).get_bytes_with_length() else {
             return;
         };
@@ -212,12 +212,11 @@ impl Server {
     }
 
     /// `hears` gets the id of each player and whether it is the speaker's own.
-    fn set_voice_recipients(&mut self, from: SocketAddr, hears: impl Fn(u16, bool) -> bool) {
+    fn set_voice_recipients(&mut self, from: u16, hears: impl Fn(u16, bool) -> bool) {
         let recipients = self
             .players()
             .into_iter()
-            .filter(|(id, addr)| hears(*id, *addr == from))
-            .map(|(id, _)| id)
+            .filter(|id| hears(*id, *id == from))
             .collect();
         if let Some(peer) = self.peers.get_mut(&from) {
             peer.voice_recipients = recipients;
@@ -225,16 +224,16 @@ impl Server {
     }
 
     /// C# `IsVoiceBlockedFor`: muted, or the voice lock is on and the player cannot bypass it.
-    fn is_voice_blocked(&self, from: SocketAddr) -> bool {
+    fn is_voice_blocked(&self, from: u16) -> bool {
         self.is_verified(from) && self.mutes.is_voice_muted(&self.peers[&from].did)
             || self.is_locked_for(
                 self.config.voice_chat_locked,
-                self.peers[&from].id,
+                from,
                 nodes::BYPASS_VOICE_LOCK,
             )
     }
 
-    pub(super) fn handle_voice(&mut self, from: SocketAddr, payload: &[u8]) -> Result<(), String> {
+    pub(super) fn handle_voice(&mut self, from: u16, payload: &[u8]) -> Result<(), String> {
         if self.is_voice_blocked(from) {
             return Ok(());
         }
@@ -242,21 +241,17 @@ impl Server {
         let speaker = &self.peers[&from];
         let id = speaker.id;
         let message = build_server_voice(id, sequence, silence, &frame);
-        let hearers = self.players().into_iter().filter(|(hearer, _)| {
+        let hearers = self.players().into_iter().filter(|hearer| {
             speaker.voice_recipients.contains(hearer) && !self.p2p.is_offloaded(id, *hearer)
         });
-        for (_, to) in hearers.collect::<Vec<_>>() {
+        for to in hearers.collect::<Vec<_>>() {
             self.send_unreliable(to, voice_channel(id), &message);
         }
         Ok(())
     }
 
-    pub(super) fn handle_announcement(
-        &mut self,
-        from: SocketAddr,
-        payload: &[u8],
-    ) -> Result<(), String> {
-        let id = self.peers[&from].id;
+    pub(super) fn handle_announcement(&mut self, from: u16, payload: &[u8]) -> Result<(), String> {
+        let id = from;
         if !self.announce_mode.contains(&id) || self.is_voice_blocked(from) {
             return Ok(());
         }
@@ -268,32 +263,28 @@ impl Server {
 
     // ---- chat
 
-    fn is_chat_blocked(&self, from: SocketAddr) -> bool {
+    fn is_chat_blocked(&self, from: u16) -> bool {
         self.is_verified(from) && self.mutes.is_text_muted(&self.peers[&from].did)
-            || self.is_locked_for(
-                self.config.text_chat_locked,
-                self.peers[&from].id,
-                nodes::BYPASS_CHAT_LOCK,
-            )
+            || self.is_locked_for(self.config.text_chat_locked, from, nodes::BYPASS_CHAT_LOCK)
     }
 
-    pub(super) fn handle_chat(&mut self, from: SocketAddr, payload: &[u8]) -> Result<(), String> {
+    pub(super) fn handle_chat(&mut self, from: u16, payload: &[u8]) -> Result<(), String> {
         if !self.allowed(from, Limit::Chat) || self.is_chat_blocked(from) {
             return Ok(());
         }
         let (text, sound) = parse_chat(payload)?;
         let text = basis_protocol::wordfilter::filter(&text, &self.blocked_words);
-        let message = build_server_chat(self.peers[&from].id, &text, sound);
+        let message = build_server_chat(from, &text, sound);
         self.broadcast_except(from, CHAT_CHANNEL, &message);
         Ok(())
     }
 
     // ---- direct connections
 
-    pub(super) fn handle_p2p(&mut self, from: SocketAddr, payload: &[u8]) -> Result<(), String> {
+    pub(super) fn handle_p2p(&mut self, from: u16, payload: &[u8]) -> Result<(), String> {
         let signal = basis_p2p::Signal::parse(payload)?;
-        let here: HashSet<u16> = self.players().iter().map(|(id, _)| *id).collect();
-        let id = self.peers[&from].id;
+        let here: HashSet<u16> = self.players().into_iter().collect();
+        let id = from;
         let locked = self.config.direct_connect_locked;
         let may_request = !self.is_locked_for(locked, id, nodes::GLOBAL_LOCK);
         let is_here = |player| here.contains(&player);
@@ -304,15 +295,15 @@ impl Server {
 
     pub(super) fn send_signals(&mut self, signals: Vec<(u16, basis_p2p::Signal)>) {
         for (to, signal) in signals {
-            if let Some(addr) = self.player(to) {
-                self.send_reliable(addr, basis_p2p::P2P_CHANNEL, &signal.build());
+            if self.is_here(to) {
+                self.send_reliable(to, basis_p2p::P2P_CHANNEL, &signal.build());
             }
         }
     }
 
     // ---- plugin messages
 
-    pub(super) fn handle_registry(&mut self, from: SocketAddr, payload: &[u8]) {
+    pub(super) fn handle_registry(&mut self, from: u16, payload: &[u8]) {
         let mut r = Reader::new(payload);
         if r.get_u8() == Ok(REGISTRY_SUB_SUBSCRIBE) {
             let ids = parse_subscription(&mut r);
@@ -334,14 +325,14 @@ impl Server {
 
     pub(super) fn handle_plugin_message(
         &mut self,
-        from: SocketAddr,
+        from: u16,
         payload: &[u8],
     ) -> Result<(), String> {
         let (id, body) = payload.split_first_chunk::<2>().ok_or("no message id")?;
         match u16::from_le_bytes(*id) {
             avatar_hosting::MESSAGE_ID => self.handle_hosting(from, body),
             content_keys::MESSAGE_ID => {
-                self.content_keys.handle(self.peers[&from].id, body);
+                self.content_keys.handle(from, body);
                 self.flush_keys();
             }
             screens::CONTROL_ID => self.handle_screen_control(from, body),
@@ -366,8 +357,7 @@ impl Server {
 
     /// Whether a player takes a plugin message. Until they have said what they take, that is all.
     pub(super) fn is_subscribed(&self, player: u16, id: u16) -> bool {
-        let peer = self.player(player).and_then(|addr| self.peers.get(&addr));
-        peer.is_some_and(|peer| {
+        self.player(player).is_some_and(|peer| {
             let wanted = peer.subscribed.as_ref();
             wanted.is_none_or(|ids| ids.contains(&id))
         })
@@ -383,27 +373,20 @@ impl Server {
     /// Sends a plugin message, which starts with its id, to a player who takes it.
     pub(super) fn send_plugin(&mut self, player: u16, message: &[u8]) {
         let id = u16::from_le_bytes([message[0], message[1]]);
-        if let Some(addr) = self
-            .player(player)
-            .filter(|_| self.is_subscribed(player, id))
-        {
-            self.send_reliable(addr, PLUGIN_RELIABLE_CHANNEL, message);
+        if self.is_subscribed(player, id) {
+            self.send_reliable(player, PLUGIN_RELIABLE_CHANNEL, message);
         }
     }
 
     // ---- traffic figures
 
-    pub(super) fn handle_statistics(
-        &mut self,
-        from: SocketAddr,
-        payload: &[u8],
-    ) -> Result<(), String> {
+    pub(super) fn handle_statistics(&mut self, from: u16, payload: &[u8]) -> Result<(), String> {
         if !self.may(from, nodes::STATISTICS) {
             return Ok(());
         }
-        self.traffic.recording = Reader::new(payload).get_bool()?;
-        if self.traffic.recording {
-            let figures = self.traffic.take();
+        self.net.traffic.recording = Reader::new(payload).get_bool()?;
+        if self.net.traffic.recording {
+            let figures = self.net.traffic.take();
             self.send_reliable(from, STATISTICS_CHANNEL, &figures);
         }
         Ok(())
@@ -414,15 +397,16 @@ impl Server {
 mod tests {
     use super::super::tests::*;
     use super::*;
+    use crate::net::packet::CHANNELED_HEADER;
 
-    fn say(server: &mut Server, from: SocketAddr, body: &[u8]) -> Vec<(SocketAddr, Vec<u8>)> {
+    fn say(server: &mut Server, from: u16, body: &[u8]) -> Vec<(u16, Vec<u8>)> {
         drain_outbox(server);
         let _ = server.handle_event(from, body);
         drain_outbox(server)
     }
 
     /// Delivery method and body of the one message `to` got.
-    fn heard(sent: &[(SocketAddr, Vec<u8>)], to: SocketAddr) -> Option<(u8, Vec<u8>)> {
+    fn heard(sent: &[(u16, Vec<u8>)], to: u16) -> Option<(u8, Vec<u8>)> {
         let mut own = sent.iter().filter(|(addr, _)| *addr == to);
         let (_, packet) = own.next()?;
         assert!(own.next().is_none());

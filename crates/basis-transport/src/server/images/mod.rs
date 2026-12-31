@@ -182,18 +182,17 @@ fn is_animation(payload: &[u8]) -> bool {
 }
 
 impl Server {
-    pub(super) fn is_blocked_animation(&self, from: SocketAddr, payload: &[u8]) -> bool {
+    pub(super) fn is_blocked_animation(&self, from: u16, payload: &[u8]) -> bool {
         is_animation(payload) && self.may_not_animate(from)
     }
 
-    fn may_not_animate(&self, addr: SocketAddr) -> bool {
-        let player = self.peers[&addr].id;
+    fn may_not_animate(&self, player: u16) -> bool {
         self.is_locked_for(self.config.gifs_locked, player, nodes::GLOBAL_LOCK)
     }
 
     /// Looks at a message about pictures that is being passed on.
-    pub(super) fn observe_image(&mut self, from: SocketAddr, scene: &SceneData) {
-        let sender = self.peers[&from].id;
+    pub(super) fn observe_image(&mut self, from: u16, scene: &SceneData) {
+        let sender = from;
         let payload = &scene.payload;
         let Some(header) = payload.get(..HEADER) else {
             return;
@@ -236,7 +235,7 @@ impl Server {
                     self.drop_image(&id);
                 }
             }
-            CACHE_REQUEST => self.serve_image(sender, from, &id),
+            CACHE_REQUEST => self.serve_image(sender, &id),
             _ => {}
         }
     }
@@ -260,7 +259,7 @@ impl Server {
         }
         // Whoever the sharer sends it to does not need it from here.
         let have: HashSet<u16> = if scene.recipients.is_empty() {
-            self.players().iter().map(|(player, _)| *player).collect()
+            self.players().into_iter().collect()
         } else {
             scene.recipients.iter().copied().collect()
         };
@@ -361,7 +360,7 @@ impl Server {
 
     /// Tells one player, or everybody, of pictures they do not know yet.
     fn offer_images(&mut self, ids: &[Id], only: Option<u16>) {
-        let players = self.players().into_iter().map(|(player, _)| player);
+        let players = self.players().into_iter();
         let players: Vec<u16> = players.filter(|p| only.is_none_or(|o| o == *p)).collect();
         for player in players {
             for id in ids {
@@ -385,8 +384,8 @@ impl Server {
         self.offer_images(&ids, Some(player));
     }
 
-    fn serve_image(&mut self, player: u16, addr: SocketAddr, id: &Id) {
-        let animate = !self.may_not_animate(addr);
+    fn serve_image(&mut self, player: u16, id: &Id) {
+        let animate = !self.may_not_animate(player);
         let Some(image) = self.images.images.get_mut(id) else {
             return;
         };
@@ -419,8 +418,7 @@ impl Server {
         let missing = |p: &&u16| **p != image.owner && !image.animated.contains(p);
         let missing: Vec<u16> = image.delivered.iter().filter(missing).copied().collect();
         for player in missing {
-            let addr = self.player(player);
-            if addr.is_none_or(|addr| self.may_not_animate(addr)) {
+            if !self.is_here(player) || self.may_not_animate(player) {
                 continue;
             }
             if let Some(image) = self.images.images.get_mut(id) {
@@ -513,7 +511,7 @@ impl Server {
     pub(super) fn announce_heir(&mut self, share: &str, op: u8, leaver: u16, heir: Option<u16>) {
         let heir = heir.unwrap_or(NOBODY);
         let notice = [&[op][..], &leaver.to_le_bytes(), &heir.to_le_bytes()].concat();
-        for (player, _) in self.players() {
+        for player in self.players() {
             self.send_media(player, share, player, notice.clone());
         }
     }
@@ -521,7 +519,7 @@ impl Server {
     /// Sends a message of the server about shared media, as if it came from the player `stamp`.
     /// The relay never lets a player pose as the receiver, so clients trust their own id.
     pub(super) fn send_media(&mut self, to: u16, share: &str, stamp: u16, payload: Vec<u8>) {
-        let Some((addr, &message_index)) = self.player(to).zip(self.net_ids.get(share)) else {
+        let Some((_, &message_index)) = self.player(to).zip(self.net_ids.get(share)) else {
             return;
         };
         let scene = SceneData {
@@ -530,15 +528,16 @@ impl Server {
             payload,
         };
         let message = build_server_scene_data(stamp, &scene);
-        self.send_reliable(addr, DIRECT_SCENE_CHANNEL, &message);
+        self.send_reliable(to, DIRECT_SCENE_CHANNEL, &message);
     }
 
     /// Packets of shared media still waiting to be sent to a player.
     pub(super) fn media_backlog(&self, player: u16) -> usize {
-        self.waiting(player, DIRECT_SCENE_CHANNEL, RELIABLE_ORDERED)
+        self.net
+            .waiting(player, DIRECT_SCENE_CHANNEL, RELIABLE_ORDERED)
     }
 
-    pub(super) fn set_media_persistence(&mut self, from: SocketAddr, keep: bool) {
+    pub(super) fn set_media_persistence(&mut self, from: u16, keep: bool) {
         if let Some(peer) = self.peers.get_mut(&from) {
             peer.keeps_media = keep;
         }
@@ -580,7 +579,7 @@ mod tests {
         [&[ANIMATION_SPAWN][..], &id, &[0; 5], &[1, 0, 0, 0], &[0; 8]].concat()
     }
 
-    fn say(server: &mut Server, from: SocketAddr, recipients: &[u16], payload: Vec<u8>) {
+    fn say(server: &mut Server, from: u16, recipients: &[u16], payload: Vec<u8>) {
         let scene = SceneData {
             message_index: INDEX,
             recipients: recipients.to_vec(),
@@ -591,20 +590,20 @@ mod tests {
     }
 
     /// `(stamp, payload)` of what the server itself sent.
-    fn heard(server: &Server, to: SocketAddr) -> Vec<(u16, Vec<u8>)> {
+    fn heard(server: &Server, to: u16) -> Vec<(u16, Vec<u8>)> {
         let sent = sent_on(server, to, DIRECT_SCENE_CHANNEL).into_iter();
         let split = |m: Vec<u8>| (u16::from_le_bytes([m[0], m[1]]), m[4..].to_vec());
         sent.map(split).collect()
     }
 
-    fn room() -> (Server, SocketAddr, SocketAddr, SocketAddr) {
+    fn room() -> (Server, u16, u16, u16) {
         let (mut server, admin, alice, bob) = server_with_players();
         server.net_ids.insert(SHARE_ID.into(), INDEX);
         (server, admin, alice, bob)
     }
 
     /// Alice (2) shares a picture with the admin (1); bob (3) is too far away.
-    fn share(server: &mut Server, alice: SocketAddr) {
+    fn share(server: &mut Server, alice: u16) {
         say(server, alice, &[1], spawn(ID, 2));
         say(server, alice, &[1], piece(CHUNK, ID, 1));
         say(server, alice, &[1], piece(CHUNK, ID, 0));
