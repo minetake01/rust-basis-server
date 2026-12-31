@@ -58,7 +58,9 @@ impl AllowList {
 
     pub fn save(&self, path: &Path) {
         let lines: String = self.entries.iter().map(|id| format!("{id}\n")).collect();
-        crate::xml::write(path, &lines);
+        if let Err(e) = basis_config::replace_file(path, &lines) {
+            basis_logging::error!("Could not save {}: {e}", path.display());
+        }
     }
 }
 

@@ -410,6 +410,11 @@ fn data_file(config: &ServerConfig, name: &str) -> PathBuf {
         .unwrap_or(own)
 }
 
+fn limit_repeated_lines(config: &ServerConfig) {
+    let seconds = config.repeated_log_interval_seconds.max(0) as u64;
+    basis_logging::set_repeat_interval(Duration::from_secs(seconds));
+}
+
 fn load_admins(config: &ServerConfig) -> HashSet<String> {
     if !config.has_file_support {
         return HashSet::new();
@@ -560,6 +565,8 @@ pub struct Server {
     stats: Arc<HealthStats>,
     telemetry: basis_telemetry::Telemetry,
     visitors: Arc<AtomicUsize>,
+    shown_peer_limit: Arc<AtomicUsize>,
+    shown_name: Arc<Mutex<String>>,
     control: Option<basis_control::ControlServer>,
     control_players: Arc<Mutex<Vec<basis_control::ControlPlayer>>>,
     health_players: basis_health::Players,
@@ -578,6 +585,7 @@ pub struct Server {
 impl Server {
     pub fn bind(mut config: ServerConfig) -> io::Result<Self> {
         admin::sanitize(&mut config);
+        limit_repeated_lines(&config);
         let addr = format!("{}:{}", config.bind, config.port);
         let socket = UdpSocket::bind(&addr)?;
         if let Err(e) = path_mtu::forbid_fragments(&socket) {
@@ -586,6 +594,8 @@ impl Server {
         let socket_v6 = bind_v6(&config, socket.local_addr()?.port());
         let stats = Arc::new(HealthStats::new());
         let visitors = Arc::new(AtomicUsize::new(0));
+        let shown_peer_limit = Arc::new(AtomicUsize::new(config.peer_limit));
+        let shown_name = Arc::new(Mutex::new(config.server_name.clone()));
         let health_players = Arc::new(std::sync::Mutex::new(Vec::new()));
         let health_worlds = Arc::new(std::sync::Mutex::new(Vec::new()));
         let world_commands = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -594,7 +604,7 @@ impl Server {
                 host: config.health_host.clone(),
                 port: config.health_port,
                 path: config.health_path.clone(),
-                capacity: config.peer_limit,
+                capacity: Arc::clone(&shown_peer_limit),
                 enable_statistics: config.enable_statistics,
                 version: PROTOCOL_VERSION.to_string(),
             },
@@ -632,9 +642,10 @@ impl Server {
             basis_control::default_path().and_then(|path| {
                 basis_control::ControlServer::start(basis_control::ControlConfig {
                     path,
-                    server_name: config.server_name.clone(),
+                    server_name: Arc::clone(&shown_name),
+                    peer_limit: Arc::clone(&shown_peer_limit),
                     port: config.port,
-                    peer_limit: config.peer_limit,
+                    protocol: PROTOCOL_VERSION,
                     players: Arc::clone(&control_players),
                     started: Instant::now(),
                 })
@@ -707,6 +718,8 @@ impl Server {
             stats,
             telemetry,
             visitors,
+            shown_peer_limit,
+            shown_name,
             control,
             control_players,
             health_players,
@@ -883,6 +896,7 @@ impl Server {
                 .as_ref()
                 .is_some_and(basis_control::ControlServer::shutdown_requested)
             {
+                self.say_goodbye();
                 return Ok(());
             }
             if iteration >= self.next_update {
@@ -924,6 +938,17 @@ impl Server {
             if self.telemetry.due() {
                 self.report_telemetry();
             }
+        }
+    }
+
+    /// Without this, clients would wait for the server until they give up.
+    fn say_goodbye(&mut self) {
+        let peers = self.peers.values();
+        let peers: Vec<_> = peers
+            .map(|peer| (peer.endpoint, peer.connection_num, peer.connect_time))
+            .collect();
+        for (addr, number, time) in peers {
+            self.send_disconnect_payload(addr, number, time, &[]);
         }
     }
 
@@ -2365,7 +2390,7 @@ mod tests {
     }
 
     /// What a client sends from its new address once told that nobody knows it there.
-    fn moved(connect_time: i64, conn: u8, id: i32) -> Vec<u8> {
+    pub(super) fn moved(connect_time: i64, conn: u8, id: i32) -> Vec<u8> {
         let head = [PROP_PEER_NOT_FOUND];
         let time = connect_time.to_le_bytes();
         [&head[..], &time, &[conn, 1], &id.to_le_bytes()].concat()

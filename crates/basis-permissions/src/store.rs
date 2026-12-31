@@ -202,6 +202,10 @@ impl PermissionStore {
 
         let mut rest = text;
         while let Some(start) = rest.find('<') {
+            if let Some(comment) = rest[start..].strip_prefix("<!--") {
+                rest = comment.split_once("-->").map_or("", |(_, after)| after);
+                continue;
+            }
             let Some(end) = rest[start..].find('>').map(|offset| start + offset) else {
                 break;
             };
@@ -535,6 +539,47 @@ fn escape(value: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
         .replace('\'', "&apos;")
+        // As they are, a reader would take them for spaces.
+        .replace('\t', "&#x9;")
+        .replace('\n', "&#xA;")
+        .replace('\r', "&#xD;")
+}
+
+/// Undoes [`escape`], and whatever else another program may have written.
+fn unescape(value: &str) -> String {
+    let mut parts = value.split('&');
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        let known = part.split_once(';').and_then(|(name, rest)| {
+            let c = match name {
+                "amp" => '&',
+                "lt" => '<',
+                "gt" => '>',
+                "quot" => '"',
+                "apos" => '\'',
+                _ => {
+                    let number = name.strip_prefix('#')?;
+                    let code = match number.strip_prefix('x') {
+                        Some(hex) => u32::from_str_radix(hex, 16),
+                        None => number.parse(),
+                    };
+                    char::from_u32(code.ok()?)?
+                }
+            };
+            Some((c, rest))
+        });
+        match known {
+            Some((c, rest)) => {
+                out.push(c);
+                out.push_str(rest);
+            }
+            None => {
+                out.push('&');
+                out.push_str(part);
+            }
+        }
+    }
+    out
 }
 
 fn attr(tag: &str, key: &str) -> String {
@@ -551,7 +596,7 @@ fn attr(tag: &str, key: &str) -> String {
     }
     let rest = &rest[quote.len_utf8()..];
     rest.find(quote)
-        .map(|end| rest[..end].to_string())
+        .map(|end| unescape(&rest[..end]))
         .unwrap_or_default()
 }
 
@@ -687,6 +732,35 @@ mod tests {
         assert!(loaded.effective("did:key:banned").has("basis.command.help"));
         assert!(!loaded.groups.contains_key("MODERATOR"));
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn any_name_survives_the_file() {
+        let team = "R&D &amp; \"<\u{E9}>'\t1\n2\r3";
+        let path = std::env::temp_dir().join(format!("basis-names-{}.xml", std::process::id()));
+        let mut store = PermissionStore::with_defaults();
+        store.set_group_node(team, "custom.<a>&b", true);
+        store.set_user_group("did:key:a&b", team, true);
+        for _ in 0..3 {
+            store.save(&path).unwrap();
+            store = PermissionStore::load(&path).unwrap();
+        }
+        let _ = std::fs::remove_file(path);
+        assert_eq!(store.groups().count(), 4);
+        assert!(store.groups().any(|group| group.name == team));
+        assert!(store.users().any(|user| user.uuid == "did:key:a&b"));
+        assert!(store.effective("did:key:a&b").has("custom.<a>&b"));
+    }
+
+    #[test]
+    fn other_spellings_are_understood_and_comments_are_not_read() {
+        let text = r#"<Permissions><Groups><Group name="a&#38;b&#x21;&unknown;&"/></Groups><Users>
+  <!-- <User uuid="one"><Group name="admin"/></User> <User uuid="two"><Group name="admin"/></User> -->
+</Users></Permissions>"#;
+        let store = PermissionStore::parse(text);
+        let names: Vec<_> = store.groups().map(|group| &group.name).collect();
+        assert_eq!(names, ["a&b!&unknown;&"]);
+        assert_eq!(store.users().count(), 0);
     }
 
     #[test]

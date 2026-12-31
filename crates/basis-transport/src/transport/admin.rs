@@ -746,7 +746,13 @@ impl Server {
         }
     }
 
+    /// To be called whenever a setting has changed.
     pub(super) fn save_settings(&self, names: &[&str]) {
+        let limit = self.config.peer_limit;
+        self.shown_peer_limit.store(limit, Ordering::Relaxed);
+        if let Ok(mut name) = self.shown_name.lock() {
+            name.clone_from(&self.config.server_name);
+        }
         if let Err(e) = self.config.save(names) {
             error!("Failed to persist server configuration: {e}");
         }
@@ -1425,6 +1431,7 @@ impl Server {
         }
         if !applied.is_empty() {
             self.save_settings(&applied);
+            limit_repeated_lines(&self.config);
             self.apply_transport_limits();
             self.apply_hosting_limits();
             self.reset_frame_duration();

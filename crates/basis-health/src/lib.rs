@@ -189,7 +189,8 @@ pub struct HealthConfig {
     pub host: String,
     pub port: u16,
     pub path: String,
-    pub capacity: usize,
+    /// Changes while the server runs.
+    pub capacity: Arc<AtomicUsize>,
     pub enable_statistics: bool,
     pub version: String,
 }
@@ -250,7 +251,7 @@ fn respond(config: &HealthConfig, shared: &Shared, request: &http::Request) -> h
         format!(
             "\"visitors\":{},\"capacity\":{},\"sent\":{},\"recv\":{},\"packetsSent\":{},\"packetsRecv\":{},",
             shared.visitors.load(Ordering::Relaxed),
-            config.capacity,
+            config.capacity.load(Ordering::Relaxed),
             stats.tx_bytes.load(Ordering::Relaxed),
             stats.rx_bytes.load(Ordering::Relaxed),
             stats.tx_packets.load(Ordering::Relaxed),

@@ -109,6 +109,9 @@ macro_rules! settings {
         }
 
         const SETTINGS: &[&str] = &[$(stringify!($name)),*];
+        /// Where each of [`SETTINGS`] is kept.
+        #[cfg(test)]
+        const FIELDS: &[&str] = &[$(stringify!($field)),*];
 
         impl ServerConfig {
             /// Changes a setting by name. `None` if there is no such setting, `Some(false)` if
@@ -321,8 +324,8 @@ const TRANSPORT: &[&str] = &[
     "ConnectCookieMode",
     "ConnectCookieAutoRequestsPerSecond",
 ];
-/// Settings of the official server this one does not act on, and why. Together with [`SETTINGS`]
-/// they are all there are, which a test checks.
+/// Settings of the official server without effect here, and why. A test checks that every other one
+/// is read somewhere.
 const NOT_USED: &[(&str, &str)] = &[
     ("ConfigVersion", "the version of the file itself"),
     (
@@ -333,6 +336,10 @@ const NOT_USED: &[(&str, &str)] = &[
     ("EnableConsole", "there is no console; use basisctl"),
     ("StorageConnectionString", "there is no database storage"),
     ("StorageSqlTable", "there is no database storage"),
+    (
+        "EnableBSRProfiling",
+        "the figures of this process are always logged",
+    ),
     ("HealthIncludeBSRProfiling", "tuning of the C# scheduler"),
     (
         "IdleMemoryReclaimEnabled",
@@ -435,6 +442,20 @@ pub fn description(name: &str) -> String {
         .map_or_else(String::new, |text| text.trim().to_string())
 }
 
+/// Puts `content` in the place of a file. Even if the server dies meanwhile, what is there is
+/// either the former content or all of the new one.
+pub fn replace_file(path: &Path, content: &str) -> std::io::Result<()> {
+    let mut temporary = path.as_os_str().to_owned();
+    temporary.push(".tmp");
+    std::fs::write(&temporary, content)?;
+    // Whom the operator has kept from reading the file must not read the new one either.
+    #[cfg(unix)]
+    if let Ok(former) = std::fs::metadata(path) {
+        std::fs::set_permissions(&temporary, former.permissions())?;
+    }
+    std::fs::rename(&temporary, path)
+}
+
 /// C# first-boot behaviour: write the shipped default configuration before loading it.
 /// Returns true when the file was created.
 pub fn ensure_default_file(path: &Path) -> std::io::Result<bool> {
@@ -446,7 +467,7 @@ pub fn ensure_default_file(path: &Path) -> std::io::Result<bool> {
             std::fs::create_dir_all(parent)?;
         }
     }
-    std::fs::write(path, TEMPLATE.replace(TEMPLATE_UUID, &new_server_uuid()))?;
+    replace_file(path, &TEMPLATE.replace(TEMPLATE_UUID, &new_server_uuid()))?;
     Ok(true)
 }
 
@@ -522,7 +543,7 @@ pub fn load_transport(config: &mut ServerConfig) -> std::io::Result<()> {
         if let Some(folder) = path.parent() {
             std::fs::create_dir_all(folder)?;
         }
-        std::fs::write(&path, TRANSPORT_TEMPLATE)?;
+        replace_file(&path, TRANSPORT_TEMPLATE)?;
     }
     let text = std::fs::read_to_string(&path)?;
     let document = roxmltree::Document::parse(&text).map_err(std::io::Error::other)?;
@@ -611,7 +632,7 @@ pub fn ensure_schema(path: &Path) -> std::io::Result<bool> {
         }
     }
     updated = set_element(&updated, "ConfigVersion", &current);
-    std::fs::write(path, updated)?;
+    replace_file(path, &updated)?;
     Ok(true)
 }
 
@@ -644,7 +665,7 @@ pub fn update_values(path: &Path, values: &[(&str, &str)]) -> std::io::Result<()
     for (tag, value) in values {
         text = set_element(&text, tag, value);
     }
-    std::fs::write(path, text)
+    replace_file(path, &text)
 }
 
 fn xml_escape(value: &str) -> String {
@@ -778,6 +799,23 @@ mod tests {
     }
 
     #[test]
+    fn a_changed_file_takes_the_place_of_the_former() {
+        let folder = std::env::temp_dir().join(format!("basis-replace-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("config.xml");
+        replace_file(&path, "former").unwrap();
+        let mut open = std::fs::File::open(&path).unwrap();
+        replace_file(&path, "new").unwrap();
+        let mut seen = String::new();
+        std::io::Read::read_to_string(&mut open, &mut seen).unwrap();
+        drop(open);
+        assert_eq!(seen, "former", "overwritten while somebody reads it");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
     fn update_values_preserves_comments_and_updates_self_closing() {
         let path = std::env::current_dir()
             .unwrap()
@@ -844,6 +882,77 @@ mod tests {
         }
     }
 
+    /// Settings only clients act on. All the server does is to tell them.
+    const FOR_CLIENTS: &[&str] = &[
+        "VoiceFrameDurationMs",
+        "ThirdPersonDisabled",
+        "CameraMetadataDisallowMask",
+        "MaxMicrophoneRangeMeters",
+        "MaxHearingRangeMeters",
+        "MinAvatarEyeHeightMeters",
+        "MaxAvatarEyeHeightMeters",
+        "LocomotionPolicyFields",
+        "LocomotionPolicyJumpHeight",
+        "LocomotionPolicyWalkSpeed",
+        "LocomotionPolicyRunSpeed",
+        "LocomotionPolicyGravity",
+        "LocomotionPolicyMode",
+        "PlayspaceMoverLocked",
+        "CilboxLocked",
+        "ImagesLocked",
+        "EndEffectorIKDisabled",
+        "MediaPlayerLocked",
+        "CameraCaptureLocked",
+        "PropGrabbingLocked",
+        "SafeDisplayNamesForced",
+        "ExternalLinksLocked",
+    ];
+
+    /// The code of all crates without tests, and that of `admin.rs`, which only stores and passes on.
+    fn sources() -> (String, String) {
+        let (mut code, mut admin) = (String::new(), String::new());
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let mut folders = vec![crates.to_path_buf()];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if path.extension().is_some_and(|kind| kind == "rs") {
+                    let text = std::fs::read_to_string(&path).unwrap().replace('\r', "");
+                    let text = text.split("#[cfg(test)]\nmod tests").next().unwrap();
+                    let is_admin = path.ends_with("transport/admin.rs");
+                    if is_admin { &mut admin } else { &mut code }.push_str(text);
+                }
+            }
+        }
+        (code, admin)
+    }
+
+    /// Whether `.field` occurs other than to be assigned to.
+    fn is_read(code: &str, field: &str) -> bool {
+        code.split(&format!(".{field}")).skip(1).any(|after| {
+            let whole = !after.starts_with(|c: char| c.is_alphanumeric() || c == '_');
+            whole && (!after.starts_with(" = ") || after.starts_with(" == "))
+        })
+    }
+
+    #[test]
+    fn every_setting_has_an_effect_or_is_listed_as_without() {
+        let (code, admin) = sources();
+        for (name, field) in SETTINGS.iter().zip(FIELDS) {
+            let effect = is_read(&code, field);
+            let told = FOR_CLIENTS.contains(name);
+            let listed = NOT_USED.iter().any(|(other, _)| other == name);
+            assert_eq!(
+                [effect, told, listed].iter().filter(|is| **is).count(),
+                1,
+                "{name}: read by the server {effect}, for clients {told}, without effect {listed}"
+            );
+            assert!(!told || is_read(&admin, field), "no client is told {name}");
+        }
+    }
+
     #[test]
     fn every_csharp_setting_is_used_or_listed_with_a_reason() {
         let own = roxmltree::Document::parse(TEMPLATE).unwrap();
@@ -857,7 +966,7 @@ mod tests {
         for name in &all {
             let used = SETTINGS.contains(&name.as_str());
             let listed = NOT_USED.iter().any(|(other, _)| other == name);
-            assert!(used != listed, "{name}: used {used}, listed {listed}");
+            assert!(used || listed, "{name} is not known");
         }
         for (name, _) in NOT_USED {
             assert!(all.iter().any(|other| other == name), "{name} is gone");

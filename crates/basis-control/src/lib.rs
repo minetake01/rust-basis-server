@@ -8,7 +8,7 @@
 use basis_logging::{info, warn};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -27,9 +27,11 @@ pub struct ControlPlayer {
 
 pub struct ControlConfig {
     pub path: PathBuf,
-    pub server_name: String,
+    /// This and the limit change while the server runs.
+    pub server_name: Arc<Mutex<String>>,
+    pub peer_limit: Arc<AtomicUsize>,
     pub port: u16,
-    pub peer_limit: usize,
+    pub protocol: u16,
     pub players: Arc<Mutex<Vec<ControlPlayer>>>,
     pub started: Instant,
 }
@@ -77,6 +79,7 @@ impl ControlServer {
         let state = Arc::new(ControlState {
             server_name: config.server_name,
             port: config.port,
+            protocol: config.protocol,
             peer_limit: config.peer_limit,
             players: config.players,
             started: config.started,
@@ -113,9 +116,10 @@ impl Drop for ControlServer {
 }
 
 struct ControlState {
-    server_name: String,
+    server_name: Arc<Mutex<String>>,
     port: u16,
-    peer_limit: usize,
+    protocol: u16,
+    peer_limit: Arc<AtomicUsize>,
     players: Arc<Mutex<Vec<ControlPlayer>>>,
     started: Instant,
     shutdown: Arc<AtomicBool>,
@@ -155,9 +159,6 @@ fn session(stream: UnixStream, state: Arc<ControlState>) {
             Ok(_) => {}
         }
         let request = line.trim_end_matches(['\r', '\n']);
-        if request.is_empty() {
-            continue;
-        }
         if request == "attach" {
             if !attached {
                 attached = true;
@@ -192,10 +193,10 @@ fn session(stream: UnixStream, state: Arc<ControlState>) {
             let _ = writer.flush();
             continue;
         };
-        let command = command.trim_start_matches('/');
+        let command = command.trim();
         let root = command.split_whitespace().next().unwrap_or("");
         info!("[basisctl] a local client ran {root}");
-        let (code, lines) = execute(command.trim(), &state);
+        let (code, lines) = execute(command, &state);
         let mut writer = writer.lock().unwrap_or_else(|e| e.into_inner());
         for line in lines {
             let _ = writeln!(writer, "{line}");
@@ -210,9 +211,10 @@ fn session(stream: UnixStream, state: Arc<ControlState>) {
 }
 
 fn execute(command: &str, state: &ControlState) -> (i32, Vec<String>) {
-    let command = command.trim_start_matches('/');
-    match command.split_whitespace().next().unwrap_or("") {
-        "status" => {
+    let root = command.split_whitespace().next().unwrap_or("");
+    match root.to_lowercase().as_str() {
+        "/status" => {
+            let name = state.server_name.lock().map(|name| name.clone());
             let online = state.players.lock().map(|p| p.len()).unwrap_or(0);
             let uptime = state.started.elapsed().as_secs();
             let days = uptime / 86_400;
@@ -222,16 +224,27 @@ fn execute(command: &str, state: &ControlState) -> (i32, Vec<String>) {
             (
                 0,
                 vec![format!(
-                    "I {}: {online} of {} players, UDP port {}, protocol v59, up {days}d {hours:02}:{minutes:02}:{seconds:02}",
-                    state.server_name, state.peer_limit, state.port
+                    "I {}: {online} of {} players, UDP port {}, protocol v{}, up {days}d {hours:02}:{minutes:02}:{seconds:02}",
+                    name.unwrap_or_default(),
+                    state.peer_limit.load(Ordering::Relaxed),
+                    state.port,
+                    state.protocol,
                 )],
             )
         }
-        "help" => (
+        "/help" => (
             0,
-            vec!["I Commands: status, players, help, shutdown".to_string()],
+            [
+                "I Available commands:",
+                "I /players - Lists all connected players.",
+                "I /status - Shows the current server status.",
+                "I /shutdown - Shuts down the server.",
+                "I /help - Displays all available commands.",
+            ]
+            .map(String::from)
+            .into(),
         ),
-        "players" => {
+        "/players" => {
             let players = state.players.lock().map(|p| p.clone()).unwrap_or_default();
             let mut line = format!("I Connected Player count is {} ", players.len());
             for player in players {
@@ -242,12 +255,15 @@ fn execute(command: &str, state: &ControlState) -> (i32, Vec<String>) {
             }
             (0, vec![line])
         }
-        "shutdown" => {
+        "/shutdown" => {
             state.shutdown.store(true, Ordering::Relaxed);
             (0, vec!["I Shutting down the server...".to_string()])
         }
-        "" => (2, vec!["E Missing command.".to_string()]),
-        other => (2, vec![format!("E Unknown command: {other}")]),
+        "" => (0, Vec::new()),
+        _ => {
+            let reply = "I Unknown command. Type /help for available commands.";
+            (2, vec![reply.to_string()])
+        }
     }
 }
 
@@ -295,9 +311,10 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let server = ControlServer::start(ControlConfig {
             path: path.clone(),
-            server_name: "Basis Server".into(),
+            server_name: Arc::new(Mutex::new("Basis Server".into())),
             port: 4396,
-            peer_limit: 16,
+            protocol: 59,
+            peer_limit: Arc::new(AtomicUsize::new(16)),
             players: Arc::new(Mutex::new(Vec::new())),
             started: Instant::now(),
         })

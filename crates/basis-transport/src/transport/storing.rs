@@ -66,8 +66,8 @@ impl Server {
             Some(_) if !peer.verified || !permitted => Some(Status::Denied),
             Some(_) if peer.storing >= MAX_IN_FLIGHT => Some(Status::Busy),
             Some(storage) => {
-                let ticket = (from, peer.admitted);
-                let queued = storage.submit(ticket, &peer.did, request, limits);
+                let (ticket, address) = (peer.admitted, from.ip());
+                let queued = storage.submit(ticket, address, &peer.did, request, limits);
                 peer.storing += usize::from(queued.is_ok());
                 queued.err()
             }
@@ -95,10 +95,11 @@ impl Server {
         };
         storage.expire(days, now);
         let replies: Vec<_> = std::iter::from_fn(|| storage.next_reply()).collect();
-        for ((addr, admitted), reply) in replies {
-            let peer = self.peers.get_mut(&addr);
-            if let Some(peer) = peer.filter(|peer| peer.admitted == admitted) {
+        for (admitted, reply) in replies {
+            let mut peers = self.peers.values_mut();
+            if let Some(peer) = peers.find(|peer| peer.authenticated && peer.admitted == admitted) {
                 peer.storing -= 1;
+                let addr = peer.endpoint;
                 self.answer_storage(addr, &reply);
             }
         }
@@ -139,6 +140,21 @@ mod tests {
         assert_eq!(ask(&mut server, alice), Status::Denied as u8);
         server.storage = None;
         assert_eq!(ask(&mut server, alice), Status::Unavailable as u8);
+    }
+
+    #[test]
+    fn answers_follow_a_player_to_a_new_address() {
+        let (mut server, _, alice, _) = server_with_players();
+        server.handle_storage(alice, &GET);
+        let elsewhere: SocketAddr = "192.0.2.7:9".parse().unwrap();
+        server.handle_datagram(&moved(0, 0, 2), elsewhere).unwrap();
+        assert_eq!(server.player(2), Some(elsewhere));
+        let started = Instant::now();
+        while server.peers[&elsewhere].storing > 0 {
+            assert!(started.elapsed() < Duration::from_secs(10));
+            server.update_storage(Instant::now());
+        }
+        assert_eq!(sent_on(&server, elsewhere, STORAGE_CHANNEL).len(), 1);
     }
 
     #[test]

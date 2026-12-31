@@ -554,8 +554,8 @@ impl Budget {
 
 // ---- the service
 
-/// Whom an answer is for; given back with it.
-pub type Ticket = (std::net::SocketAddr, u64);
+/// Whom an answer is for; given back with it. Not an address: that may change meanwhile.
+pub type Ticket = u64;
 
 enum Work {
     Request {
@@ -644,6 +644,7 @@ impl Storage {
     pub fn submit(
         &mut self,
         ticket: Ticket,
+        address: IpAddr,
         owner: &str,
         request: Request,
         limits: Limits,
@@ -680,7 +681,7 @@ impl Storage {
         let work = Work::Request {
             ticket,
             owner: owner.into(),
-            network: network_of(ticket.0.ip()),
+            network: network_of(address),
             op,
             id: request.id,
             body,
@@ -966,10 +967,6 @@ mod tests {
         w.into_vec()
     }
 
-    fn ticket() -> Ticket {
-        ("10.0.0.1:1".parse().unwrap(), 1)
-    }
-
     /// Status, bytes used and what follows.
     fn ask(
         storage: &mut Storage,
@@ -979,7 +976,7 @@ mod tests {
     ) -> (u8, i32, Vec<u8>) {
         storage.budgets.clear();
         let request = Request::read(message).unwrap();
-        let reply = match storage.submit(ticket(), owner, request, limits) {
+        let reply = match storage.submit(1, [10, 0, 0, 1].into(), owner, request, limits) {
             Ok(()) => storage.replies.recv().unwrap().1,
             Err(status) => refusal(Op::Get, 9, status, 0),
         };
@@ -1070,7 +1067,7 @@ mod tests {
         let mut storage = Storage::open("memory", Path::new("")).unwrap();
         let mut submit = |op| {
             let request = Request::read(&request(op, "s", "k", &[])).unwrap();
-            storage.submit(ticket(), "a", request, LIMITS)
+            storage.submit(1, [10, 0, 0, 1].into(), "a", request, LIMITS)
         };
         for _ in 0..10 {
             assert_eq!(submit(Op::Set), Ok(()));
