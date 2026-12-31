@@ -2,6 +2,7 @@
 //! server. A port of C# `BasisAvatarHostLedger`. Pieces fetched from their owner are kept for the
 //! next one who asks.
 
+use crate::bucket::Bucket;
 use basis_clock::Instant;
 use basis_wire::Writer;
 use std::collections::{HashMap, VecDeque};
@@ -94,7 +95,7 @@ pub struct Hosting {
     fetches: HashMap<u32, Fetch>,
     in_flight: i64,
     last_fetch: u32,
-    budgets: HashMap<u16, (f64, Instant)>,
+    budgets: HashMap<u16, Bucket>,
     /// Pieces on their way to a player, by the number of their request.
     streams: HashMap<(u16, u32), VecDeque<Piece>>,
     out: Vec<(u16, Vec<u8>)>,
@@ -398,17 +399,10 @@ impl Hosting {
             return true;
         }
         let (now, most) = (Instant::now(), per_minute as f64);
-        let (tokens, last) = self.budgets.get(&player).copied().unwrap_or((most, now));
-        let gained = now.duration_since(last).as_secs_f64() * most / 60.0;
-        let tokens = (tokens + gained).min(most);
-        let enough = tokens >= f64::from(bytes);
-        let left = if enough {
-            tokens - f64::from(bytes)
-        } else {
-            tokens
-        };
-        self.budgets.insert(player, (left, now));
-        enough
+        let bucket = self.budgets.entry(player);
+        let bucket = bucket.or_insert(Bucket::new(most, now));
+        let bucket = bucket.refill(most, now, |seconds| seconds * most / 60.0);
+        bucket.take(f64::from(bytes))
     }
 
     fn store(&mut self, range: Range, data: Vec<u8>, cache_bytes: i64) {

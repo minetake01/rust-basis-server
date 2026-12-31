@@ -421,10 +421,8 @@ impl Server {
                 return Ok(());
             }
             let (change, _) = read_avatar_change(&mut r)?;
-            let bypass = basis_permissions::NODE_RESOURCE_LOCK_BYPASS_AVATAR;
-            if self.config.avatars_locked && !self.may(from, bypass) {
-                let reply = "Avatar loading is currently disabled by an admin.";
-                self.send_back(from, reply);
+            if let Some(refusal) = self.load_refusal(from, Content::Avatar) {
+                self.send_back(from, &refusal);
                 return Ok(());
             }
             w.put_bytes(&change);

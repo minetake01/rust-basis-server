@@ -1,13 +1,9 @@
 //! C#-compatible permissions.xml model and first-boot admin seeding.
 
+pub mod nodes;
 pub mod store;
 
-pub use store::{
-    EffectivePermissions, Names, PermissionGroup, PermissionStore, PermissionUser, NODE_ALL,
-    NODE_CHAT_LOCK_BYPASS, NODE_HELP, NODE_RESOURCE_LOCK_BYPASS_AVATAR,
-    NODE_RESOURCE_LOCK_BYPASS_PROP, NODE_RESOURCE_LOCK_BYPASS_SERVER,
-    NODE_RESOURCE_LOCK_BYPASS_WORLD, NODE_VOICE_LOCK_BYPASS,
-};
+pub use store::{EffectivePermissions, Names, PermissionGroup, PermissionStore, PermissionUser};
 
 use std::path::Path;
 
@@ -62,7 +58,7 @@ mod tests {
         assert!(text.contains("<SeededDefaults>"));
         let store = PermissionStore::load(&path).unwrap();
         let admin = store.effective("did:key:a");
-        assert!(admin.has(NODE_ALL));
+        assert!(admin.has(nodes::ALL));
         assert!(admin.has("basis.resource.load.world"));
         assert!(admin.has("basis.resource.load.prop"));
         assert_eq!(seed_first_admins(&path, &["did:key:c"]).unwrap(), 0);

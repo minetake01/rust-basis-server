@@ -3,7 +3,6 @@
 //! `BasisServerHandleEvents`, `BasisNetworkChat` and `BasisServerMessageRegistry`.
 
 use super::*;
-use relays::SEQUENCED;
 
 const SHUTTER: u8 = 0;
 const COUNTDOWN: u8 = 1;
@@ -16,7 +15,7 @@ const ERROR_REPORT: u8 = 7;
 const RECORD_REQUEST: u8 = 8;
 const RECORD_CONSENT: u8 = 9;
 const JIGGLE_GRAB: u8 = 10;
-const CAMERA_PUCK: u8 = 11;
+pub(super) const CAMERA_PUCK: u8 = 11;
 
 /// Grabs further away than this from a player are none of their business.
 const GRAB_RELEVANCE_METERS: f32 = 64.0;
@@ -228,8 +227,11 @@ impl Server {
     /// C# `IsVoiceBlockedFor`: muted, or the voice lock is on and the player cannot bypass it.
     fn is_voice_blocked(&self, from: SocketAddr) -> bool {
         self.is_verified(from) && self.mutes.is_voice_muted(&self.peers[&from].did)
-            || self.config.voice_chat_locked
-                && !self.may(from, basis_permissions::NODE_VOICE_LOCK_BYPASS)
+            || self.is_locked_for(
+                self.config.voice_chat_locked,
+                self.peers[&from].id,
+                nodes::BYPASS_VOICE_LOCK,
+            )
     }
 
     pub(super) fn handle_voice(&mut self, from: SocketAddr, payload: &[u8]) -> Result<(), String> {
@@ -260,7 +262,7 @@ impl Server {
         }
         let (sequence, silence, frame) = parse_voice(payload)?;
         let message = build_announce_voice(id, sequence, silence, &frame);
-        self.broadcast_as(from, ANNOUNCE_VOICE_CHANNEL, &message, relays::UNRELIABLE);
+        self.broadcast_as(from, ANNOUNCE_VOICE_CHANNEL, &message, UNRELIABLE);
         Ok(())
     }
 
@@ -268,8 +270,11 @@ impl Server {
 
     fn is_chat_blocked(&self, from: SocketAddr) -> bool {
         self.is_verified(from) && self.mutes.is_text_muted(&self.peers[&from].did)
-            || self.config.text_chat_locked
-                && !self.may(from, basis_permissions::NODE_CHAT_LOCK_BYPASS)
+            || self.is_locked_for(
+                self.config.text_chat_locked,
+                self.peers[&from].id,
+                nodes::BYPASS_CHAT_LOCK,
+            )
     }
 
     pub(super) fn handle_chat(&mut self, from: SocketAddr, payload: &[u8]) -> Result<(), String> {
@@ -287,9 +292,10 @@ impl Server {
 
     pub(super) fn handle_p2p(&mut self, from: SocketAddr, payload: &[u8]) -> Result<(), String> {
         let signal = basis_p2p::Signal::parse(payload)?;
-        let may_request = !self.config.direct_connect_locked || self.may(from, admin::GLOBAL_LOCK);
         let here: HashSet<u16> = self.players().iter().map(|(id, _)| *id).collect();
         let id = self.peers[&from].id;
+        let locked = self.config.direct_connect_locked;
+        let may_request = !self.is_locked_for(locked, id, nodes::GLOBAL_LOCK);
         let is_here = |player| here.contains(&player);
         let out = self.p2p.handle(id, signal, may_request, is_here);
         self.send_signals(out);
@@ -392,7 +398,7 @@ impl Server {
         from: SocketAddr,
         payload: &[u8],
     ) -> Result<(), String> {
-        if !self.may(from, "basis.server.stats") {
+        if !self.may(from, nodes::STATISTICS) {
             return Ok(());
         }
         self.traffic.recording = Reader::new(payload).get_bool()?;

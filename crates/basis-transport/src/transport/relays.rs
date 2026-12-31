@@ -1,30 +1,20 @@
-//! Scene and avatar data, picture-in-picture cameras, shared content and static objects:
+//! Scene and avatar data, picture-in-picture cameras and shared content:
 //! ports of C# `BasisNetworkingGeneric`, `BasisNetworkPIPCamera`,
 //! `BasisNetworkHandleCameraPuckShare` and `BasisNetworkContentShare`.
 
 use super::*;
 use basis_protocol::share::*;
 
-/// LiteNetLib `DeliveryMethod` values.
-pub(super) const RELIABLE_UNORDERED: u8 = 0;
-pub(super) const SEQUENCED: u8 = 1;
-pub(super) const RELIABLE_ORDERED: u8 = 2;
-pub(super) const UNRELIABLE: u8 = 4;
-
-const EVENT_PUCK_SHARE: u8 = 11;
 const PUCK_SHARED: u8 = 0;
 const PUCK_MOVE: u8 = 1;
 const PUCK_RELEASE: u8 = 2;
 /// Position and rotation: seven floats, relayed unread.
 const POSE_BYTES: usize = 28;
-const CAPABILITY_DIRECT_CAMERA: u8 = 4;
 
 /// Bytes a sender may have fanned out: two seconds' worth of the allowed rate. One wide relay may
 /// overdraw it: requiring the whole charge to fit would stop that sender forever.
 #[derive(Default)]
-pub(super) struct Egress {
-    state: Option<(f64, Instant)>,
-}
+pub(super) struct Egress(Option<Bucket>);
 
 impl Egress {
     /// `megabits` per second; zero or less means no limit.
@@ -34,19 +24,9 @@ impl Egress {
         }
         let rate = megabits * 125_000.0;
         let burst = rate * 2.0;
-        let (tokens, last) = self.state.unwrap_or((burst, now));
-        let elapsed = now.duration_since(last).as_secs_f64();
-        let tokens = (tokens + elapsed * rate).min(burst);
-        let allowed = tokens > 0.0;
-        self.state = Some((
-            if allowed {
-                tokens - bytes as f64
-            } else {
-                tokens
-            },
-            now,
-        ));
-        allowed
+        let bucket = self.0.get_or_insert(Bucket::new(burst, now));
+        let bucket = bucket.refill(burst, now, |seconds| seconds * rate);
+        bucket.overdraw(bytes as f64)
     }
 }
 
@@ -80,7 +60,7 @@ fn camera_state(owner: u16, pose: Option<&[u8]>) -> Vec<u8> {
 
 fn puck_event(op: u8, player: u16, body: &[u8]) -> Vec<u8> {
     let mut w = Writer::new();
-    w.put_u8(EVENT_PUCK_SHARE);
+    w.put_u8(events::CAMERA_PUCK);
     w.put_u8(op);
     w.put_u16(player);
     w.put_bytes(body);
@@ -238,7 +218,7 @@ impl Server {
             .values()
             .filter(|peer| peer.authenticated)
             .filter_map(|peer| {
-                let direct = peer.capabilities & CAPABILITY_DIRECT_CAMERA != 0;
+                let direct = peer.capabilities & capability::DIRECT_CAMERA != 0;
                 Some((peer.id, peer.endpoint, peer.position?, direct))
             })
             .collect();
@@ -369,36 +349,8 @@ impl Server {
         Ok(())
     }
 
-    /// Name of the item type if an admin has locked it for this player.
-    fn locked_item(&self, from: SocketAddr, kind: u8) -> Option<&'static str> {
-        let (locked, node, name) = match kind {
-            SHARE_AVATAR => (
-                self.config.avatars_locked,
-                basis_permissions::NODE_RESOURCE_LOCK_BYPASS_AVATAR,
-                "Avatar",
-            ),
-            SHARE_PROP => (
-                self.config.props_locked,
-                basis_permissions::NODE_RESOURCE_LOCK_BYPASS_PROP,
-                "Prop",
-            ),
-            SHARE_WORLD => (
-                self.config.worlds_locked,
-                basis_permissions::NODE_RESOURCE_LOCK_BYPASS_WORLD,
-                "World",
-            ),
-            SHARE_SERVER => (
-                self.config.servers_locked,
-                basis_permissions::NODE_RESOURCE_LOCK_BYPASS_SERVER,
-                "Server share",
-            ),
-            _ => return None,
-        };
-        (locked && !self.may(from, node)).then_some(name)
-    }
-
     fn handle_share_drop(&mut self, from: SocketAddr, share: &ContentShare) {
-        if !self.may(from, "basis.contentshare.create") {
+        if !self.may(from, nodes::CREATE_SHARE) {
             return;
         }
         let refused = |why: &str| {
@@ -416,11 +368,9 @@ impl Server {
         }
         let mut portal = None;
         if share.kind == SHARE_PORTAL {
-            if !self.may(from, "basis.contentshare.portal") {
-                {
-                    self.send_back(from, "You do not have permission to drop portals.");
-                    return;
-                }
+            if !self.may(from, nodes::CREATE_PORTAL) {
+                self.send_back(from, "You do not have permission to drop portals.");
+                return;
             }
             portal = portal_lifetime(&share.password);
             if portal.is_none()
@@ -450,14 +400,18 @@ impl Server {
         if !readable {
             return refused("unreadable payload");
         }
-        if let Some(name) = kinds.iter().find_map(|kind| self.locked_item(from, *kind)) {
-            let message = format!("{name} loading is currently disabled by an admin.");
-            {
-                self.send_back(from, &message);
-                return;
-            }
+        let locked = |kind: &u8| match *kind {
+            SHARE_AVATAR => self.load_refusal(from, Content::Avatar),
+            SHARE_PROP => self.load_refusal(from, Content::Prop),
+            SHARE_WORLD => self.load_refusal(from, Content::World),
+            SHARE_SERVER => self.load_refusal(from, Content::Server),
+            _ => None,
+        };
+        if let Some(refusal) = kinds.iter().find_map(locked) {
+            self.send_back(from, &refusal);
+            return;
         }
-        let protected = self.may(from, "basis.protection");
+        let protected = self.may(from, nodes::PROTECTION);
         let peer = &self.peers[&from];
         let active = |s: &&Sphere| s.left.is_none() && s.sharer == peer.id;
         if self.spheres.values().filter(active).count() >= self.config.max_spheres.max(0) as usize {
@@ -487,36 +441,28 @@ impl Server {
         let Some(sphere) = self.spheres.get(id) else {
             // Only the requester still shows it.
             let cleanup = build_share_cleanup(requester, id);
-            {
-                self.send_reliable(from, CONTENT_SHARE_CHANNEL, &cleanup);
-                return;
-            }
+            self.send_reliable(from, CONTENT_SHARE_CHANNEL, &cleanup);
+            return;
         };
-        if !self.may(from, "basis.contentshare.delete") {
-            {
-                self.send_back(from, "You do not have permission to remove shared content.");
-                return;
-            }
+        if !self.may(from, nodes::DELETE_SHARE) {
+            self.send_back(from, "You do not have permission to remove shared content.");
+            return;
         }
         let is_sharer = sphere.left.is_none() && sphere.sharer == requester;
-        if !is_sharer && !self.may(from, "basis.protection") {
+        if !is_sharer && !self.may(from, nodes::PROTECTION) {
             if sphere.protected {
-                {
-                    self.send_back(
+                self.send_back(
                     from,
                     "This was shared by a protected player, so only they or a moderator can remove it.",
                 );
-                    return;
-                }
+                return;
             }
             if self.config.content_removal_locked {
-                {
-                    self.send_back(
+                self.send_back(
                     from,
                     "An admin has locked removing other players' content, so only the player who shared this can remove it.",
                 );
-                    return;
-                }
+                return;
             }
         }
         self.remove_sphere(id, requester);

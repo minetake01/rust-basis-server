@@ -37,8 +37,7 @@ impl Server {
     }
 
     fn may_despite(&self, locked: bool, player: u16) -> bool {
-        let addr = self.player(player);
-        !locked || addr.is_some_and(|addr| self.may(addr, admin::GLOBAL_LOCK))
+        !self.is_locked_for(locked, player, nodes::GLOBAL_LOCK)
     }
 
     fn may_host(&self, player: u16) -> bool {
@@ -186,13 +185,9 @@ impl Server {
             self.send_plugin(player, &message);
         }
         loop {
-            let peers = self.peers.values().filter(|peer| peer.authenticated);
-            let lane = PLUGIN_RELIABLE_CHANNEL * 4 + RELIABLE_ORDERED;
-            let waiting = |peer: &Peer| peer.senders.get(&lane).map_or(0, Sender::waiting);
-            let free: HashSet<u16> = peers
-                .filter(|peer| waiting(peer) < MAX_QUEUED)
-                .map(|peer| peer.id)
-                .collect();
+            let players = self.players().into_iter().map(|(id, _)| id);
+            let waiting = |id| self.waiting(id, PLUGIN_RELIABLE_CHANNEL, RELIABLE_ORDERED);
+            let free: HashSet<u16> = players.filter(|id| waiting(*id) < MAX_QUEUED).collect();
             let pieces = self.hosting.pump(|player| free.contains(&player));
             if pieces.is_empty() {
                 return;

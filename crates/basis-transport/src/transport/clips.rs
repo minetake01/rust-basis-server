@@ -107,7 +107,7 @@ pub(super) struct Clips {
     /// Players who have asked what there is.
     ready: HashSet<u16>,
     folder: Option<PathBuf>,
-    budget: Option<(f64, Instant)>,
+    allowance: Option<Bucket>,
 }
 
 impl Clips {
@@ -190,7 +190,7 @@ pub(super) fn is_for_server(sender: u16, recipients: &[u16]) -> bool {
 impl Server {
     pub(super) fn is_blocked_clip(&self, from: SocketAddr, payload: &[u8]) -> bool {
         let is_data = matches!(payload.first(), Some(&(OFFER | CHUNK)));
-        is_data && self.config.video_clips_locked && !self.may(from, admin::GLOBAL_LOCK)
+        is_data && !self.may_share_clips(self.peers[&from].id)
     }
 
     fn keeps_clips(&self) -> bool {
@@ -198,9 +198,7 @@ impl Server {
     }
 
     fn may_share_clips(&self, owner: u16) -> bool {
-        let addr = self.player(owner);
-        !self.config.video_clips_locked
-            || addr.is_some_and(|addr| self.may(addr, admin::GLOBAL_LOCK))
+        !self.is_locked_for(self.config.video_clips_locked, owner, nodes::GLOBAL_LOCK)
     }
 
     /// Looks at a message about clips that is being passed on.
@@ -406,18 +404,18 @@ impl Server {
     /// Sends chunks in turn, as fast as the setting and each connection allow.
     pub(super) fn update_clips(&mut self, now: Instant) {
         if self.clips.deliveries.is_empty() {
-            self.clips.budget = None;
+            self.clips.allowance = None;
             return;
         }
         let rate = f64::from(self.config.clip_cache_serve_megabytes.max(0)) * MEGABYTE as f64;
-        let (before, at) = self.clips.budget.unwrap_or((0.0, now));
-        let gained = now.duration_since(at).as_secs_f64() * rate;
-        let mut tokens = match rate {
-            0.0 => f64::MAX,
-            _ => (before + gained).min(rate / 4.0),
-        };
+        let mut allowance = self.clips.allowance.unwrap_or(Bucket::new(0.0, now));
+        if rate == 0.0 {
+            allowance = Bucket::new(f64::MAX, now);
+        } else {
+            allowance.refill(rate / 4.0, now, |seconds| seconds * rate);
+        }
         let mut idle = 0;
-        while tokens > 0.0 && idle < self.clips.deliveries.len() {
+        while allowance.left() > 0.0 && idle < self.clips.deliveries.len() {
             let Some(mut delivery) = self.clips.deliveries.pop_front() else {
                 break;
             };
@@ -450,7 +448,7 @@ impl Server {
             let owner = clip.owner;
             match clip.read(&id, index) {
                 Ok(message) => {
-                    tokens -= message.len() as f64;
+                    allowance.charge(message.len() as f64);
                     self.send_media(player, SHARE_ID, owner, message);
                 }
                 Err(e) => {
@@ -459,7 +457,7 @@ impl Server {
                 }
             }
         }
-        self.clips.budget = Some((tokens, now));
+        self.clips.allowance = Some(allowance);
     }
 
     /// What a player shared goes with them, or to `heir`.

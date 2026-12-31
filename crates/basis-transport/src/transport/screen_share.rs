@@ -46,7 +46,7 @@ const AUDIO_LANE: u8 = 63;
 
 /// Bytes a stream may use: two seconds' worth of the allowed rate.
 #[derive(Default)]
-struct Budget(Option<(f64, Instant)>);
+struct Budget(Option<Bucket>);
 
 impl Budget {
     /// `rate` in bytes per second; zero or less means no limit.
@@ -54,14 +54,10 @@ impl Budget {
         if rate <= 0.0 {
             return true;
         }
-        let ceiling = rate * 2.0;
-        let (tokens, last) = self.0.unwrap_or((ceiling, now));
-        let tokens = tokens + rate * now.duration_since(last).as_secs_f64();
-        let left = tokens.min(ceiling) - bytes as f64;
-        let enough = left >= 0.0;
-        let kept = if enough { left } else { left + bytes as f64 };
-        self.0 = Some((kept, now));
-        enough
+        let burst = rate * 2.0;
+        let bucket = self.0.get_or_insert(Bucket::new(burst, now));
+        let bucket = bucket.refill(burst, now, |seconds| seconds * rate);
+        bucket.take(bytes as f64)
     }
 }
 
@@ -206,7 +202,7 @@ impl Server {
                 }
             }
             Ok(LOCK) => {
-                if let (Ok(locked), true) = (r.get_bool(), self.may(from, admin::GLOBAL_LOCK)) {
+                if let (Ok(locked), true) = (r.get_bool(), self.may(from, nodes::GLOBAL_LOCK)) {
                     self.lock_screens(locked);
                 }
             }
@@ -220,9 +216,9 @@ impl Server {
         let full = most > 0 && self.screens.len() >= most as usize;
         let reason = if info.is_none() || pose.is_none() {
             INVALID
-        } else if !self.may(from, "basis.screenshare") {
+        } else if !self.may(from, nodes::SHARE_SCREEN) {
             NO_PERMISSION
-        } else if self.config.screen_share_locked && !self.may(from, admin::GLOBAL_LOCK) {
+        } else if self.is_locked_for(self.config.screen_share_locked, sender, nodes::GLOBAL_LOCK) {
             LOCKED
         } else if full && !self.screens.contains_key(&sender) {
             TOO_MANY
@@ -325,8 +321,7 @@ impl Server {
         self.tell_all_but(None, &control(POLICY, &[u8::from(locked)]));
         if locked {
             for sharer in self.screens.keys().copied().collect::<Vec<_>>() {
-                let addr = self.player(sharer);
-                if !addr.is_some_and(|addr| self.may(addr, admin::GLOBAL_LOCK)) {
+                if self.is_locked_for(true, sharer, nodes::GLOBAL_LOCK) {
                     self.refuse_screen(sharer, LOCKED);
                     self.end_screen(sharer);
                 }
@@ -335,7 +330,7 @@ impl Server {
         let state = if locked { "DISABLED" } else { "ENABLED" };
         let notice = format!("Screen sharing has been globally {state} by an admin.");
         info!("{notice}");
-        let notice = build_admin_text(ADMIN_MESSAGE_ALL, &notice);
+        let notice = admin::text(admin::Mode::MessageAll, &notice);
         self.broadcast_reliable_all(ADMIN_CHANNEL, &notice);
     }
 
@@ -383,18 +378,11 @@ impl Server {
 
     /// Packets of screens still waiting to be sent to a player.
     fn screen_backlog(&self, player: u16) -> usize {
-        let Some(peer) = self.player(player).and_then(|addr| self.peers.get(&addr)) else {
-            return 0;
-        };
-        let waiting = |lane: u8, delivery: u8| {
-            let sender = peer.senders.get(&(lane * 4 + delivery));
-            sender.map_or(0, Sender::waiting)
-        };
         let video = VIDEO_LANES.iter();
         video
-            .map(|lane| waiting(*lane, relays::RELIABLE_UNORDERED))
+            .map(|channel| self.waiting(player, *channel, RELIABLE_UNORDERED))
             .sum::<usize>()
-            + waiting(AUDIO_LANE, RELIABLE_ORDERED)
+            + self.waiting(player, AUDIO_LANE, RELIABLE_ORDERED)
     }
 
     pub(super) fn handle_screen_media(&mut self, from: SocketAddr, body: &[u8]) {
@@ -472,7 +460,7 @@ impl Server {
         } else {
             session.dropping = false;
             let lane = VIDEO_LANES[usize::from(chunk.index) % VIDEO_LANES.len()];
-            (lane, relays::RELIABLE_UNORDERED)
+            (lane, RELIABLE_UNORDERED)
         };
         let ids = [MEDIA_ID.to_le_bytes(), sharer.to_le_bytes()].concat();
         let message = [&ids[..], body].concat();
@@ -689,13 +677,13 @@ mod tests {
         start(&mut server, alice);
         say(&mut server, bob, WATCH, &[2, 0, 1]);
         let session = server.screens.get_mut(&2).unwrap();
-        session.ingress = Budget(Some((30.0, Instant::now())));
+        session.ingress = Budget(Some(Bucket::new(30.0, Instant::now())));
         server
             .handle_plugin_message(alice, &frame(1, true, 0, 1))
             .unwrap();
         server.config.screen_share_max_kbps = 500;
         let session = server.screens.get_mut(&2).unwrap();
-        session.ingress = Budget(Some((-1e6, Instant::now())));
+        session.ingress = Budget(Some(Bucket::new(-1e6, Instant::now())));
         session.key_requested = None;
         drain_outbox(&server);
         for index in [0, 1] {

@@ -15,9 +15,25 @@ const FRAGMENTED: u8 = 0x80;
 /// `(WINDOW - 1) / 8 + 2`: LiteNetLib sends one byte more than the window needs.
 const ACK_BYTES: usize = 17;
 
-const UNORDERED: u8 = 0;
-const SEQUENCED: u8 = 1;
-const ORDERED: u8 = 2;
+/// LiteNetLib `DeliveryMethod`.
+pub mod delivery {
+    pub const RELIABLE_UNORDERED: u8 = 0;
+    pub const SEQUENCED: u8 = 1;
+    pub const RELIABLE_ORDERED: u8 = 2;
+    pub const RELIABLE_SEQUENCED: u8 = 3;
+    pub const UNRELIABLE: u8 = 4;
+}
+use delivery::{RELIABLE_ORDERED as ORDERED, RELIABLE_UNORDERED as UNORDERED, SEQUENCED};
+
+/// The number packets carry for a channel and one of the reliable methods or `SEQUENCED`.
+pub fn lane(channel: u8, delivery: u8) -> u8 {
+    channel * 4 + delivery
+}
+
+/// The channel and the method of a [`lane`].
+pub fn split_lane(lane: u8) -> (u8, u8) {
+    (lane / 4, lane % 4)
+}
 
 const MAX_FRAGMENT_SETS: usize = 64 * 64 * 2;
 const FRAGMENT_STALE: Duration = Duration::from_secs(30);
@@ -59,7 +75,7 @@ pub struct Receiver {
 impl Receiver {
     pub fn new(channel_id: u8) -> Self {
         Self {
-            delivery: channel_id & 3,
+            delivery: split_lane(channel_id).1,
             next: 0,
             window_start: 0,
             acks: [0; ACK_BYTES],
@@ -151,7 +167,7 @@ pub struct Sender {
 impl Sender {
     pub fn new(channel_id: u8) -> Self {
         Self {
-            delivery: channel_id & 3,
+            delivery: split_lane(channel_id).1,
             next: 0,
             in_flight: VecDeque::new(),
             queue: VecDeque::new(),

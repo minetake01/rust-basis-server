@@ -94,8 +94,7 @@ impl Image {
 /// Messages on their way to a player who asked for pictures, and what they may still use.
 struct Replay {
     messages: VecDeque<(u16, Vec<u8>)>,
-    tokens: f64,
-    at: Instant,
+    allowance: Bucket,
 }
 
 #[derive(Default)]
@@ -188,7 +187,8 @@ impl Server {
     }
 
     fn may_not_animate(&self, addr: SocketAddr) -> bool {
-        self.config.gifs_locked && !self.may(addr, admin::GLOBAL_LOCK)
+        let player = self.peers[&addr].id;
+        self.is_locked_for(self.config.gifs_locked, player, nodes::GLOBAL_LOCK)
     }
 
     /// Looks at a message about pictures that is being passed on.
@@ -445,14 +445,13 @@ impl Server {
     }
 
     fn queue_images(&mut self, player: u16, messages: Vec<(u16, Vec<u8>)>) {
-        let (tokens, at) = (self.image_rate() * 2.0, Instant::now());
+        let (burst, now) = (self.image_rate() * 2.0, Instant::now());
         let replay = self.images.replays.entry(player).or_insert(Replay {
             messages: VecDeque::new(),
-            tokens,
-            at,
+            allowance: Bucket::new(burst, now),
         });
         replay.messages.extend(messages);
-        self.update_images(at);
+        self.update_images(now);
     }
 
     /// Sends queued pictures as fast as the setting and each connection allow.
@@ -463,14 +462,15 @@ impl Server {
         let rate = self.image_rate();
         let mut replays = std::mem::take(&mut self.images.replays);
         replays.retain(|player, replay| {
-            let gained = now.duration_since(replay.at).as_secs_f64() * rate;
-            replay.tokens = (replay.tokens + gained).min(rate * 2.0);
-            replay.at = now;
-            while (replay.tokens > 0.0 || rate <= 0.0) && self.media_backlog(*player) < MAX_QUEUED {
+            let allowance = &mut replay.allowance;
+            allowance.refill(rate * 2.0, now, |seconds| seconds * rate);
+            while (allowance.left() > 0.0 || rate <= 0.0)
+                && self.media_backlog(*player) < MAX_QUEUED
+            {
                 let Some((owner, message)) = replay.messages.pop_front() else {
                     break;
                 };
-                replay.tokens -= message.len() as f64;
+                allowance.charge(message.len() as f64);
                 self.send_media(*player, SHARE_ID, owner, message);
             }
             !replay.messages.is_empty()
@@ -535,10 +535,7 @@ impl Server {
 
     /// Packets of shared media still waiting to be sent to a player.
     pub(super) fn media_backlog(&self, player: u16) -> usize {
-        let peer = self.player(player).and_then(|addr| self.peers.get(&addr));
-        let lane = DIRECT_SCENE_CHANNEL * 4 + RELIABLE_ORDERED;
-        peer.and_then(|peer| peer.senders.get(&lane))
-            .map_or(0, Sender::waiting)
+        self.waiting(player, DIRECT_SCENE_CHANNEL, RELIABLE_ORDERED)
     }
 
     pub(super) fn set_media_persistence(&mut self, from: SocketAddr, keep: bool) {

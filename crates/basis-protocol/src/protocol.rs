@@ -47,8 +47,6 @@ pub const DIRECT_SCENE_CHANNEL: u8 = 57;
 pub const DIRECT_AVATAR_CHANNEL: u8 = 59;
 pub const ADMIN_CHANNEL: u8 = 34;
 pub const SERVER_LIBRARY_CHANNEL: u8 = 53;
-pub const ADMIN_MESSAGE_PLAYER: u8 = 3;
-pub const ADMIN_MESSAGE_ALL: u8 = 4;
 
 pub const LOAD_RESOURCE_CHANNEL: u8 = 25;
 pub const UNLOAD_RESOURCE_CHANNEL: u8 = 26;
@@ -186,6 +184,13 @@ pub fn read_application(r: &mut Reader<'_>) -> WireResult<(String, String)> {
     }
 }
 
+/// What a client can do beyond the protocol version: C# `BasisNetworkVersion.Capability...`.
+pub mod capability {
+    pub const BATCHED_OWNERSHIP: u8 = 1;
+    pub const PROTECTION_SETTINGS: u8 = 2;
+    pub const DIRECT_CAMERA: u8 = 4;
+}
+
 /// What a client says about itself after the password.
 #[derive(Debug, Clone)]
 pub struct Login {
@@ -196,7 +201,7 @@ pub struct Login {
     /// C# `ClientAvatarChangeMessage`.
     pub avatar_change: Vec<u8>,
     pub pose: Pose,
-    /// C# `BasisNetworkVersion.ClientCapabilities`.
+    /// Flags of [`capability`].
     pub capabilities: u8,
 }
 
@@ -925,14 +930,6 @@ pub fn build_server_chat(sender: u16, text: &str, sound: bool) -> Vec<u8> {
     w.put_u16(len as u16);
     w.put_bytes(&bytes[..len]);
     w.put_bool(sound);
-    w.into_vec()
-}
-
-/// Admin message whose text was already validated by the REST API (up to 512 characters).
-pub fn build_admin_text(mode: u8, message: &str) -> Vec<u8> {
-    let mut w = Writer::new();
-    w.put_u8(mode);
-    w.put_string(message);
     w.into_vec()
 }
 

@@ -3,6 +3,7 @@
 pub mod allowlist;
 mod avatar_hosting;
 mod bee;
+mod bucket;
 pub mod bundle_queue;
 mod connect_guard;
 pub mod content_keys;

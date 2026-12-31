@@ -12,7 +12,6 @@ const FOLDER: &str = "initialresources";
 /// Misspellings earlier versions used.
 const FORMER_FOLDERS: [&str; 3] = ["initalresources", "initialressources", "intialresources"];
 const EXAMPLE: &str = include_str!("example-resource.xml");
-const SAVE_TO_DISK: &str = "basis.resource.savetodisk";
 const TRANSFORM: [&str; 10] = [
     "PositionX",
     "PositionY",
@@ -159,8 +158,8 @@ impl Server {
         match request.op {
             MODIFY_STATIC => self.set_static(from, request),
             MODIFY_SAVE_TO_DISK | MODIFY_REMOVE_FROM_DISK => {
-                let reply = if !self.may(from, SAVE_TO_DISK) {
-                    format!("No permission: {SAVE_TO_DISK}")
+                let reply = if !self.may(from, nodes::SAVE_TO_DISK) {
+                    format!("No permission: {}", nodes::SAVE_TO_DISK)
                 } else if request.op == MODIFY_SAVE_TO_DISK {
                     self.save_resource(request)
                 } else {
@@ -175,7 +174,7 @@ impl Server {
     }
 
     fn set_static(&mut self, from: SocketAddr, mut request: ModifyResource) {
-        let moderator = self.may(from, admin::PROTECTION);
+        let moderator = self.may(from, nodes::PROTECTION);
         let peer = &self.peers[&from];
         let own = |creator: &str| peer.verified && !peer.did.is_empty() && peer.did == creator;
         let Some(current) = self.resources.get_mut(&request.id) else {

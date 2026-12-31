@@ -221,7 +221,7 @@ impl Server {
             SWAP_CLEAR_ALL => {
                 // Players cannot clear protected objects, and under the removal lock only theirs.
                 let moderator = self.permissions.effective(&load.creator);
-                let moderator = moderator.has(admin::PROTECTION);
+                let moderator = moderator.has(nodes::PROTECTION);
                 let removal_locked = self.config.content_removal_locked;
                 let cleared = self.resource_ids(|other| {
                     let own = other.creator == load.creator;
@@ -318,7 +318,7 @@ impl Server {
 
     fn cancel_download(&mut self, from: SocketAddr, id: &str) -> bool {
         let peer = &self.peers[&from];
-        let moderator = self.may(from, admin::PROTECTION);
+        let moderator = self.may(from, nodes::PROTECTION);
         let may = |creator: &str| {
             peer.verified
                 && !peer.did.is_empty()

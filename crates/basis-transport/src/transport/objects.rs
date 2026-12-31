@@ -34,35 +34,24 @@ impl Server {
             warn!("resources.tooLong" => "Dropped a load request from {uuid} with an id, password or URL over the length limit.");
             return Ok(());
         }
-        let (kind, locked, bypass, node) = match request.mode {
-            0 => (
-                "Prop",
-                c.props_locked,
-                basis_permissions::NODE_RESOURCE_LOCK_BYPASS_PROP,
-                "basis.resource.load.prop",
-            ),
-            1 => (
-                "World",
-                c.worlds_locked,
-                basis_permissions::NODE_RESOURCE_LOCK_BYPASS_WORLD,
-                "basis.resource.load.world",
-            ),
+        let (kind, content, node) = match request.mode {
+            0 => ("Prop", Content::Prop, nodes::LOAD_PROP),
+            1 => ("World", Content::World, nodes::LOAD_WORLD),
             mode => {
                 error!("Missing Mode {mode}");
                 return Ok(());
             }
         };
-        if locked && !self.may(from, bypass) {
+        if let Some(refusal) = self.load_refusal(from, content) {
             info!("{kind} loading is globally disabled. Rejected request from {uuid}");
-            let reply = format!("{kind} loading is currently disabled by an admin.");
-            self.send_back(from, &reply);
+            self.send_back(from, &refusal);
             return Ok(());
         }
         if !self.may(from, node) {
             error!("Invalid Request To Load {kind} From {uuid}");
             return Ok(());
         }
-        let moderator = self.may(from, admin::PROTECTION);
+        let moderator = self.may(from, nodes::PROTECTION);
         // What a client may not decide: the creator is the sender, and only a moderator's object
         // is protected and may persist or be static.
         request.creator = uuid;
@@ -157,14 +146,14 @@ impl Server {
             return false;
         };
         let node = match target.mode {
-            0 => "basis.resource.unload.prop",
-            1 => "basis.resource.unload.world",
+            0 => nodes::UNLOAD_PROP,
+            1 => nodes::UNLOAD_WORLD,
             _ => return false,
         };
         if !self.may(from, node) {
             return false;
         }
-        if self.may(from, admin::PROTECTION) {
+        if self.may(from, nodes::PROTECTION) {
             return true;
         }
         if target.admin_locked {
@@ -314,7 +303,7 @@ impl Server {
     }
 
     fn announce(&mut self, message: &str) {
-        let notice = build_admin_text(ADMIN_MESSAGE_ALL, message);
+        let notice = admin::text(admin::Mode::MessageAll, message);
         self.broadcast_reliable_all(ADMIN_CHANNEL, &notice);
     }
 
@@ -328,9 +317,9 @@ impl Server {
         take: bool,
     ) -> Result<(), String> {
         let node = if take {
-            "basis.ownership.transfer"
+            nodes::TRANSFER_OWNERSHIP
         } else {
-            "basis.ownership.get"
+            nodes::GET_OWNERSHIP
         };
         if !self.may(from, node) || !self.allowed(from, Limit::Ownership) {
             return Ok(());
@@ -369,7 +358,7 @@ impl Server {
         from: SocketAddr,
         payload: &[u8],
     ) -> Result<(), String> {
-        if !self.may(from, "basis.ownership.remove") {
+        if !self.may(from, nodes::REMOVE_OWNERSHIP) {
             return Ok(());
         }
         let (_, object) = parse_ownership(payload)?;

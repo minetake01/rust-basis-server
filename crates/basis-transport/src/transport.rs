@@ -1,6 +1,7 @@
 use crate::allowlist::AllowList;
 use crate::avatar_hosting::{self, Hosting};
 use crate::bee::KeyMaker;
+use crate::bucket::Bucket;
 use crate::bundle_queue::{BundleQueue, Bundling};
 use crate::connect_guard::{self, ConnectGuard};
 use crate::content_keys;
@@ -10,6 +11,7 @@ use crate::moderation::BanStore;
 use crate::mutes::MuteStore;
 use crate::path_mtu::{self, PathMtu};
 use crate::peer_ids::PeerIds;
+use crate::reliable::{delivery::*, lane, split_lane};
 use crate::reliable::{Fragments, Receiver, RoundTrip, Sender};
 use crate::storage::{self, Storage};
 use crate::traffic::Traffic;
@@ -18,6 +20,7 @@ use basis_clock::Instant;
 use basis_config::ServerConfig;
 use basis_health::HealthConfig;
 use basis_logging::{debug, error, info, warn};
+use basis_permissions::nodes;
 use basis_protocol::*;
 use basis_status::Status;
 use basis_wire::{Reader, Writer};
@@ -50,7 +53,6 @@ mod screen_share;
 mod storing;
 
 use login::HEADLESS_DISALLOWED;
-use relays::{RELIABLE_ORDERED, UNRELIABLE};
 
 const PROP_UNRELIABLE: u8 = 0;
 const PROP_CHANNELED: u8 = 1;
@@ -79,15 +81,15 @@ const FRAGMENT_HEADER: usize = 6;
 /// C# `NetworkIntervalPoll`: how often resends, pings and timeouts are looked at.
 const UPDATE_INTERVAL: Duration = Duration::from_millis(15);
 
+/// Answers to queries about the server: per second, and in a row.
+const INFO_RATE: f64 = 100.0;
+const INFO_BURST: f64 = 200.0;
+
 fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
     let dx = a[0] - b[0];
     let dy = a[1] - b[1];
     let dz = a[2] - b[2];
     (dx * dx + dy * dy + dz * dz).sqrt()
-}
-
-fn refill_info_tokens(tokens: f64, last: Instant, now: Instant) -> f64 {
-    (tokens + now.duration_since(last).as_secs_f64() * 100.0).min(200.0)
 }
 
 fn auth_timeout_ms(configured: u64, population: usize) -> u64 {
@@ -144,29 +146,13 @@ impl Limit {
     }
 }
 
-struct TokenBucket {
-    tokens: f32,
-    refilled: Instant,
-}
-
-impl TokenBucket {
-    fn new(burst: f32) -> Self {
-        Self {
-            tokens: burst,
-            refilled: Instant::now(),
-        }
-    }
-
-    fn try_consume(&mut self, rate: f32, burst: f32, now: Instant) -> bool {
-        let elapsed = now.duration_since(self.refilled).as_secs_f32();
-        self.refilled = now;
-        self.tokens = (self.tokens + elapsed * rate).min(burst);
-        let enough = self.tokens >= 1.0;
-        if enough {
-            self.tokens -= 1.0;
-        }
-        enough
-    }
+/// What players load, each kind with a lock of its own.
+#[derive(Debug, Clone, Copy)]
+enum Content {
+    Avatar,
+    Prop,
+    World,
+    Server,
 }
 
 /// Messages a client may send that make no sense before it is told, and before it is dropped.
@@ -208,7 +194,7 @@ struct Peer {
     voice_recipients: Vec<u16>,
     /// Ids of the plugin messages the client wants, once it has said so.
     subscribed: Option<Vec<u16>>,
-    rates: HashMap<Limit, TokenBucket>,
+    rates: HashMap<Limit, Bucket<f32>>,
     scene_egress: relays::Egress,
     avatar_egress: relays::Egress,
     image_egress: relays::Egress,
@@ -468,8 +454,7 @@ pub struct Server {
     telemetry: basis_telemetry::Telemetry,
     control: Option<basis_control::ControlServer>,
     info_last_seen: HashMap<IpAddr, Instant>,
-    info_tokens: f64,
-    info_last_refill: Instant,
+    info_answers: Bucket,
     next_update: Instant,
     /// Test-only capture of outgoing datagrams, so unit tests do not need a real UDP path
     /// (some sandboxes forbid UDP send entirely, which otherwise fails layout tests).
@@ -593,8 +578,7 @@ impl Server {
             telemetry,
             control,
             info_last_seen: HashMap::new(),
-            info_tokens: 200.0,
-            info_last_refill: now,
+            info_answers: Bucket::new(INFO_BURST, now),
             next_update: now,
             config,
             #[cfg(test)]
@@ -1058,12 +1042,10 @@ impl Server {
             self.info_last_seen.clear();
         }
         self.info_last_seen.insert(addr.ip(), now);
-        self.info_tokens = refill_info_tokens(self.info_tokens, self.info_last_refill, now);
-        self.info_last_refill = now;
-        if self.info_tokens < 1.0 {
+        let answers = self.info_answers.refill(INFO_BURST, now, |s| s * INFO_RATE);
+        if !answers.take(1.0) {
             return Ok(());
         }
-        self.info_tokens -= 1.0;
 
         let nonce = u16::from_le_bytes([data[6], data[7]]);
         let online = self.peers.values().filter(|p| p.authenticated).count();
@@ -1112,8 +1094,9 @@ impl Server {
             self.send_ack(addr, sequence, channel_id, &bits);
         }
         // Whoever fails to log in is gone after that; the rest is then ignored.
+        let (channel, delivery) = split_lane(channel_id);
         for message in messages {
-            self.dispatch_app(addr, channel_id / 4, &message, channel_id % 4);
+            self.dispatch_app(addr, channel, &message, delivery);
         }
     }
 
@@ -1257,15 +1240,36 @@ impl Server {
             .is_some_and(|peer| peer.verified && self.permissions.effective(&peer.did).has(node))
     }
 
+    /// Whether an admin has locked something for this player.
+    fn is_locked_for(&self, locked: bool, player: u16, bypass: &str) -> bool {
+        let addr = self.player(player);
+        locked && !addr.is_some_and(|addr| self.may(addr, bypass))
+    }
+
+    /// What to tell a player who may not load this right now because an admin has locked it.
+    fn load_refusal(&self, from: SocketAddr, content: Content) -> Option<String> {
+        let c = &self.config;
+        let (locked, bypass, name) = match content {
+            Content::Avatar => (c.avatars_locked, nodes::BYPASS_AVATAR_LOCK, "Avatar"),
+            Content::Prop => (c.props_locked, nodes::BYPASS_PROP_LOCK, "Prop"),
+            Content::World => (c.worlds_locked, nodes::BYPASS_WORLD_LOCK, "World"),
+            Content::Server => (c.servers_locked, nodes::BYPASS_SERVER_LOCK, "Server share"),
+        };
+        let refused = locked && !self.may(from, bypass);
+        refused.then(|| format!("{name} loading is currently disabled by an admin."))
+    }
+
     /// Counts one use against a rate limit; `false` if there have been too many.
     fn allowed(&mut self, addr: SocketAddr, limit: Limit) -> bool {
         let Some((rate, burst)) = limit.rate(&self.config) else {
             return true;
         };
         self.peers.get_mut(&addr).is_some_and(|peer| {
-            let bucket = peer.rates.entry(limit);
-            let bucket = bucket.or_insert_with(|| TokenBucket::new(burst));
-            bucket.try_consume(rate, burst, Instant::now())
+            let now = Instant::now();
+            let bucket = peer.rates.entry(limit).or_insert(Bucket::new(burst, now));
+            bucket
+                .refill(burst, now, |seconds| seconds * rate)
+                .take(1.0)
         })
     }
 
@@ -1545,6 +1549,13 @@ impl Server {
         self.send_raw(&pkt, addr);
     }
 
+    /// Packets for a player on one lane that have not been sent even once.
+    fn waiting(&self, player: u16, channel: u8, delivery: u8) -> usize {
+        let peer = self.player(player).and_then(|addr| self.peers.get(&addr));
+        let sender = peer.and_then(|peer| peer.senders.get(&lane(channel, delivery)));
+        sender.map_or(0, Sender::waiting)
+    }
+
     fn send_reliable(&mut self, addr: SocketAddr, channel: u8, payload: &[u8]) {
         self.send_as(addr, channel, payload, RELIABLE_ORDERED);
     }
@@ -1589,7 +1600,7 @@ impl Server {
     ) -> Result<(), String> {
         let peer = self.peers.get_mut(&addr).ok_or("peer vanished")?;
         self.traffic.send(channel, payload.len());
-        let channel_id = channel * 4 + ordering;
+        let channel_id = lane(channel, ordering);
         // The sender fills in the sequence once the packet enters its window.
         let header = [
             PROP_CHANNELED | (peer.connection_num << 5),
@@ -1606,7 +1617,7 @@ impl Server {
         if payload.len() <= max_payload {
             sender.push([&header[..], payload].concat());
         } else {
-            if !matches!(ordering, relays::RELIABLE_UNORDERED | 2) {
+            if !matches!(ordering, RELIABLE_UNORDERED | RELIABLE_ORDERED) {
                 return Err(format!("{} bytes cannot be sent sequenced", payload.len()));
             }
             let chunks = payload.chunks(max_payload - FRAGMENT_HEADER);
@@ -1707,23 +1718,6 @@ mod tests {
     }
 
     #[test]
-    fn info_query_bucket_refills_at_csharp_rate_and_caps() {
-        let now = Instant::now();
-        assert_eq!(
-            refill_info_tokens(0.0, now, now + Duration::from_secs(1)),
-            100.0
-        );
-        assert_eq!(
-            refill_info_tokens(150.0, now, now + Duration::from_secs(1)),
-            200.0
-        );
-        assert_eq!(
-            refill_info_tokens(10.0, now, now + Duration::from_secs(10)),
-            200.0
-        );
-    }
-
-    #[test]
     fn auth_timeout_scales_with_population_like_csharp() {
         assert_eq!(auth_timeout_ms(9000, 0), 9000);
         assert_eq!(auth_timeout_ms(9000, 1), 9012);
@@ -1739,12 +1733,12 @@ mod tests {
             let Some((rate, burst)) = limit.rate(config) else {
                 return usize::MAX;
             };
-            let mut bucket = TokenBucket::new(burst);
-            let now = bucket.refilled;
-            let spent = (0..10_000).take_while(|_| bucket.try_consume(rate, burst, now));
-            let spent = spent.count();
-            let refilled = now + Duration::from_secs(1);
-            assert!(rate < 1.0 || bucket.try_consume(rate, burst, refilled));
+            let now = Instant::now();
+            let mut bucket = Bucket::new(burst, now);
+            let spent = (0..10_000).take_while(|_| bucket.take(1.0)).count();
+            let later = now + Duration::from_secs(1);
+            let refilled = bucket.refill(burst, later, |seconds| seconds * rate);
+            assert!(rate < 1.0 || refilled.take(1.0));
             spent
         };
         for (limit, burst) in [
@@ -2185,7 +2179,7 @@ mod tests {
         let payload: Vec<u8> = (0..300_000u32).map(|value| value as u8).collect();
         server.send_reliable(admin, CHAT_CHANNEL, &payload);
         assert!(server
-            .send_ordered(admin, EVENTS_CHANNEL, &payload, relays::SEQUENCED)
+            .send_ordered(admin, EVENTS_CHANNEL, &payload, SEQUENCED)
             .is_err());
         let mut client = Receiver::new(CHAT_CHANNEL * 4 + 2);
         let (mut fragments, mut got) = (Fragments::default(), Vec::new());

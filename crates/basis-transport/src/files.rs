@@ -224,7 +224,7 @@ mod tests {
         let store = Files(&config).permissions();
         for (uuid, all) in [("did:key:admin", true), ("did:key:regular", false)] {
             let rights = store.effective(uuid);
-            assert_eq!(rights.has(basis_permissions::NODE_ALL), all);
+            assert_eq!(rights.has(basis_permissions::nodes::ALL), all);
             assert!(rights.has("basis.resource.load.world"));
             assert!(rights.has("basis.resource.load.prop"));
         }

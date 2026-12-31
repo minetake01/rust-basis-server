@@ -2,6 +2,7 @@
 //! connect cookies in its LiteNetLib. An address may only start so many connections, and while the
 //! server is busy it first has to prove that it receives what is sent to it.
 
+use crate::bucket::Bucket;
 use basis_clock::Instant;
 use basis_config::ServerConfig;
 use hmac::{Hmac, Mac};
@@ -17,8 +18,11 @@ const HOLD: Duration = Duration::from_secs(30);
 /// A cookie is good for one to two of these.
 const LIFETIME: u64 = 30;
 
+/// Whether it is IPv6, and the address or its first half.
+pub type Network = (bool, u64);
+
 /// The network an address belongs to: an IPv6 /64 counts as one.
-pub fn network(ip: IpAddr) -> (bool, u64) {
+pub fn network(ip: IpAddr) -> Network {
     match ip.to_canonical() {
         IpAddr::V4(ip) => (false, u64::from(u32::from(ip))),
         IpAddr::V6(ip) => (true, (u128::from(ip) >> 64) as u64),
@@ -28,8 +32,7 @@ pub fn network(ip: IpAddr) -> (bool, u64) {
 pub struct ConnectGuard {
     secret: [u8; 32],
     started: Instant,
-    /// Attempts left, and when that was counted.
-    attempts: HashMap<(bool, u64), (f64, Instant)>,
+    attempts: HashMap<Network, Bucket>,
     /// Requests in the current second.
     second: (u64, i32),
     checking_until: Option<Instant>,
@@ -105,21 +108,17 @@ impl ConnectGuard {
             return true;
         }
         let burst = f64::from(c.connect_attempt_burst.max(1));
-        let refilled = |(tokens, at): (f64, Instant)| {
-            (tokens + now.duration_since(at).as_secs_f64() * rate).min(burst)
-        };
+        let growth = |seconds| seconds * rate;
         let key = network(ip);
         if self.attempts.len() >= MAX_ADDRESSES && !self.attempts.contains_key(&key) {
-            self.attempts.retain(|_, bucket| refilled(*bucket) < burst);
+            let is_used = |mut bucket: Bucket| bucket.refill(burst, now, growth).left() < burst;
+            self.attempts.retain(|_, bucket| is_used(*bucket));
             if self.attempts.len() >= MAX_ADDRESSES {
                 self.attempts.clear();
             }
         }
-        let tokens = self.attempts.get(&key).map_or(burst, |b| refilled(*b));
-        let admitted = tokens >= 1.0;
-        let left = if admitted { tokens - 1.0 } else { tokens };
-        self.attempts.insert(key, (left, now));
-        admitted
+        let bucket = self.attempts.entry(key).or_insert(Bucket::new(burst, now));
+        bucket.refill(burst, now, growth).take(1.0)
     }
 }
 

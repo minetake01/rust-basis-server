@@ -4,7 +4,6 @@ use super::*;
 use crate::storage::{Limits, Request, Status};
 use basis_files::program_folder;
 
-const USE: &str = "basis.storage.use";
 const MAX_IN_FLIGHT: usize = 16;
 const FOLDER: &str = "storage";
 
@@ -58,7 +57,7 @@ impl Server {
         };
         let (op, id) = (request.op, request.id);
         let limits = self.storage_limits();
-        let permitted = self.may(from, USE) || request.body.is_none();
+        let permitted = self.may(from, nodes::USE_STORAGE) || request.body.is_none();
         let Some(peer) = self.peers.get_mut(&from) else {
             return;
         };
@@ -137,7 +136,9 @@ mod tests {
         assert_eq!(server.peers[&alice].storing, 0);
         server.peers.get_mut(&bob).unwrap().verified = false;
         assert_eq!(ask(&mut server, bob), Status::Denied as u8);
-        server.permissions.set_group_node("default", USE, false);
+        server
+            .permissions
+            .set_group_node("default", nodes::USE_STORAGE, false);
         assert_eq!(ask(&mut server, alice), Status::Denied as u8);
         server.storage = None;
         assert_eq!(ask(&mut server, alice), Status::Unavailable as u8);

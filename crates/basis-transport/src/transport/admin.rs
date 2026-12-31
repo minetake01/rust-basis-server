@@ -50,37 +50,33 @@ modes! {
     GlobalToggleAvatarShareRequests
 }
 
-pub(super) const PROTECTION: &str = "basis.protection";
-pub(super) const GLOBAL_LOCK: &str = "basis.moderation.globallock";
-const CONFIGURATION: &str = "basis.configuration";
-const ALLOWLIST: &str = "basis.moderation.whitelist";
-const ANNOUNCE: &str = "basis.moderation.announce";
-
 /// `None` for what only the server sends.
 fn required_permission(mode: Mode) -> Option<&'static str> {
     use Mode::*;
     Some(match mode {
-        Ban => "basis.moderation.ban",
-        Kick => "basis.moderation.kick",
-        IpAndBan => "basis.moderation.ipban",
-        UnBan => "basis.moderation.unban",
-        UnBanIP => "basis.moderation.unbanip",
-        Message => "basis.moderation.message",
-        MessageAll => "basis.moderation.messageall",
-        TeleportAll | TeleportPlayer => "basis.moderation.teleport",
-        EnableAnnounceMode | DisableAnnounceMode | EnableShoutMode | DisableShoutMode => ANNOUNCE,
-        SetFullQualityBroadcast => "basis.moderation.fullqualitybroadcast",
-        SetVoiceMute | SetTextMute | GetMuteState => "basis.moderation.mute",
-        RenamePlayer => "basis.moderation.rename",
-        ForceAvatar | ForceAvatarAll => "basis.moderation.forceavatar",
-        SetLocomotionOverride | SetLocomotionOverrideAll => "basis.moderation.locomotion",
-        SetGlobalHeadlessAudio => "basis.moderation.headlessaudio",
-        SetUserOpusBitrate | SetGlobalOpusFrameDuration | SetGlobalOpusBitrate => {
-            "basis.moderation.opusbitrate"
+        Ban => nodes::BAN,
+        Kick => nodes::KICK,
+        IpAndBan => nodes::IP_BAN,
+        UnBan => nodes::UNBAN,
+        UnBanIP => nodes::UNBAN_IP,
+        Message => nodes::MESSAGE,
+        MessageAll => nodes::MESSAGE_ALL,
+        TeleportAll | TeleportPlayer => nodes::TELEPORT,
+        EnableAnnounceMode | DisableAnnounceMode | EnableShoutMode | DisableShoutMode => {
+            nodes::ANNOUNCE
         }
-        GetPermissions => "basis.permissions.view",
+        SetFullQualityBroadcast => nodes::FULL_QUALITY,
+        SetVoiceMute | SetTextMute | GetMuteState => nodes::MUTE,
+        RenamePlayer => nodes::RENAME,
+        ForceAvatar | ForceAvatarAll => nodes::FORCE_AVATAR,
+        SetLocomotionOverride | SetLocomotionOverrideAll => nodes::LOCOMOTION,
+        SetGlobalHeadlessAudio => nodes::HEADLESS_AUDIO,
+        SetUserOpusBitrate | SetGlobalOpusFrameDuration | SetGlobalOpusBitrate => {
+            nodes::OPUS_BITRATE
+        }
+        GetPermissions => nodes::VIEW_PERMISSIONS,
         SetUserGroup | SetUserNode | SetGroupNode | CreateGroup | DeleteGroup | SetGroupParent => {
-            "basis.permissions.edit"
+            nodes::EDIT_PERMISSIONS
         }
         SetServerName
         | SetServerMotd
@@ -89,9 +85,9 @@ fn required_permission(mode: Mode) -> Option<&'static str> {
         | AddDefaultLibraryItem
         | RemoveDefaultLibraryItem
         | GetProtectionSettings
-        | SetProtectionSettings => CONFIGURATION,
-        AddAllowlist | RemoveAllowlist | GetAllowlist | AddAllowlistEveryone => ALLOWLIST,
-        RequestAllLogs | DeleteAllLogs => "basis.admin.logs",
+        | SetProtectionSettings => nodes::CONFIGURATION,
+        AddAllowlist | RemoveAllowlist | GetAllowlist | AddAllowlistEveryone => nodes::ALLOWLIST,
+        RequestAllLogs | DeleteAllLogs => nodes::LOGS,
         SetGlobalCameraPolicy
         | SetGlobalCrashReporting
         | SetGlobalAudioRangeLimits
@@ -104,8 +100,8 @@ fn required_permission(mode: Mode) -> Option<&'static str> {
         | SetGlobalReductionSettings
         | SetGlobalImageBandwidth
         | SetGlobalHeadlessDisallow
-        | SetGlobalOpusPacketLoss => GLOBAL_LOCK,
-        toggle if lock_of(toggle).is_some() => GLOBAL_LOCK,
+        | SetGlobalOpusPacketLoss => nodes::GLOBAL_LOCK,
+        toggle if lock_of(toggle).is_some() => nodes::GLOBAL_LOCK,
         _ => return None,
     })
 }
@@ -440,8 +436,6 @@ const PROTECTION_SETTINGS: &[Protection] = &[
     ),
 ];
 
-const CAPABILITY_PROTECTION_SETTINGS: u8 = 2;
-
 /// C# `BasisProtectionSettings.Humanize`: "MaxPendingLogins" becomes "Max Pending Logins".
 fn humanize(name: &str) -> String {
     let chars: Vec<char> = name.chars().collect();
@@ -523,7 +517,7 @@ fn message(mode: Mode) -> Writer {
     w
 }
 
-fn text(mode: Mode, text: &str) -> Vec<u8> {
+pub(super) fn text(mode: Mode, text: &str) -> Vec<u8> {
     let mut w = message(mode);
     w.put_string(text);
     w.into_vec()
@@ -725,18 +719,18 @@ impl Server {
     }
 
     fn is_protection_editor(&self, addr: SocketAddr) -> bool {
-        let capable = |peer: &Peer| peer.capabilities & CAPABILITY_PROTECTION_SETTINGS != 0;
-        self.peers.get(&addr).is_some_and(capable) && self.may(addr, CONFIGURATION)
+        let capable = |peer: &Peer| peer.capabilities & capability::PROTECTION_SETTINGS != 0;
+        self.peers.get(&addr).is_some_and(capable) && self.may(addr, nodes::CONFIGURATION)
     }
 
     /// C# `BasisRejoinLockManager.IsStaff`: these players get in however the server is locked.
     pub(super) fn is_staff(&self, uuid: &str) -> bool {
         let rights = self.permissions.effective(uuid);
-        rights.has(CONFIGURATION) || rights.has(ALLOWLIST)
+        rights.has(nodes::CONFIGURATION) || rights.has(nodes::ALLOWLIST)
     }
 
     fn is_protected(&self, uuid: &str) -> bool {
-        self.permissions.effective(uuid).has(PROTECTION)
+        self.permissions.effective(uuid).has(nodes::PROTECTION)
     }
 
     /// Tells one player something; C# `SendBackMessage`.
@@ -1344,8 +1338,9 @@ impl Server {
                 "Failed to set camera metadata policy: missing mask byte.".to_string(),
             ),
             (Mode::SetGlobalImageMaxResolution, Ok(k)) => {
-                let k = i32::from(k).clamp(1, 16);
-                c.image_max_resolution_k = k;
+                c.image_max_resolution_k = i32::from(k);
+                sanitize(c);
+                let k = c.image_max_resolution_k;
                 let side = k * 1024;
                 let reply = format!("Shared images are now limited to {k}K ({side}x{side}).");
                 (Some("ImageMaxResolutionK"), reply)
@@ -1359,15 +1354,17 @@ impl Server {
                     let reply = "Failed to set clip size limit: missing value.";
                     return (None, reply.to_string());
                 };
-                let megabytes = i32::from(u16::from_le_bytes([low, high])).clamp(16, 1024);
-                c.video_clip_max_megabytes = megabytes;
+                c.video_clip_max_megabytes = i32::from(u16::from_le_bytes([low, high]));
+                sanitize(c);
+                let megabytes = c.video_clip_max_megabytes;
                 let reply =
                     format!("Shared video and audio clips are now limited to {megabytes} MB.");
                 (Some("VideoClipMaxMegabytes"), reply)
             }
             (_, Ok(count)) => {
-                let count = i32::from(count).clamp(1, 16);
-                c.video_clip_max_per_player = count;
+                c.video_clip_max_per_player = i32::from(count);
+                sanitize(c);
+                let count = c.video_clip_max_per_player;
                 let reply = format!(
                     "Each player can now share up to {count} video or audio clips at once."
                 );

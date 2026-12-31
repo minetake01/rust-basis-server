@@ -6,7 +6,6 @@ use basis_config::RestrictionMode;
 use basis_protocol::dotnet::sanitize_display_name;
 
 pub(super) const HEADLESS_DISALLOWED: &str = "Headless client disallowed by server.";
-const CAPABILITY_BATCHED_OWNERSHIP: u8 = 1;
 /// In the size of the address in a connection request: a cookie follows it.
 const HAS_COOKIE: u8 = 0x80;
 /// C# `ServerReadyBatchMessage.MaxPayloadBytes`: a list of players is cut into messages of about this.
@@ -406,7 +405,7 @@ impl Server {
         let peer = &self.peers[&addr];
         let (id, batched) = (
             peer.id,
-            peer.capabilities & CAPABILITY_BATCHED_OWNERSHIP != 0,
+            peer.capabilities & capability::BATCHED_OWNERSHIP != 0,
         );
         for (channel, message) in self.resources_for_joiner(id) {
             self.send_reliable(addr, channel, &message);

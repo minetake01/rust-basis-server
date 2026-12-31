@@ -2,6 +2,8 @@
 //! `BasisStorageRecord` and the file and memory backends. Files are the same, so a server can
 //! take over the `storage` folder of the official one.
 
+use crate::bucket::Bucket;
+use crate::connect_guard::{network, Network};
 use basis_clock::{Busy, Disk, Instant};
 use basis_logging::{error, info, warn};
 use basis_protocol::dotnet::is_format;
@@ -483,73 +485,63 @@ pub struct Limits {
 /// Slows down machines that fill the server with made-up identities.
 #[derive(Default)]
 struct Newcomers {
-    /// Tokens left, and when that was counted. The key `None` is the whole server.
-    buckets: HashMap<Option<String>, (f64, Instant)>,
+    /// The key `None` is the whole server.
+    buckets: HashMap<Option<Network>, Bucket>,
 }
 
 impl Newcomers {
-    fn admit(&mut self, network: &str, limits: &Limits, now: Instant) -> bool {
+    fn admit(&mut self, network: Network, limits: &Limits, now: Instant) -> bool {
         let hour = Duration::from_secs(3600);
-        let refilled = |bucket: Option<&(f64, Instant)>, most: u32, period: Duration| {
+        let refilled = |bucket: Option<&Bucket>, most: u32, period: Duration| {
             let most = f64::from(most);
-            bucket.map_or(most, |(tokens, at)| {
-                let gained = now.duration_since(*at).as_secs_f64() * most / period.as_secs_f64();
-                (tokens + gained).min(most)
-            })
+            let mut bucket = bucket.copied().unwrap_or(Bucket::new(most, now));
+            let growth = |seconds| seconds * most / period.as_secs_f64();
+            *bucket.refill(most, now, growth)
         };
         let (per_address, window) = (limits.new_per_address, limits.new_window);
         self.buckets.retain(|network, bucket| {
-            network.is_none()
-                || refilled(Some(bucket), per_address, window) < f64::from(per_address)
+            let left = refilled(Some(bucket), per_address, window).left();
+            network.is_none() || left < f64::from(per_address)
         });
-        let key = Some(network.to_string());
-        let all = refilled(self.buckets.get(&None), limits.new_per_hour, hour);
-        let own = refilled(self.buckets.get(&key), per_address, window);
-        if all < 1.0 || own < 1.0 {
-            return false;
+        let key = Some(network);
+        let mut all = refilled(self.buckets.get(&None), limits.new_per_hour, hour);
+        let mut own = refilled(self.buckets.get(&key), per_address, window);
+        let admitted = all.take(1.0) && own.take(1.0);
+        if admitted {
+            self.buckets.insert(None, all);
+            self.buckets.insert(key, own);
         }
-        self.buckets.insert(None, (all - 1.0, now));
-        self.buckets.insert(key, (own - 1.0, now));
-        true
-    }
-}
-
-/// An IPv6 network counts as one address.
-fn network_of(ip: IpAddr) -> String {
-    match ip.to_canonical() {
-        IpAddr::V4(ip) => ip.to_string(),
-        IpAddr::V6(ip) => format!("{:x}/64", u128::from(ip) >> 64),
+        admitted
     }
 }
 
 /// How often a player may read and write.
 struct Budget {
-    reads: f64,
-    writes: f64,
-    bytes: f64,
-    at: Instant,
+    reads: Bucket,
+    writes: Bucket,
+    bytes: Bucket,
 }
 
 impl Budget {
+    fn new(limit: usize, now: Instant) -> Self {
+        Self {
+            reads: Bucket::new(60.0, now),
+            writes: Bucket::new(10.0, now),
+            bytes: Bucket::new(limit as f64 * 2.0, now),
+        }
+    }
+
     fn charge(&mut self, op: Op, bytes: usize, limit: usize, now: Instant) -> bool {
-        let elapsed = now.duration_since(self.at).as_secs_f64();
         let (limit, most) = (limit as f64, limit as f64 * 2.0);
-        self.at = now;
-        self.reads = (self.reads + elapsed * 20.0).min(60.0);
-        self.writes = (self.writes + elapsed * 2.0).min(10.0);
-        self.bytes = (self.bytes + elapsed * limit / 2.0).min(most);
+        self.reads.refill(60.0, now, |seconds| seconds * 20.0);
+        self.writes.refill(10.0, now, |seconds| seconds * 2.0);
+        self.bytes
+            .refill(most, now, |seconds| seconds * limit / 2.0);
         if !op.mutates() {
-            let enough = self.reads >= 1.0;
-            self.reads -= f64::from(u8::from(enough));
-            return enough;
+            return self.reads.take(1.0);
         }
         let bytes = (bytes as f64).min(most);
-        let enough = self.writes >= 1.0 && self.bytes >= bytes;
-        if enough {
-            self.writes -= 1.0;
-            self.bytes -= bytes;
-        }
-        enough
+        self.writes.left() >= 1.0 && self.bytes.take(bytes) && self.writes.take(1.0)
     }
 }
 
@@ -562,7 +554,7 @@ enum Work {
     Request {
         ticket: Ticket,
         owner: String,
-        network: String,
+        network: Network,
         op: Op,
         id: u16,
         body: Body,
@@ -660,15 +652,12 @@ impl Storage {
         let now = Instant::now();
         if self.budgets.len() > MAX_BUDGETS {
             let recent = |at: Instant| now.duration_since(at) < Duration::from_secs(60);
-            self.budgets.retain(|_, budget| recent(budget.at));
+            self.budgets
+                .retain(|_, budget| recent(budget.reads.counted()));
         }
         let limit = limits.bytes_per_player;
-        let budget = self.budgets.entry(owner.into()).or_insert(Budget {
-            reads: 60.0,
-            writes: 10.0,
-            bytes: limit as f64 * 2.0,
-            at: now,
-        });
+        let budget = self.budgets.entry(owner.into());
+        let budget = budget.or_insert(Budget::new(limit, now));
         // What cannot be read counts as a cheap question.
         let (op, bytes) = match &request.body {
             Some(body) => (request.op, body.value.len()),
@@ -686,7 +675,7 @@ impl Storage {
         let work = Work::Request {
             ticket,
             owner: owner.into(),
-            network: network_of(address),
+            network: network(address),
             op,
             id: request.id,
             body,
@@ -775,7 +764,7 @@ impl Lane {
                     self.shared.waiting[self.number].fetch_sub(1, Relaxed);
                     let key = owner_key(&owner);
                     let mut answer = Answer::default();
-                    let done = self.answer(&key, &owner, &network, op, &body, limits, &mut answer);
+                    let done = self.answer(&key, &owner, network, op, &body, limits, &mut answer);
                     let status = done.unwrap_or_else(|e| {
                         error!("Player storage failed: {e}");
                         self.cache.retain(|entry| entry.key != key);
@@ -801,7 +790,7 @@ impl Lane {
         &mut self,
         key: &str,
         owner: &str,
-        network: &str,
+        network: Network,
         op: Op,
         body: &Body,
         limits: Limits,
