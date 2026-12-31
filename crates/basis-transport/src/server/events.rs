@@ -28,17 +28,16 @@ impl Server {
     pub(super) fn handle_event(&mut self, from: u16, payload: &[u8]) -> Result<(), String> {
         let mut r = Reader::new(payload);
         let kind = r.get_u8()?;
-        let id = from;
         match kind {
             SHUTTER => {
                 if self.allowed(from, Limit::Shutter) {
-                    let message = event(kind, id, &[]);
+                    let message = event(kind, from, &[]);
                     self.broadcast_as(from, EVENTS_CHANNEL, &message, SEQUENCED);
                 }
             }
             COUNTDOWN => {
                 if self.allowed(from, Limit::Countdown) {
-                    let message = event(kind, id, &[r.get_u8()?]);
+                    let message = event(kind, from, &[r.get_u8()?]);
                     self.broadcast_as(from, EVENTS_CHANNEL, &message, SEQUENCED);
                 }
             }
@@ -49,21 +48,21 @@ impl Server {
                     _ => (Limit::MuteState, 1),
                 };
                 if self.allowed(from, limit) {
-                    let message = event(kind, id, r.get_bytes(length)?);
+                    let message = event(kind, from, r.get_bytes(length)?);
                     self.broadcast_except(from, EVENTS_CHANNEL, &message);
                 }
             }
             TYPING => {
                 let typing = r.get_bool()?;
                 if self.allowed(from, Limit::Typing) && !self.is_chat_blocked(from) {
-                    let message = event(kind, id, &[u8::from(typing)]);
+                    let message = event(kind, from, &[u8::from(typing)]);
                     self.broadcast_as(from, EVENTS_CHANNEL, &message, SEQUENCED);
                 }
             }
             TEMP_BLOCK => {
                 let (target, blocked) = (r.get_u16()?, r.get_bool()?);
                 if self.is_here(target) {
-                    let message = event(kind, id, &[u8::from(blocked)]);
+                    let message = event(kind, from, &[u8::from(blocked)]);
                     self.send_reliable(target, EVENTS_CHANNEL, &message);
                 }
             }
@@ -71,7 +70,7 @@ impl Server {
                 let length = if kind == RECORD_CONSENT { 2 } else { 1 };
                 if let (Ok(target), Ok(body)) = (r.get_u16(), r.get_bytes(length)) {
                     if self.is_here(target) {
-                        self.send_reliable(target, EVENTS_CHANNEL, &event(kind, id, body));
+                        self.send_reliable(target, EVENTS_CHANNEL, &event(kind, from, body));
                     }
                 }
             }
@@ -192,11 +191,10 @@ impl Server {
     pub(super) fn handle_p2p(&mut self, from: u16, payload: &[u8]) -> Result<(), String> {
         let signal = basis_p2p::Signal::parse(payload)?;
         let here: HashSet<u16> = self.players().into_iter().collect();
-        let id = from;
         let locked = self.config.direct_connect_locked;
-        let may_request = !self.is_locked_for(locked, id, nodes::GLOBAL_LOCK);
+        let may_request = !self.is_locked_for(locked, from, nodes::GLOBAL_LOCK);
         let is_here = |player| here.contains(&player);
-        let out = self.p2p.handle(id, signal, may_request, is_here);
+        let out = self.p2p.handle(from, signal, may_request, is_here);
         self.send_signals(out);
         Ok(())
     }

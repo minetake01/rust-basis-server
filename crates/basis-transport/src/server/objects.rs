@@ -160,11 +160,13 @@ impl Server {
             return true;
         }
         if self.config.content_removal_locked {
-            warn!("{from} tried to unload [{id}] they did not create while content removal is locked.");
+            let address = self.net.address(from);
+            warn!("{address} tried to unload [{id}] they did not create while content removal is locked.");
             return false;
         }
         if self.sync_loads.contains_key(id) {
-            warn!("{from} tried to cancel synchronized load [{id}], only an admin or the player who started it can.");
+            let address = self.net.address(from);
+            warn!("{address} tried to cancel synchronized load [{id}], only an admin or the player who started it can.");
             return false;
         }
         true
@@ -321,13 +323,12 @@ impl Server {
             return Ok(());
         }
         let (_, object) = parse_ownership(payload)?;
-        let id = from;
         let most = self.config.max_ownership_entries;
         let full = most > 0 && self.ownership.len() >= most as usize;
         let owner = match self.ownership.get_mut(&object) {
             Some(owner) => {
                 if take {
-                    *owner = id;
+                    *owner = from;
                 }
                 *owner
             }
@@ -336,8 +337,8 @@ impl Server {
                 0
             }
             None => {
-                self.ownership.insert(object.clone(), id);
-                id
+                self.ownership.insert(object.clone(), from);
+                from
             }
         };
         let answer = build_ownership(owner, &object);
@@ -358,10 +359,9 @@ impl Server {
             return Ok(());
         }
         let (_, object) = parse_ownership(payload)?;
-        let id = from;
-        if self.ownership.get(&object) == Some(&id) {
+        if self.ownership.get(&object) == Some(&from) {
             self.ownership.remove(&object);
-            let notice = build_ownership(id, &object);
+            let notice = build_ownership(from, &object);
             self.broadcast_reliable_all(REMOVE_CURRENT_OWNER_CHANNEL, &notice);
         }
         Ok(())
@@ -396,8 +396,7 @@ impl Server {
             // Said once: the count then is above the limit.
             if *own == most {
                 *own += 1;
-                let id = from;
-                error!("netid.66" => "Peer {id} reached the per-player network-id limit ({most}); dropping registration for {name} and further ids this session.");
+                error!("netid.66" => "Peer {from} reached the per-player network-id limit ({most}); dropping registration for {name} and further ids this session.");
             }
             return Ok(());
         }

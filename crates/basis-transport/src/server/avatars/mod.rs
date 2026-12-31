@@ -230,8 +230,7 @@ impl Server {
         let (Ok(sequence), Ok(pose)) = (r.get_u8(), Pose::read(&mut r, additional)) else {
             return;
         };
-        let id = from;
-        if let Some(movement) = self.avatars.movements.get_mut(&id) {
+        if let Some(movement) = self.avatars.movements.get_mut(&from) {
             movement.uplink = Some((sequence, pose.payload.clone()));
         }
         self.move_player(from, sequence, pose);
@@ -243,12 +242,11 @@ impl Server {
         let Ok(header) = r.get_u8() else {
             return Ok(());
         };
-        let id = from;
         if header & DELTA_CONTROL != 0 {
             if header == DELTA_KEYFRAME_REQUEST {
                 if let Ok(sender) = r.get_u16() {
                     if let Some(movement) = self.avatars.movements.get_mut(&sender) {
-                        if let Some(delivery) = movement.deliveries.get_mut(&id) {
+                        if let Some(delivery) = movement.deliveries.get_mut(&from) {
                             let measured = delivery.measured;
                             *delivery = Delivery {
                                 measured,
@@ -264,7 +262,7 @@ impl Server {
         let (Ok(sequence), Ok(keyframe)) = (r.get_u8(), r.get_u8()) else {
             return Ok(());
         };
-        let Some(movement) = self.avatars.movements.get_mut(&id) else {
+        let Some(movement) = self.avatars.movements.get_mut(&from) else {
             return Ok(());
         };
         if header & 3 != AvatarQuality::High as u8 {
@@ -417,10 +415,9 @@ impl Server {
     pub(super) fn handle_avatar_change(&mut self, from: u16, payload: &[u8]) -> Result<(), String> {
         let mut r = Reader::new(payload);
         let kind = r.get_u8()?;
-        let id = from;
         let mut w = Writer::new();
         w.put_u8(kind);
-        w.put_u16(id);
+        w.put_u16(from);
         if kind == AVATAR_CHANGE_KIND_BODY_FIT {
             let fit = r.get_bytes(BODY_FIT_BYTES)?;
             w.put_bytes(fit);
@@ -432,7 +429,7 @@ impl Server {
             // Any other kind counts as a full change.
             w = Writer::new();
             w.put_u8(AVATAR_CHANGE_KIND_FULL);
-            w.put_u16(id);
+            w.put_u16(from);
             if !self.allowed(from, Limit::AvatarChange) {
                 return Ok(());
             }

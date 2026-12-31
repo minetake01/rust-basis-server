@@ -188,15 +188,14 @@ impl Server {
 
     pub(super) fn handle_preload_ready(&mut self, from: u16, payload: &[u8]) -> Result<(), String> {
         let (id, ready) = parse_preload_ready(payload)?;
-        let player = from;
         if let Some(load) = self.sync_loads.get_mut(&id) {
-            load.forget(player);
+            load.forget(from);
             let list = if ready {
                 &mut load.ready
             } else {
                 &mut load.failed
             };
-            list.insert(player);
+            list.insert(from);
             load.news = true;
             if load.waiting.is_empty() {
                 self.finish_sync_load(&id);
@@ -270,7 +269,6 @@ impl Server {
     }
 
     pub(super) fn handle_predownload(&mut self, from: u16, body: &[u8]) {
-        let player = from;
         let mut r = Reader::new(body);
         let (Ok(op), Ok(id)) = (r.get_u8(), r.get_string()) else {
             return;
@@ -278,12 +276,12 @@ impl Server {
         match op {
             OP_STATUS => {
                 if let Some(load) = self.sync_loads.get_mut(&id) {
-                    if load.skipped.remove(&player) {
+                    if load.skipped.remove(&from) {
                         load.news = true;
-                    } else if !load.waiting.contains_key(&player) {
+                    } else if !load.waiting.contains_key(&from) {
                         return;
                     }
-                    load.waiting.insert(player, Instant::now());
+                    load.waiting.insert(from, Instant::now());
                 }
             }
             OP_DONE => {
@@ -291,13 +289,13 @@ impl Server {
                     return;
                 };
                 if let Some(session) = self.predownloads.find(&id) {
-                    if session.forget(player) {
+                    if session.forget(from) {
                         let list = if ready {
                             &mut session.ready
                         } else {
                             &mut session.failed
                         };
-                        list.insert(player);
+                        list.insert(from);
                         session.news = true;
                     }
                 }
@@ -305,7 +303,7 @@ impl Server {
             OP_CANCEL => {
                 let cancelled = self.cancel_download(from, &id);
                 if !cancelled {
-                    warn!("PredownloadManagement: Peer {player} could not cancel {id}, only an admin or the player who started it can");
+                    warn!("PredownloadManagement: Peer {from} could not cancel {id}, only an admin or the player who started it can");
                 }
             }
             _ => {}

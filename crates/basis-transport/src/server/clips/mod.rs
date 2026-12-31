@@ -31,15 +31,14 @@ impl Server {
 
     /// Looks at a message about clips that is being passed on.
     pub(super) fn observe_clip(&mut self, from: u16, payload: &[u8], for_server: bool) {
-        let sender = from;
         let Some((header, body)) = payload.split_at_checked(HEADER) else {
             return;
         };
         let mut id = Id::default();
         id.copy_from_slice(&header[1..]);
         match header[0] {
-            OFFER => self.store_clip(sender, id, payload),
-            CHUNK => self.store_clip_chunk(sender, id, body),
+            OFFER => self.store_clip(from, id, payload),
+            CHUNK => self.store_clip_chunk(from, id, body),
             POSE if body.len() == POSE_BYTES => {
                 if let Some(clip) = self.clips.clips.get_mut(&id) {
                     clip.offer[POSE_AT..POSE_AT + POSE_BYTES].copy_from_slice(body);
@@ -48,31 +47,31 @@ impl Server {
             REMOVE => {
                 let locked = self.config.content_removal_locked;
                 let clip = self.clips.clips.get(&id);
-                if clip.is_some_and(|c| c.owner == sender || !c.protected && !locked) {
+                if clip.is_some_and(|c| c.owner == from || !c.protected && !locked) {
                     self.drop_clip(&id, false);
                 }
             }
-            NEED if for_server => self.serve_chunks(sender, id, body),
+            NEED if for_server => self.serve_chunks(from, id, body),
             CACHE_REQUEST if for_server && self.keeps_clips() => {
                 let clip = self.clips.clips.get(&id);
-                let clip = clip.filter(|clip| clip.is_complete() && clip.owner != sender);
+                let clip = clip.filter(|clip| clip.is_complete() && clip.owner != from);
                 let Some((owner, chunks)) = clip.map(|clip| (clip.owner, clip.held.len())) else {
                     return;
                 };
                 if self.may_share_clips(owner) {
-                    let delivery = self.clips.delivery(sender, id);
+                    let delivery = self.clips.delivery(from, id);
                     if delivery.next >= chunks {
                         delivery.next = 0;
                     }
                 }
             }
             CACHE_CATALOG if for_server => {
-                self.clips.ready.insert(sender);
+                self.clips.ready.insert(from);
                 let clips = self.clips.clips.iter();
                 let mut known: Vec<(u64, Id)> = clips.map(|(id, c)| (c.sequence, *id)).collect();
                 known.sort_unstable();
                 for (_, id) in known {
-                    self.offer_clip(&id, &[sender]);
+                    self.offer_clip(&id, &[from]);
                 }
             }
             PERSISTENCE if for_server => {

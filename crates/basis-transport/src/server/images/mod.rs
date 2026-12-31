@@ -23,7 +23,6 @@ impl Server {
 
     /// Looks at a message about pictures that is being passed on.
     pub(super) fn observe_image(&mut self, from: u16, scene: &SceneData) {
-        let sender = from;
         let payload = &scene.payload;
         let Some(header) = payload.get(..HEADER) else {
             return;
@@ -32,7 +31,7 @@ impl Server {
         id.copy_from_slice(&header[1..]);
         if header[0] == PERSISTENCE {
             if let (Some(keep), [to]) = (payload.get(HEADER), &scene.recipients[..]) {
-                if *to == sender {
+                if *to == from {
                     self.set_media_persistence(from, *keep != 0);
                 }
             }
@@ -42,10 +41,10 @@ impl Server {
             return;
         }
         match header[0] {
-            SPAWN => self.store_image(sender, id, scene),
-            ANIMATION_SPAWN => self.store_animation(sender, id, payload),
+            SPAWN => self.store_image(from, id, scene),
+            ANIMATION_SPAWN => self.store_animation(from, id, payload),
             CHUNK | ANIMATION_CHUNK => {
-                self.store_chunk(sender, id, payload, header[0] == ANIMATION_CHUNK);
+                self.store_chunk(from, id, payload, header[0] == ANIMATION_CHUNK);
             }
             TRANSFORM if payload.len() == HEADER + POSE + 4 => {
                 let image = self.images.images.get(&id);
@@ -62,11 +61,11 @@ impl Server {
             }
             DESPAWN => {
                 let image = self.images.images.get(&id);
-                if image.is_some_and(|image| image.owner == sender) {
+                if image.is_some_and(|image| image.owner == from) {
                     self.drop_image(&id);
                 }
             }
-            CACHE_REQUEST => self.serve_image(sender, &id),
+            CACHE_REQUEST => self.serve_image(from, &id),
             _ => {}
         }
     }

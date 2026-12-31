@@ -756,7 +756,6 @@ impl Server {
             self.send_back(from, "UUID not found");
             return Ok(());
         }
-        let me = from;
         // C# reads an empty request as the first mode.
         let Some(&mode) = MODES.get(usize::from(r.get_u8().unwrap_or(0))) else {
             return Ok(());
@@ -769,7 +768,7 @@ impl Server {
         };
         // Everybody may leave their own announce or shout mode.
         let release = matches!(mode, Mode::DisableAnnounceMode | Mode::DisableShoutMode);
-        let own_mode = release && r.clone().get_u16()? == me;
+        let own_mode = release && r.clone().get_u16()? == from;
         if !own_mode && !self.may(from, node) {
             let node = if mode == Mode::GetPermissions {
                 "view"
@@ -822,7 +821,7 @@ impl Server {
                 let target = r.get_u16()?;
                 if self.is_here(target) {
                     let mut w = message(mode);
-                    w.put_u16(me);
+                    w.put_u16(from);
                     self.send_reliable(target, ADMIN_CHANNEL, w.as_slice());
                 }
                 return Ok(());
@@ -843,7 +842,7 @@ impl Server {
                 }
                 let mut w = message(mode);
                 w.put_u16(target);
-                w.put_u16(me);
+                w.put_u16(from);
                 self.broadcast_reliable_all(ADMIN_CHANNEL, w.as_slice());
                 return Ok(());
             }
@@ -881,7 +880,7 @@ impl Server {
                 let (url, password) = (r.get_string()?, r.get_string()?);
                 let source = r.get_u8()?;
                 let mut w = message(Mode::ForceAvatarApply);
-                w.put_u16(me);
+                w.put_u16(from);
                 w.put_string(&url);
                 w.put_string(&password);
                 w.put_u8(source);
@@ -905,7 +904,7 @@ impl Server {
                 };
                 let (fields, values) = movement(&mut r)?;
                 let mut w = message(Mode::LocomotionOverrideApply);
-                w.put_u16(me);
+                w.put_u16(from);
                 w.put_bytes(&values);
                 let clear = fields == 0;
                 if let Some(target) = target {

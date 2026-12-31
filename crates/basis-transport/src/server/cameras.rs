@@ -37,7 +37,6 @@ fn puck_event(op: u8, player: u16, body: &[u8]) -> Vec<u8> {
 
 impl Server {
     pub(super) fn handle_camera_state(&mut self, from: u16, payload: &[u8]) -> Result<(), String> {
-        let owner = from;
         let mut r = Reader::new(payload);
         let pose = if r.get_bool()? {
             Some(r.get_bytes(POSE_BYTES)?)
@@ -45,13 +44,13 @@ impl Server {
             None
         };
         if let Some(pose) = pose {
-            let camera = self.cameras.entry(owner).or_default();
+            let camera = self.cameras.entry(from).or_default();
             camera.pose = pose.to_vec();
             camera.changed = Some(Instant::now());
-        } else if let Some(camera) = self.cameras.get_mut(&owner) {
+        } else if let Some(camera) = self.cameras.get_mut(&from) {
             *camera = Camera::default();
         }
-        self.broadcast_except(from, CAMERA_STATE_CHANNEL, &camera_state(owner, pose));
+        self.broadcast_except(from, CAMERA_STATE_CHANNEL, &camera_state(from, pose));
         Ok(())
     }
 
@@ -123,7 +122,6 @@ impl Server {
         let [_, op, body @ ..] = payload else {
             return Ok(());
         };
-        let sender = from;
         if *op == PUCK_SHARED {
             let Some(shared) = body.first().map(|value| *value != 0) else {
                 return Ok(());
@@ -131,10 +129,10 @@ impl Server {
             if !self.allowed(from, Limit::PuckState) {
                 return Ok(());
             }
-            let camera = self.cameras.entry(sender).or_default();
+            let camera = self.cameras.entry(from).or_default();
             if camera.puck_shared != shared {
                 camera.puck_shared = shared;
-                let event = puck_event(PUCK_SHARED, sender, &[u8::from(shared)]);
+                let event = puck_event(PUCK_SHARED, from, &[u8::from(shared)]);
                 self.broadcast_except(from, EVENTS_CHANNEL, &event);
             }
             return Ok(());
@@ -148,7 +146,7 @@ impl Server {
             return Ok(());
         };
         let owner = u16::from_le_bytes([body[0], body[1]]);
-        if !self.allowed(from, limit) || owner == sender {
+        if !self.allowed(from, limit) || owner == from {
             return Ok(());
         }
         // A grab may still be let go after the owner stopped sharing.
@@ -161,7 +159,7 @@ impl Server {
             } else {
                 RELIABLE_ORDERED
             };
-            let event = puck_event(*op, sender, &body[2..]);
+            let event = puck_event(*op, from, &body[2..]);
             for to in self.relay_targets(from, &[owner]) {
                 self.net.send(to, EVENTS_CHANNEL, &event, delivery);
             }

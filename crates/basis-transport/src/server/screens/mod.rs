@@ -13,38 +13,37 @@ pub(super) const MEDIA_NAME: &str = "basis.screenshare.media";
 
 impl Server {
     pub(super) fn handle_screen_control(&mut self, from: u16, body: &[u8]) {
-        let sender = from;
         let mut r = Reader::new(body);
         match r.get_u8() {
-            Ok(START) => self.start_screen(from, sender, &mut r),
+            Ok(START) => self.start_screen(from, from, &mut r),
             Ok(INFO) => {
                 let Some(info) = read_info(&mut r) else {
                     return;
                 };
-                let Some(session) = self.screens.get_mut(&sender) else {
+                let Some(session) = self.screens.get_mut(&from) else {
                     return;
                 };
                 session.info = info;
                 session.viewers.values_mut().for_each(|key| *key = true);
-                let message = announcement(sender, session);
-                self.tell_all_but(Some(sender), &message);
+                let message = announcement(from, session);
+                self.tell_all_but(Some(from), &message);
             }
-            Ok(STOP) => self.end_screen(sender),
-            Ok(POSE) => self.move_screen(sender, sender, &mut r),
+            Ok(STOP) => self.end_screen(from),
+            Ok(POSE) => self.move_screen(from, from, &mut r),
             Ok(MOVE) => {
                 if let Ok(sharer) = r.get_u16() {
-                    self.move_screen(sender, sharer, &mut r);
+                    self.move_screen(from, sharer, &mut r);
                 }
             }
             Ok(WATCH) => {
                 if let (Ok(sharer), Ok(watching)) = (r.get_u16(), r.get_bool()) {
-                    self.watch_screen(sender, sharer, watching);
+                    self.watch_screen(from, sharer, watching);
                 }
             }
             Ok(KEYFRAME) => {
-                let sharer = r.get_u16().unwrap_or(sender);
+                let sharer = r.get_u16().unwrap_or(from);
                 let session = self.screens.get_mut(&sharer);
-                if let Some(key) = session.and_then(|session| session.viewers.get_mut(&sender)) {
+                if let Some(key) = session.and_then(|session| session.viewers.get_mut(&from)) {
                     *key = true;
                     self.request_keyframe(sharer, false);
                 }
@@ -234,17 +233,16 @@ impl Server {
     }
 
     pub(super) fn handle_screen_media(&mut self, from: u16, body: &[u8]) {
-        let sharer = from;
         let Some(chunk) = Chunk::read(body) else {
             return;
         };
-        let Some(mut session) = self.screens.remove(&sharer) else {
+        let Some(mut session) = self.screens.remove(&from) else {
             return;
         };
-        let wants_key = self.relay_screen(sharer, &mut session, &chunk, body);
-        self.screens.insert(sharer, session);
+        let wants_key = self.relay_screen(from, &mut session, &chunk, body);
+        self.screens.insert(from, session);
         if wants_key {
-            self.request_keyframe(sharer, false);
+            self.request_keyframe(from, false);
         }
     }
 

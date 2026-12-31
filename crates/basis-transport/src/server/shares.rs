@@ -35,8 +35,9 @@ impl Server {
         if !self.may(from, nodes::CREATE_SHARE) {
             return;
         }
+        let address = self.net.address(from);
         let refused = |why: &str| {
-            error!("Content share from {from} refused: {why}.");
+            error!("Content share from {address} refused: {why}.");
         };
         let id_length = text_length(&share.sphere_id);
         if id_length == 0
@@ -119,10 +120,9 @@ impl Server {
     }
 
     fn handle_share_cleanup(&mut self, from: u16, id: &str) {
-        let requester = from;
         let Some(sphere) = self.spheres.get(id) else {
-            // Only the requester still shows it.
-            let cleanup = build_share_cleanup(requester, id);
+            // Only who asks still shows it.
+            let cleanup = build_share_cleanup(from, id);
             self.send_reliable(from, CONTENT_SHARE_CHANNEL, &cleanup);
             return;
         };
@@ -130,7 +130,7 @@ impl Server {
             self.send_back(from, "You do not have permission to remove shared content.");
             return;
         }
-        let is_sharer = sphere.left.is_none() && sphere.sharer == requester;
+        let is_sharer = sphere.left.is_none() && sphere.sharer == from;
         if !is_sharer && !self.may(from, nodes::PROTECTION) {
             if sphere.protected {
                 self.send_back(
@@ -147,7 +147,7 @@ impl Server {
                 return;
             }
         }
-        self.remove_sphere(id, requester);
+        self.remove_sphere(id, from);
     }
 
     fn remove_sphere(&mut self, id: &str, player: u16) {

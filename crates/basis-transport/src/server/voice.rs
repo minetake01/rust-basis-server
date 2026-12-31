@@ -81,12 +81,11 @@ impl Server {
     }
 
     pub(super) fn handle_announcement(&mut self, from: u16, payload: &[u8]) -> Result<(), String> {
-        let id = from;
-        if !self.announce_mode.contains(&id) || self.is_voice_blocked(from) {
+        if !self.announce_mode.contains(&from) || self.is_voice_blocked(from) {
             return Ok(());
         }
         let (sequence, silence, frame) = parse_voice(payload)?;
-        let message = build_announce_voice(id, sequence, silence, &frame);
+        let message = build_announce_voice(from, sequence, silence, &frame);
         self.broadcast_as(from, ANNOUNCE_VOICE_CHANNEL, &message, UNRELIABLE);
         Ok(())
     }

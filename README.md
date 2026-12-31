@@ -155,7 +155,7 @@ crates/
   basis-setup/           first-start wizard
   basis-logging/         console and log files
   basis-process/         memory and processor use of this process
-  basis-status/          what the three below see of the server, and ask of it
+  basis-status/          what the health endpoint, the REST API and basisctl see and ask
   basis-health/          health endpoint and REST API
   basis-control/         basisctl control socket
   basis-p2p/             direct links between players
@@ -169,4 +169,4 @@ verification/            proofs
 ```
 
 `unsafe` is limited to two files: `basis-protocol/src/zstd_dict.rs` and
-`basis-transport/src/path_mtu.rs`.
+`basis-transport/src/net/path_mtu.rs`.

@@ -62,21 +62,20 @@ impl Server {
     }
 
     fn answer_hosting(&mut self, from: u16, body: &[u8]) -> Result<(), String> {
-        let me = from;
         let mut limits = self.hosting_limits();
         let mut r = Reader::new(body);
         match r.get_u8()? {
             OFFER => {
                 let (id, length) = (read_id(&mut r)?, r.get_i64()?);
-                limits.enabled &= self.may_host(me);
+                limits.enabled &= self.may_host(from);
                 if r.get_u8().is_ok_and(|flags| flags & FLAG_DIRECT != 0) {
-                    self.hosting.direct.insert(me);
+                    self.hosting.direct.insert(from);
                 }
-                self.hosting.ledger.offer(me, id, length, &limits);
+                self.hosting.ledger.offer(from, id, length, &limits);
             }
             WITHDRAW => {
                 let id = read_id(&mut r)?;
-                self.hosting.ledger.withdraw(me, &id, hosting::OWNER_LEFT);
+                self.hosting.ledger.withdraw(from, &id, hosting::OWNER_LEFT);
             }
             REQUEST => {
                 let request_id = r.get_u32()?;
@@ -84,46 +83,48 @@ impl Server {
                 let direct = r.get_u8().is_ok_and(|flags| flags & FLAG_DIRECT != 0);
                 let sized = limits.enabled && i64::from(range.2) <= limits.range_bytes;
                 let reachable = |owner: u16| {
-                    self.hosting.direct.contains(&owner) && self.p2p.is_offloaded(me, owner)
+                    self.hosting.direct.contains(&owner) && self.p2p.is_offloaded(from, owner)
                 };
-                let owner = self.hosting.ledger.direct_owner(me, range, reachable);
+                let owner = self.hosting.ledger.direct_owner(from, range, reachable);
                 if let Some(owner) = owner.filter(|_| direct && sized) {
                     let mut w = hosting::message(USE_DIRECT);
                     w.put_u32(request_id);
                     w.put_u16(owner);
-                    self.send_plugin(me, w.as_slice());
+                    self.send_plugin(from, w.as_slice());
                 } else {
-                    self.hosting.ledger.request(me, request_id, range, &limits);
+                    self.hosting
+                        .ledger
+                        .request(from, request_id, range, &limits);
                 }
             }
             OWNER_CHUNK => {
                 let (fetch, offset, count) = (r.get_u32()?, r.get_i32()?, r.get_i32()?);
                 let count = usize::try_from(count).unwrap_or(0);
                 if count == 0 || count > CHUNK_BYTES || count > r.remaining() {
-                    self.hosting.ledger.owner_failed(me, fetch);
+                    self.hosting.ledger.owner_failed(from, fetch);
                 } else {
                     let data = r.get_bytes(count)?;
                     let cache = limits.cache_bytes;
                     self.hosting
                         .ledger
-                        .owner_chunk(me, fetch, offset, data, cache);
+                        .owner_chunk(from, fetch, offset, data, cache);
                 }
             }
-            OWNER_FAILED => self.hosting.ledger.owner_failed(me, r.get_u32()?),
+            OWNER_FAILED => self.hosting.ledger.owner_failed(from, r.get_u32()?),
             ASK_SHARE => {
                 let (owner, url) = (r.get_u16()?, r.get_string()?);
                 let length = url.encode_utf16().count();
-                let peer = self.player(owner).filter(|_| owner != me);
+                let peer = self.player(owner).filter(|_| owner != from);
                 let Some(peer) = peer.filter(|_| (1..=MAX_URL).contains(&length)) else {
                     return Ok(());
                 };
-                let may_ask = self.may_despite(self.config.avatar_share_requests_locked, me);
+                let may_ask = self.may_despite(self.config.avatar_share_requests_locked, from);
                 let understood = peer.version >= SHARE_ASK_VERSION;
                 if !limits.enabled || !may_ask || !self.may_host(owner) || !understood {
-                    self.answer_share(me, owner, &url, None);
-                } else if self.remember_ask(me, owner, &url) {
+                    self.answer_share(from, owner, &url, None);
+                } else if self.remember_ask(from, owner, &url) {
                     let mut w = hosting::message(SHARE_ASKED);
-                    w.put_u16(me);
+                    w.put_u16(from);
                     w.put_string(&url);
                     self.send_plugin(owner, w.as_slice());
                 }
@@ -136,11 +137,11 @@ impl Server {
                 } else {
                     None
                 };
-                let asked = self.hosting.asks.remove(&(requester, me, url.clone()));
+                let asked = self.hosting.asks.remove(&(requester, from, url.clone()));
                 if asked.is_some_and(|at| at.elapsed() <= ASK_TIMEOUT) {
                     let offered =
-                        avatar.filter(|(id, _)| self.hosting.ledger.is_offered_by(me, id));
-                    self.answer_share(requester, me, &url, offered);
+                        avatar.filter(|(id, _)| self.hosting.ledger.is_offered_by(from, id));
+                    self.answer_share(requester, from, &url, offered);
                 }
             }
             _ => {}
