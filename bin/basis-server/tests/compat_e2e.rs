@@ -3,7 +3,7 @@
 //! The unit tests cover codec and message layout in-process. These tests instead start the
 //! real `basis-server-rs` executable and talk to it the way an existing deployment does:
 //!
-//! - first boot creates the C# `config.xml` schema (v19) and seeds `permissions.xml`,
+//! - first boot creates the C# `config.xml` schema (v20) and seeds `permissions.xml`,
 //! - an older `config.xml` is upgraded the way the C# server upgrades it,
 //! - the log lines and `Logs/yyyy-MM-dd.log` file keep the C# shape,
 //! - the health / REST endpoints keep the C# status codes, headers and payload fields,

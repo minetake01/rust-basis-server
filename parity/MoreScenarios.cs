@@ -399,6 +399,37 @@ public static partial class Scenarios
             w.Step("alice moves", () => { road.Move(); w.PumpFor(3000); });
             w.Step("after", () => { Say(alice, "three"); Say(bob, "four"); });
         });
+        // A small change to a player who stores much is sent in one packet, but has the server write all
+        // of it. So most of these are still in progress when the first is answered and the address changes.
+        Add("change of address while storing", w =>
+        {
+            using var road = new Relay(w.Port);
+            var alice = w.Join("alice", World.Alice, port: road.Port);
+            w.PumpFor(300);
+            ushort id = 1;
+            void Store(string key, int bytes, byte value) => alice.Send(N.StorageChannel, ReliableOrdered,
+                Wire(writer => BasisStorageProtocol.WriteRequest(writer, new BasisStorageRequest { Op = BasisStorageOp.Set, RequestId = id++, Scope = "s", Key = key, Value = Enumerable.Repeat(value, bytes).ToArray() })));
+            void Rush(Func<bool> done, int most)
+            {
+                for (var clock = System.Diagnostics.Stopwatch.StartNew(); !done() && clock.ElapsedMilliseconds < most;) alice.Pump();
+            }
+            for (int part = 0; part < 2; part++)
+                w.Step($"fill {part}", () =>
+                {
+                    for (int key = 0; key < 8; key++) Store($"{part}{key}", 60_000, 1);
+                    w.PumpFor(4500);
+                });
+            for (byte round = 1; round <= 5; round++)
+                w.Step($"answers {round}", () =>
+                {
+                    for (int i = 0; i < 9; i++) Store("small", 1, (byte)(10 * round + i));
+                    Rush(() => alice.Pending > 0, 5000);
+                    road.Move();
+                    alice.Send(N.ChatChannel, ReliableOrdered, u(2), Encoding.UTF8.GetBytes("hi"), true);
+                    Rush(() => false, 300);
+                    w.PumpFor(4700);
+                });
+        }, ("StorageMaxBytesPerPlayer", "1048576"));
         Add("change of address refused", w =>
         {
             w.SetTransport("AllowPeerAddressChange", "false");
@@ -490,7 +521,8 @@ public static partial class Scenarios
                 {
                     // Whoever it was for has closed.
                 }
-                if (idle) Thread.Sleep(1);
+                // Sleeping takes up to 15 ms on Windows, longer than most answers.
+                if (idle) Thread.Sleep(0);
             }
         }
 
@@ -517,12 +549,12 @@ public static partial class Scenarios
                     alice.Send(N.StorageChannel, ReliableOrdered, Wire(writer => BasisStorageProtocol.WriteRequest(writer, new BasisStorageRequest { Op = op, RequestId = 9, Scope = "game \u00E9\u4E16", Key = key, Value = value })));
                 void Modify(ModifyResource change) => admin.Send(N.ModifyResourceChannel, ReliableOrdered, Wire(change.Serialize));
                 void Save(string id) => Modify(new ModifyResource { LoadedNetID = id, Op = ModifyResource.OpSaveToDisk, HasTransform = true, PositionX = 1.5f, PositionY = -1e-7f, PositionZ = 12345678f, QuaternionW = 1, ScaleX = 2, ScaleY = 2, ScaleZ = 2 });
-                const string odd = "../<odd> & \u4E16";
+                const string odd = "../<odd> & \u4E16", team = "R&D \"<\u00E9>\" '1'\t&amp;";
                 w.Step("store", () => { Store(BasisStorageOp.Set, "score", [1, 2, 3]); Store(BasisStorageOp.Set, "\uD83D\uDE00", new byte[300]); });
                 w.Step("props", () => { Load(alice, "prop-1", mode: 0); Load(alice, odd, mode: 0); });
                 w.Step("save them", () => { Save("prop-1"); Save(odd); });
                 w.Step("freeze", () => Modify(new ModifyResource { LoadedNetID = "prop-1", Static = true, StaticAdminLocked = true }));
-                w.Step("rights", () => { Ask(admin, AdminRequestMode.CreateGroup, "helpers"); Ask(admin, AdminRequestMode.SetGroupNode, "helpers", "basis.moderation.kick", true); Ask(admin, AdminRequestMode.SetUserGroup, World.Bob.Did, "helpers", true); });
+                w.Step("rights", () => { Ask(admin, AdminRequestMode.CreateGroup, team); Ask(admin, AdminRequestMode.SetGroupNode, team, "basis.moderation.kick", true); Ask(admin, AdminRequestMode.SetUserGroup, World.Bob.Did, team, true); });
                 w.Step("mute", () => Ask(admin, AdminRequestMode.SetTextMute, World.Alice.Did, true));
                 w.Step("settings", () => { Ask(admin, AdminRequestMode.GlobalToggleProps); Ask(admin, AdminRequestMode.SetServerMotd, "a <b> & \"c\""); Ask(admin, AdminRequestMode.SetProtectionSettings, u(2), "ConnectAttemptBurstPerAddress", 33d, "MaxPendingLogins", 100d); });
                 w.Step("library", () => Ask(admin, AdminRequestMode.AddDefaultLibraryItem, b(2), "https://a/item?x=1&y=2", "pw"));
@@ -537,12 +569,100 @@ public static partial class Scenarios
                 w.Step("alice reads", () => { Store(BasisStorageOp.Get, "score"); Store(BasisStorageOp.Keys, ""); Store(BasisStorageOp.Usage, ""); });
                 w.Step("alice speaks", () => alice.Send(N.ChatChannel, ReliableOrdered, u(2), Encoding.UTF8.GetBytes("hi"), true));
                 w.Step("lists", () => { Ask(admin, AdminRequestMode.GetPermissions); Ask(admin, AdminRequestMode.GetProtectionSettings); Ask(admin, AdminRequestMode.GetAllowlist); });
+                w.Step("more rights", () => { Ask(admin, AdminRequestMode.SetGroupNode, team, "basis.moderation.mute", true); Ask(admin, AdminRequestMode.GetPermissions); });
                 w.Step("remove a prop", () => admin.Send(N.UnloadResourceChannel, ReliableOrdered, b(0), "prop-1"));
                 w.PumpFor(1500);
                 w.Restart(next);
                 w.Step("one prop is left", () => w.Join("alice", World.Alice));
             });
         }
+    }
+}
+
+/// What whoever runs the server sees of it: `/health`, `basisctl`, the log and the files.
+public static partial class Scenarios
+{
+    private static void Operators()
+    {
+        foreach (var statistics in new[] { "true", "false" })
+            Add($"what is shown of the settings, statistics {statistics}", w =>
+            {
+                var (admin, _, bob) = w.Crowd();
+                void Look(string step)
+                {
+                    using var health = System.Text.Json.JsonDocument.Parse(w.Http(w.HealthPort, "GET", "/health", authorization: null).Body);
+                    // The other fields are figures of the process or of its transport.
+                    var fields = health.RootElement.EnumerateObject().Where(p => p.Name is "listening" or "ready" or "visitors" or "capacity" or "version" or "sent" or "recv" or "packetsSent" or "packetsRecv" or "currentTime" or "startTime");
+                    w.Record($"{step}: health", fields.Select(p => p.Name is "listening" or "ready" or "visitors" or "capacity" or "version" ? $"{p.Name} = {p.Value.GetRawText()}" : p.Name).Order(StringComparer.Ordinal));
+                    w.Record($"{step}: status", w.Control("run /status"));
+                    w.Record($"{step}: players", w.Control("run /players"));
+                }
+                Look("before");
+                w.Step("change", () => { Ask(admin, AdminRequestMode.SetGlobalPeerLimit, 50); Ask(admin, AdminRequestMode.SetServerName, "New <name>"); Ask(admin, AdminRequestMode.RenamePlayer, u(1), "Alicia"); });
+                Look("after");
+                w.Step("bob leaves", bob.Leave);
+                Look("without bob");
+            }, ("EnableStatistics", statistics));
+        Add("control", w =>
+        {
+            w.Crowd();
+            foreach (var request in new[] { "run /help", "run /STATUS now", "run status", "run //status", "run /nope", "run ", "run", "nonsense", "" })
+                w.Record($"'{request}'", w.Control(request));
+            w.Step("everybody hears of the end", () => { w.Record("shutdown", w.Control("run /shutdown")); w.PumpFor(1500); });
+            w.Record("end", [w.Ending()]);
+        });
+        Add("repeated log lines", w =>
+        {
+            var (admin, alice, _) = w.Crowd();
+            string[] lines = ["Unknown EventsChannel", "over the length limit", "Already have Object", "Nothing to unload", "network-id limit", "table is full", "Rejected"];
+            void Provoke(string step, int guests)
+            {
+                w.Step(step, () =>
+                {
+                    for (int i = 0; i < 10; i++)
+                    {
+                        Tell(alice, 200);
+                        Load(admin, "w", url: "https://a/world");
+                        Load(admin, new string('n', 300));
+                        admin.Send(N.UnloadResourceChannel, ReliableOrdered, b(1), "nothing");
+                        alice.Send(N.netIDAssignChannel, ReliableOrdered, $"{step} {i}");
+                    }
+                });
+                for (int i = 0; i < guests; i++) w.Step($"{step}, guest {i}", () => w.Join("carol", World.Carol, wait: false, password: "wrong"));
+                w.Record($"{step}: log", w.Logged(lines).Order(StringComparer.Ordinal));
+            }
+            Provoke("at first", 3);
+            w.PumpFor(4000);
+            Provoke("later", 1);
+            w.Step("all of them", () => Ask(admin, AdminRequestMode.SetProtectionSettings, u(1), "RepeatedLogIntervalSeconds", 0d));
+            w.PumpFor(4000);
+            Provoke("without limit", 3);
+        }, ("RepeatedLogIntervalSeconds", "4"), ("MaxNetworkIdsPerPlayer", "3"));
+        // A file that is overwritten where it is is lost if the server dies meanwhile. Whoever opened it
+        // before the change then sees the new content; if it is replaced, the former.
+        Add("how files are changed", w =>
+        {
+            var (admin, _, _) = w.Crowd();
+            void Change(int number)
+            {
+                w.Step($"change {number}", () =>
+                {
+                    Ask(admin, AdminRequestMode.SetServerMotd, $"motd {number}");
+                    Ask(admin, AdminRequestMode.SetProtectionSettings, u(1), "ConnectAttemptBurstPerAddress", 30d + number);
+                    Ask(admin, AdminRequestMode.AddAllowlist, $"did:key:{number}");
+                });
+                w.PumpFor(1500);
+            }
+            Change(1);
+            var files = new[] { "config.xml", "transports/litenetlib.xml", "BasisAllowList.txt" }.Select(name => (Name: name, Path: Path.Combine(w.Directory, "config", name))).ToList();
+            var open = files.Select(f => new StreamReader(new FileStream(f.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))).ToList();
+            Change(2);
+            w.Record("files", files.Zip(open, (file, former) =>
+            {
+                using (former) return $"{file.Name}: {(File.ReadAllText(file.Path) == former.ReadToEnd() ? "overwritten" : "replaced")}";
+            }).ToList());
+            w.Record("left over", Directory.GetFiles(Path.Combine(w.Directory, "config"), "*.tmp", SearchOption.AllDirectories).Select(f => Path.GetFileName(f)).ToList());
+        });
     }
 }
 
