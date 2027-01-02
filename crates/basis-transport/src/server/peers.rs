@@ -259,9 +259,7 @@ impl Server {
         self.full_quality.remove(&id);
         self.opus.own_bitrates.remove(&id);
         self.avatars.movements.remove(&id);
-        for movement in self.avatars.movements.values_mut() {
-            movement.forget(id);
-        }
+        self.avatars.forget(id);
         for other in self.peers.values_mut() {
             other.voice_recipients.retain(|hearer| *hearer != id);
         }

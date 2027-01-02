@@ -1010,16 +1010,16 @@ impl Transport {
         Some(self.next_flush)
     }
 
-    /// Lets `serve` send to each of these clients, to many of them at the same time.
+    /// Lets `serve` send to each client for whom there is `work`, to many of them at the same time.
     pub fn serve<T: Send, R: Send>(
         &mut self,
-        mut work: HashMap<u16, T>,
+        mut work: impl FnMut(u16) -> Option<T>,
         serve: impl Fn(T, &mut Outlet<'_, '_>) -> R + Sync,
     ) -> Vec<R> {
         let (hold, wire, recording) = (self.hold, &self.wire, self.traffic.recording);
         let connections = self.connections.iter_mut();
         let jobs: Vec<(T, &mut Connection)> = connections
-            .filter_map(|(id, connection)| Some((work.remove(id)?, connection)))
+            .filter_map(|(id, connection)| Some((work(*id)?, connection)))
             .collect();
         let run = |(work, connection): (T, &mut Connection), out: &mut Batch<'_>| {
             let mut outlet = Outlet {

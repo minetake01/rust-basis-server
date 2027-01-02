@@ -1,6 +1,6 @@
 //! Avatar messages for one receiver, packed into compressed bundles.
 
-use basis_protocol::bundle::{build_groups, Zstd};
+use basis_protocol::bundle::{Builder, Zstd};
 use basis_protocol::{COMPRESSED_AVATAR_BUNDLE_CHANNEL, DELTA_AVATAR_CHANNEL};
 use std::ops::AddAssign;
 
@@ -17,6 +17,14 @@ pub struct Bundling {
     /// How small messages are expected to get. A bundle that turns out too large was for nothing.
     pub ratio: f32,
     pub zstd: Zstd,
+}
+
+impl Bundling {
+    /// Whether messages of this channel get smaller in a bundle. Deltas do not, unless Zstd is to be
+    /// used for them: LZ4 only stores them here, and the transport merges what is sent singly.
+    pub fn suits(&self, channel: u8) -> bool {
+        self.zstd.enabled && (channel != DELTA_AVATAR_CHANNEL || self.zstd.deltas)
+    }
 }
 
 /// What was sent, for telemetry.
@@ -43,71 +51,50 @@ fn raw_size(messages: &[Message<'_>]) -> usize {
     messages.iter().map(|(_, content)| content.len() + 4).sum()
 }
 
-fn bundle(messages: &[Message<'_>], zstd: Zstd) -> Option<Vec<u8>> {
-    let mut groups: Vec<(u8, Vec<&[u8]>)> = Vec::new();
-    for (channel, content) in messages {
-        match groups.last_mut() {
-            Some((last, contents)) if last == channel => contents.push(content),
-            _ => groups.push((*channel, vec![content])),
-        }
-    }
-    build_groups(&groups, zstd)
-}
-
-/// Sends messages to one receiver, as bundles where that pays off. Without Zstd it does not: LZ4 is
-/// only used to store them, and the transport merges what is sent singly.
+/// Sends messages to one receiver in bundles, except for those with which that does not pay off.
 pub fn pack(
     messages: &mut [Message<'_>],
-    bundling: Option<&Bundling>,
+    b: &Bundling,
+    builder: &mut Builder,
     mut send: impl FnMut(u8, &[u8]),
 ) -> Totals {
     let mut totals = Totals::default();
-    let mut alone = &*messages;
-    if let Some(b) = bundling.filter(|b| b.zstd.enabled) {
-        let plain = |channel: u8| channel == DELTA_AVATAR_CHANNEL && !b.zstd.deltas;
-        messages.sort_by_key(|(channel, _)| (plain(*channel), *channel));
-        let count = messages.partition_point(|(channel, _)| !plain(*channel));
-        let (mut rest, others) = messages.split_at(count);
-        let mut ratio = b.ratio;
-        while rest.len() >= b.min_messages {
-            let mut size = 0;
-            let fits = |message: &&Message<'_>| {
-                size += message.1.len() + 4;
-                size as f32 * ratio <= b.max_bytes as f32 && size < usize::from(u16::MAX)
-            };
-            let count = rest.iter().take_while(fits).count().max(1);
-            let raw = raw_size(&rest[..count]);
-            if raw < b.min_bytes {
-                break;
+    messages.sort_by_key(|(channel, _)| *channel);
+    let mut rest = &*messages;
+    let mut ratio = b.ratio;
+    while rest.len() >= b.min_messages {
+        let mut size = 0;
+        let fits = |message: &&Message<'_>| {
+            size += message.1.len() + 4;
+            size as f32 * ratio <= b.max_bytes as f32 && size < usize::from(u16::MAX)
+        };
+        let count = rest.iter().take_while(fits).count().max(1);
+        let raw = raw_size(&rest[..count]);
+        if raw < b.min_bytes {
+            break;
+        }
+        match builder.build(&rest[..count], b.zstd) {
+            Some(done) if done.len() <= b.max_bytes => {
+                ratio = ratio.max(done.len() as f32 / raw as f32);
+                totals.bundles += 1;
+                totals.bundled_messages += count as u64;
+                totals.raw_bytes += raw as u64;
+                totals.wire_bytes += done.len() as u64;
+                send(COMPRESSED_AVATAR_BUNDLE_CHANNEL, done);
+                rest = &rest[count..];
             }
-            match bundle(&rest[..count], b.zstd) {
-                Some(done) if done.len() <= b.max_bytes => {
-                    ratio = ratio.max(done.len() as f32 / raw as f32);
-                    totals.bundles += 1;
-                    totals.bundled_messages += count as u64;
-                    totals.raw_bytes += raw as u64;
-                    totals.wire_bytes += done.len() as u64;
-                    send(COMPRESSED_AVATAR_BUNDLE_CHANNEL, &done);
-                    rest = &rest[count..];
-                }
-                Some(large) if count > 1 => {
-                    ratio = (ratio * 1.1).max(large.len() as f32 / raw as f32 * 1.05);
-                }
-                _ => {
-                    totals.single_messages += 1;
-                    send(rest[0].0, rest[0].1);
-                    rest = &rest[1..];
-                }
+            Some(large) if count > 1 => {
+                ratio = (ratio * 1.1).max(large.len() as f32 / raw as f32 * 1.05);
+            }
+            _ => {
+                totals.single_messages += 1;
+                send(rest[0].0, rest[0].1);
+                rest = &rest[1..];
             }
         }
-        for (channel, content) in rest {
-            send(*channel, content);
-        }
-        totals.single_messages += rest.len() as u64;
-        alone = others;
     }
-    totals.single_messages += alone.len() as u64;
-    for (channel, content) in alone {
+    totals.single_messages += rest.len() as u64;
+    for (channel, content) in rest {
         send(*channel, content);
     }
     totals
@@ -134,7 +121,8 @@ mod tests {
     fn sent(messages: &[Owned]) -> Vec<Owned> {
         let mut out = Vec::new();
         let mut messages: Vec<Message<'_>> = messages.iter().map(|(c, m)| (*c, &m[..])).collect();
-        pack(&mut messages, Some(&BUNDLING), |channel, content| {
+        let builder = &mut Builder::default();
+        pack(&mut messages, &BUNDLING, builder, |channel, content| {
             out.push((channel, content.to_vec()));
         });
         out
@@ -175,7 +163,7 @@ mod tests {
                 expected.push((channel, content));
             }
             let sent = sent(&expected);
-            expected.sort_by_key(|(channel, _)| (*channel == DELTA_AVATAR_CHANNEL, *channel));
+            expected.sort_by_key(|(channel, _)| *channel);
             assert_eq!(received(sent), expected);
         }
     }

@@ -306,9 +306,7 @@ impl Server {
         let position = peer.position.unwrap_or_default();
         info!("Peer connected: {id}");
         self.keys.ledger.arrive(id);
-        for movement in self.avatars.movements.values_mut() {
-            movement.show_to_newcomer(id);
-        }
+        self.avatars.forget(id);
         self.status.players().push(basis_status::Player {
             id,
             uuid,

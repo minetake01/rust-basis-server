@@ -58,23 +58,23 @@ impl Compressor {
         }
     }
 
-    fn compress(&mut self, raw: &[u8]) -> Option<Vec<u8>> {
+    /// Appends to `out`.
+    fn compress(&mut self, raw: &[u8], out: &mut Vec<u8>) -> bool {
+        let start = out.len();
         // SAFETY: both buffers are as long as stated, and the context is only used here.
-        unsafe {
-            let mut output = vec![0u8; zstd_sys::ZSTD_compressBound(raw.len())];
-            let written = zstd_sys::ZSTD_compress2(
+        let written = unsafe {
+            out.resize(start + zstd_sys::ZSTD_compressBound(raw.len()), 0);
+            zstd_sys::ZSTD_compress2(
                 self.context,
-                output.as_mut_ptr() as *mut c_void,
-                output.len(),
+                out[start..].as_mut_ptr() as *mut c_void,
+                out.len() - start,
                 raw.as_ptr() as *const c_void,
                 raw.len(),
-            );
-            if written == 0 || is_error(written) {
-                return None;
-            }
-            output.truncate(written);
-            Some(output)
-        }
+            )
+        };
+        let done = written != 0 && !is_error(written);
+        out.truncate(start + if done { written } else { 0 });
+        done
     }
 }
 
@@ -87,23 +87,24 @@ impl Drop for Compressor {
     }
 }
 
-/// Compresses `raw` into a magicless dictionary frame.
-pub fn compress(raw: &[u8], level: i32) -> Option<Vec<u8>> {
+/// Appends `raw` to `out` as a magicless dictionary frame. `false` if that does not work.
+pub fn compress(raw: &[u8], level: i32, out: &mut Vec<u8>) -> bool {
     if DICTIONARY.is_empty() {
-        return None;
+        return false;
     }
     COMPRESSOR.with_borrow_mut(|kept| {
         if kept.as_ref().is_none_or(|kept| kept.level != level) {
             *kept = Compressor::new(level);
         }
-        let done = kept.as_mut()?.compress(raw);
-        if done.is_none() {
+        let done = kept.as_mut().is_some_and(|kept| kept.compress(raw, out));
+        if !done {
             // What failed once is not to be trusted again.
             *kept = None;
         }
         done
     })
 }
+
 /// Decompresses a magicless dictionary frame, bounded by `max_output`.
 pub fn decompress(data: &[u8], max_output: usize) -> Option<Vec<u8>> {
     if DICTIONARY.is_empty() {
@@ -149,6 +150,11 @@ pub fn decompress(data: &[u8], max_output: usize) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
 
+    fn compress(raw: &[u8], level: i32) -> Option<Vec<u8>> {
+        let mut out = vec![9];
+        super::compress(raw, level, &mut out).then(|| out.split_off(1))
+    }
+
     #[test]
     fn round_trips_against_the_embedded_dictionary() {
         let raw = b"avatar bundle payload with dictionary references".repeat(4);
@@ -166,8 +172,11 @@ mod tests {
         };
         for (seed, level) in [(1, -2), (7, -2), (7, 3), (1, 3), (13, -2)] {
             let kept = compress(&raw(seed), level).unwrap();
-            let new = Compressor::new(level).unwrap().compress(&raw(seed));
-            assert_eq!(Some(kept), new, "{seed} {level}");
+            let mut new = Vec::new();
+            assert!(Compressor::new(level)
+                .unwrap()
+                .compress(&raw(seed), &mut new));
+            assert_eq!(kept, new, "{seed} {level}");
         }
     }
 
