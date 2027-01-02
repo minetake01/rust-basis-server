@@ -57,8 +57,10 @@ use peers::{Content, Limit, Peer};
 const RX_BUFFER_BYTES: usize = 65535;
 /// C# `NetworkIntervalPoll`: how often resends, pings and timeouts are looked at.
 const UPDATE_INTERVAL: Duration = Duration::from_millis(15);
-/// For how long to do nothing but handle datagrams.
-const LONGEST_BURST: Duration = Duration::from_millis(1);
+/// With less time to spare than this, the server is in a hurry.
+const ENOUGH_IDLE: f64 = 0.3;
+/// For how long to handle datagrams at least, if there are that many.
+const LEAST_BURST: Duration = Duration::from_millis(5);
 
 fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
     let dx = a[0] - b[0];
@@ -286,6 +288,8 @@ impl Server {
 
     pub fn run(&mut self) -> io::Result<()> {
         let mut inbound = self.net.listen()?;
+        // The share of its time the server has spent waiting lately.
+        let mut idle = 1.0;
         loop {
             let iteration = Instant::now();
             if self
@@ -324,8 +328,9 @@ impl Server {
             }
             let mut received = inbound.next(until.duration_since(before_receive))?;
             let after_receive = Instant::now();
-            // Nothing above has to be looked at after every single datagram.
-            let until = until.min(after_receive + LONGEST_BURST);
+            // If everything is late, this still gets its time: clients repeat what is not
+            // acknowledged, so a backlog here would make for even more to do.
+            let until = until.max(after_receive + LEAST_BURST);
             while let Some((mut datagram, addr)) = received {
                 self.status
                     .counters
@@ -346,6 +351,11 @@ impl Server {
                 received = inbound.next(Duration::ZERO)?;
             }
             let finished = Instant::now();
+            let waited = (after_receive - before_receive).as_secs_f64();
+            let passed = (finished - iteration).as_secs_f64();
+            // What happened half a second ago hardly counts any more.
+            idle += (waited - idle * passed) * 8.0 / (1.0 + 8.0 * passed);
+            self.net.hurry = idle < ENOUGH_IDLE;
             self.telemetry.record_iteration(
                 (before_receive - iteration) + (finished - after_receive),
                 after_receive - before_receive,

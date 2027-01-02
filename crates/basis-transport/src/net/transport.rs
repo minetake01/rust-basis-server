@@ -218,10 +218,11 @@ pub struct Message {
 fn for_each<T: Send, R: Send>(
     crew: &mut Crew,
     jobs: Vec<T>,
+    hurry: bool,
     wire: &Wire,
     run: impl Fn(T, &mut Batch<'_>) -> R + Sync,
 ) -> Vec<R> {
-    crew.run(jobs, |jobs| {
+    crew.run(jobs, hurry, |jobs| {
         let mut out = Batch::new(wire);
         let done = jobs.into_iter().map(|job| run(job, &mut out)).collect();
         out.send();
@@ -419,6 +420,8 @@ pub struct Transport {
     hold: Duration,
     /// When to look for packets that have waited long enough.
     next_flush: Instant,
+    /// There is more to do than time for it, so others should help early.
+    pub hurry: bool,
     serving: Crew,
     flushing: Crew,
     updating: Crew,
@@ -510,6 +513,7 @@ impl Transport {
             },
             hold: Duration::try_from_secs_f32(c.merge_hold_ms / 1000.0).unwrap_or_default(),
             next_flush: Instant::now(),
+            hurry: false,
             serving: Crew::default(),
             flushing: Crew::default(),
             updating: Crew::default(),
@@ -928,9 +932,13 @@ impl Transport {
         let interval = milliseconds(c.ping_interval_ms);
         let (hold, wire) = (self.hold, &self.wire);
         let connections = self.connections.values_mut().collect();
-        let resends = for_each(&mut self.updating, connections, wire, |connection, out| {
-            connection.update(now, interval, hold, out)
-        });
+        let resends = for_each(
+            &mut self.updating,
+            connections,
+            self.hurry,
+            wire,
+            |connection, out| connection.update(now, interval, hold, out),
+        );
         resends.into_iter().sum()
     }
 
@@ -989,9 +997,13 @@ impl Transport {
                 over
             };
             let due = self.connections.values_mut().filter(waited).collect();
-            for_each(&mut self.flushing, due, &self.wire, |connection, out| {
-                connection.flush(out)
-            });
+            for_each(
+                &mut self.flushing,
+                due,
+                self.hurry,
+                &self.wire,
+                |connection, out| connection.flush(out),
+            );
             // A little later more of them can go at once.
             self.next_flush = next.max(now + FLUSH_INTERVAL);
         }
@@ -1018,7 +1030,7 @@ impl Transport {
             };
             (serve(work, &mut outlet), outlet.sent)
         };
-        let done = for_each(&mut self.serving, jobs, wire, run);
+        let done = for_each(&mut self.serving, jobs, self.hurry, wire, run);
         let count = |(result, sent): (R, Option<Vec<(u8, usize)>>)| {
             for (channel, bytes) in sent.into_iter().flatten() {
                 self.traffic.send(channel, bytes);

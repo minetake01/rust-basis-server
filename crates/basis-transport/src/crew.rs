@@ -6,6 +6,8 @@ use rayon::iter::{IntoParallelIterator, ParallelIterator};
 
 /// How long a thread should be busy at least, in seconds.
 const WORTH_WAKING: f64 = 0.001;
+/// The same while the server has no time to spare: it then matters more to be done soon.
+const WORTH_WAKING_IN_A_HURRY: f64 = 0.000_15;
 /// How much the latest round counts in the estimate.
 const WEIGHT: f64 = 0.1;
 
@@ -17,8 +19,13 @@ pub struct Crew {
 }
 
 impl Crew {
-    fn parts(&self, jobs: usize) -> usize {
-        let worth = (self.each * jobs as f64 / WORTH_WAKING).ceil() as usize;
+    fn parts(&self, jobs: usize, hurry: bool) -> usize {
+        let least = if hurry {
+            WORTH_WAKING_IN_A_HURRY
+        } else {
+            WORTH_WAKING
+        };
+        let worth = (self.each * jobs as f64 / least).ceil() as usize;
         worth.clamp(1, rayon::current_num_threads()).min(jobs)
     }
 
@@ -26,6 +33,7 @@ impl Crew {
     pub fn run<T: Send, R: Send>(
         &mut self,
         jobs: Vec<T>,
+        hurry: bool,
         some: impl Fn(Vec<T>) -> Vec<R> + Sync,
     ) -> Vec<R> {
         let count = jobs.len();
@@ -37,7 +45,7 @@ impl Crew {
             let done = some(jobs);
             (done, start.elapsed().as_secs_f64())
         };
-        let size = count.div_ceil(self.parts(count));
+        let size = count.div_ceil(self.parts(count, hurry));
         let (done, spent) = if size >= count {
             timed(jobs)
         } else {
@@ -70,16 +78,18 @@ mod tests {
                 let mut crew = Crew { each };
                 let double = |jobs: Vec<u32>| jobs.into_iter().map(|job| job * 2).collect();
                 let expected: Vec<u32> = (0..count).map(|job| job * 2).collect();
-                assert_eq!(crew.run((0..count).collect(), double), expected);
+                assert_eq!(crew.run((0..count).collect(), false, double), expected);
             }
         }
     }
 
     #[test]
     fn little_work_stays_on_one_thread() {
-        let parts = |each, jobs| Crew { each }.parts(jobs);
+        let parts = |each, jobs| Crew { each }.parts(jobs, false);
         assert_eq!(parts(0.0, 1000), 1);
         assert_eq!(parts(0.000_001, 1000), 1);
+        let hurried = Crew { each: 0.000_001 }.parts(1000, true);
+        assert!(hurried > 1 || rayon::current_num_threads() == 1);
         assert_eq!(parts(1.0, 1), 1);
         assert_eq!(parts(1.0, 100_000), rayon::current_num_threads());
     }

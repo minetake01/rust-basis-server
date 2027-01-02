@@ -561,11 +561,14 @@ impl Server {
         if due.is_empty() {
             return;
         }
-        let shared = self.avatars.sharing.run(due.iter_mut().collect(), |due| {
-            let due = due.into_iter();
-            due.map(|(id, movement, origin)| movement.share(*id, *origin, &round))
-                .collect()
-        });
+        let shared = self
+            .avatars
+            .sharing
+            .run(due.iter_mut().collect(), self.net.hurry, |due| {
+                let due = due.into_iter();
+                due.map(|(id, movement, origin)| movement.share(*id, *origin, &round))
+                    .collect()
+            });
         // From here on by receiver: who sent it, and what.
         let mut inboxes: Vec<Vec<(usize, Pending)>> = Vec::new();
         inboxes.resize_with(round.receivers.len(), Vec::new);
