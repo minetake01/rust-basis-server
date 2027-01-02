@@ -39,8 +39,9 @@ const NACK_INTERVAL: Duration = Duration::from_secs(1);
 /// How often poses go out.
 const TICK: Duration = Duration::from_millis(12);
 
-/// For how long the distance between two players is taken to stay the same, as in [`Round::now`].
-const DISTANCE_HOLDS: u32 = 500;
+/// For how long the distance between two players is taken to stay the same, in the units of
+/// [`Round::now`]. C# only measures it every 125 ticks, which is more than a second.
+const DISTANCE_HOLDS: u32 = 2500;
 
 /// What a receiver can build on, and how far its distance to the player counts.
 #[derive(Clone, Copy, Default)]
@@ -127,6 +128,8 @@ pub(super) struct Movement {
     keyframe_sequence: u8,
     keyframe_generation: u32,
     keyframe_at: Instant,
+    /// The current pose as a delta to the keyframe, in full quality.
+    change: Option<Vec<u8>>,
     small_deltas: u32,
     stretch: u32,
     /// Channels and encoded messages of the current keyframe and pose, by quality.
@@ -152,6 +155,7 @@ impl Movement {
             keyframe_sequence: 0,
             keyframe_generation: 1,
             keyframe_at: now,
+            change: None,
             small_deltas: 0,
             stretch: 0,
             keyframe_messages: Default::default(),
@@ -175,6 +179,7 @@ impl Movement {
         self.generation += 1;
         self.pose = pose;
         self.delta_messages = Default::default();
+        self.change = None;
         self.due = Some(now);
         let age = now.duration_since(self.keyframe_at).as_millis() as i64;
         let fresh = !full && c.delta_compression && age < self.keyframe_interval(self.stretch, c);
@@ -205,6 +210,7 @@ impl Movement {
                 self.stretch += 1;
             }
         }
+        self.change = Some(change);
         true
     }
 
@@ -235,9 +241,15 @@ impl Movement {
             && known == Some((self.keyframe_generation, quality))
         {
             self.delta_messages[index].get_or_insert_with(|| {
-                let (before, _) = reduce(&self.keyframe, quality, c);
                 let (after, additional) = reduce(&self.pose, quality, c);
-                let change = delta::build(&before, &after, quality).unwrap_or_default();
+                let known = self
+                    .change
+                    .as_ref()
+                    .filter(|_| quality == AvatarQuality::High);
+                let change = known.cloned().unwrap_or_else(|| {
+                    let (before, _) = reduce(&self.keyframe, quality, c);
+                    delta::build(&before, &after, quality).unwrap_or_default()
+                });
                 let sequences = (self.sequence, self.keyframe_sequence);
                 let message = build_delta_relay(sender, quality, sequences, &change, &additional);
                 (DELTA_AVATAR_CHANNEL, message)

@@ -155,7 +155,6 @@ pub fn apply(keyframe: &[u8], delta: &[u8], quality: AvatarQuality) -> Option<(V
     Some((pose, bits.at.div_ceil(8)))
 }
 
-#[derive(Default)]
 struct BitWriter {
     data: Vec<u8>,
     at: usize,
@@ -182,7 +181,10 @@ pub fn build(keyframe: &[u8], current: &[u8], quality: AvatarQuality) -> Option<
         return None;
     }
     let mut mask = [0u8; MASK_BYTES];
-    let mut body = BitWriter::default();
+    let mut body = BitWriter {
+        data: Vec::with_capacity(size),
+        at: 0,
+    };
     let mut values: Vec<(&Channel, u32, u32)> = Vec::new();
     for (index, field) in fields(quality).iter().enumerate() {
         values.clear();

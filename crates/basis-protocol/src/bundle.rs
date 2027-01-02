@@ -34,7 +34,9 @@ pub struct Zstd {
 /// Builds a bundle from channel-grouped payloads. Returns `None` when a group is empty,
 /// a payload exceeds u16, or the raw body would exceed u16.
 pub fn build_groups<C: AsRef<[u8]>>(groups: &[(u8, Vec<C>)], zstd: Zstd) -> Option<Vec<u8>> {
-    let mut raw = Vec::new();
+    let sizes = groups.iter().flat_map(|(_, payloads)| payloads);
+    let size = sizes.map(|payload| payload.as_ref().len() + 4).sum();
+    let mut raw = Vec::with_capacity(size);
     for (channel, payloads) in groups {
         if payloads.is_empty() {
             return None;
