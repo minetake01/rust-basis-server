@@ -11,15 +11,15 @@ const WORTH_WAKING_IN_A_HURRY: f64 = 0.000_15;
 /// How much the latest round counts in the estimate.
 const WEIGHT: f64 = 0.1;
 
-/// Leaves a processor to the thread that receives, if there are enough: what is not read in time is
-/// thrown away by the system.
+/// One thread for each core. Leaves one processor to the thread that receives, if there are enough:
+/// what is not read in time is thrown away by the system.
 pub fn limit_threads() {
     let processors = std::thread::available_parallelism().map_or(1, |count| count.get());
-    if processors > 2 {
-        let pool = rayon::ThreadPoolBuilder::new().num_threads(processors - 1);
-        // It may have been set before, which is as good.
-        let _ = pool.build_global();
-    }
+    let most = if processors > 2 { processors - 1 } else { 1 };
+    let threads = basis_process::workers().min(most);
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(threads);
+    // It may have been set before, which is as good.
+    let _ = pool.build_global();
 }
 
 /// For one kind of work that is done again and again.

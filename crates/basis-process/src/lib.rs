@@ -24,6 +24,25 @@ pub struct Memory {
     pub available: u64,
 }
 
+/// How many threads can work without getting in each other's way: two on the same core take longer for
+/// the same work, and count as busy for all that time.
+pub fn workers() -> usize {
+    // What this process may use, which can be less than the machine has.
+    let usable = std::thread::available_parallelism().map_or(1, |count| count.get());
+    let per_core = System::new()
+        .physical_core_count()
+        .filter(|cores| *cores > 0)
+        .map_or(1, |cores| num_logical() / cores);
+    (usable / per_core.max(1)).max(1)
+}
+
+/// The processors of the whole machine, as the system counts them.
+fn num_logical() -> usize {
+    let mut system = System::new();
+    system.refresh_cpu_list(sysinfo::CpuRefreshKind::nothing());
+    system.cpus().len()
+}
+
 impl Default for Observer {
     fn default() -> Self {
         Self::new()
