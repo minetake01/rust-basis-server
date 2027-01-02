@@ -16,7 +16,7 @@ use basis_status::Status;
 use basis_wire::{Reader, Writer};
 use ed25519_dalek::{Signature, Verifier};
 use keys::ledger as content_keys;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::io;
 use std::net::{IpAddr, SocketAddr};
@@ -57,6 +57,10 @@ use peers::{Content, Limit, Peer};
 const RX_BUFFER_BYTES: usize = 65535;
 /// C# `NetworkIntervalPoll`: how often resends, pings and timeouts are looked at.
 const UPDATE_INTERVAL: Duration = Duration::from_millis(15);
+/// With less time to spare than this, the server is in a hurry.
+const ENOUGH_IDLE: f64 = 0.3;
+/// For how long to handle datagrams at least, if there are that many.
+const LEAST_BURST: Duration = Duration::from_millis(5);
 
 fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
     let dx = a[0] - b[0];
@@ -113,8 +117,10 @@ pub struct Server {
     /// Also holds the current state of every lock and limit an admin can change.
     config: ServerConfig,
     net: Transport,
-    peers: HashMap<u16, Peer>,
+    peers: BTreeMap<u16, Peer>,
     admissions: u64,
+    /// Players the others have not been told of yet: admission, id and introduction.
+    arrivals: Vec<(u64, u16, Vec<u8>)>,
     // Rights and moderation.
     permissions: basis_permissions::PermissionStore,
     access: Access,
@@ -216,9 +222,10 @@ impl Server {
         let permissions = files.permissions();
         let now = Instant::now();
         let mut server = Self {
-            peers: HashMap::new(),
+            peers: BTreeMap::new(),
             net,
             admissions: 0,
+            arrivals: Vec::new(),
             permissions,
             access: Access {
                 allowlist: files.allowlist(),
@@ -281,6 +288,8 @@ impl Server {
 
     pub fn run(&mut self) -> io::Result<()> {
         let mut inbound = self.net.listen()?;
+        // The share of its time the server has spent waiting lately.
+        let mut idle = 1.0;
         loop {
             let iteration = Instant::now();
             if self
@@ -293,7 +302,8 @@ impl Server {
             }
             if iteration >= self.next_update {
                 self.next_update = iteration + UPDATE_INTERVAL;
-                self.update_connections(iteration);
+                self.announce_arrivals();
+                self.update_connections(iteration, inbound.is_behind());
                 self.update_cameras(iteration);
                 self.expire_spheres(iteration);
                 self.reap_stale_peers(iteration);
@@ -304,14 +314,24 @@ impl Server {
                 self.update_clips(iteration);
                 self.flush_hosting();
                 self.update_storage(iteration);
+                self.reap_auth_timeouts();
             }
             self.update_avatars(iteration);
-            self.reap_auth_timeouts();
             self.carry_out_requests();
             let before_receive = Instant::now();
-            let received = inbound.next(UPDATE_INTERVAL);
+            let mut until = self.next_update;
+            if !self.avatars.movements.is_empty() {
+                until = until.min(self.avatars.next_poses);
+            }
+            if let Some(flush) = self.net.flush(before_receive) {
+                until = until.min(flush);
+            }
+            let mut received = inbound.next(until.duration_since(before_receive))?;
             let after_receive = Instant::now();
-            if let Some((mut datagram, addr)) = received? {
+            // If everything is late, this still gets its time: clients repeat what is not
+            // acknowledged, so a backlog here would make for even more to do.
+            let until = until.max(after_receive + LEAST_BURST);
+            while let Some((mut datagram, addr)) = received {
                 self.status
                     .counters
                     .rx_packets
@@ -320,13 +340,24 @@ impl Server {
                     .counters
                     .rx_bytes
                     .fetch_add(datagram.len() as u64, Ordering::Relaxed);
+                self.net.heard = inbound.since;
                 if self.net.unseal(&mut datagram, addr) {
                     if let Err(e) = self.handle_datagram(&datagram, addr) {
                         debug!("packet from {addr} rejected: {e}");
                     }
                 }
+                if Instant::now() >= until {
+                    break;
+                }
+                received = inbound.next(Duration::ZERO)?;
             }
+            self.net.heard = None;
             let finished = Instant::now();
+            let waited = (after_receive - before_receive).as_secs_f64();
+            let passed = (finished - iteration).as_secs_f64();
+            // What happened half a second ago hardly counts any more.
+            idle += (waited - idle * passed) * 8.0 / (1.0 + 8.0 * passed);
+            self.net.hurry = idle < ENOUGH_IDLE;
             self.telemetry.record_iteration(
                 (before_receive - iteration) + (finished - after_receive),
                 after_receive - before_receive,
@@ -344,8 +375,8 @@ impl Server {
         }
     }
 
-    fn update_connections(&mut self, now: Instant) {
-        let resends = self.net.update(now, &self.config);
+    fn update_connections(&mut self, now: Instant, behind: bool) {
+        let resends = self.net.update(now, behind, &self.config);
         if resends > 0 {
             self.telemetry.record_reliable(resends, 0);
         }
@@ -354,7 +385,7 @@ impl Server {
     fn report_telemetry(&mut self) {
         let online = self.players().len();
         let reliable_queue = self.net.unacknowledged();
-        let sent = std::mem::take(&mut self.avatars.queue.totals);
+        let sent = std::mem::take(&mut self.avatars.totals);
         self.telemetry.record_bundles(
             sent.bundles,
             sent.bundled_messages,
@@ -512,11 +543,6 @@ impl Server {
 
     // ---- sending
 
-    /// Without a look at whether it gets through.
-    fn send_unreliable(&mut self, to: u16, channel: u8, payload: &[u8]) {
-        self.net.send_unreliable(to, channel, payload);
-    }
-
     fn send_reliable(&mut self, to: u16, channel: u8, payload: &[u8]) {
         self.net.send(to, channel, payload, RELIABLE_ORDERED);
     }
@@ -542,6 +568,7 @@ impl Server {
 }
 
 pub fn run(config: ServerConfig) -> io::Result<()> {
+    crate::crew::limit_threads();
     let mut server = Server::bind(config)?;
     server.run()
 }
@@ -655,6 +682,7 @@ mod tests {
             health_port: 0,
             control_socket: false,
             has_file_support: false,
+            merge_hold_ms: 0.0,
             config_path: "does-not-exist/config.xml".into(),
             ..ServerConfig::default()
         })

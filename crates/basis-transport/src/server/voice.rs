@@ -68,14 +68,12 @@ impl Server {
             return Ok(());
         }
         let (sequence, silence, frame) = parse_voice(payload)?;
-        let speaker = &self.peers[&from];
-        let id = speaker.id;
-        let message = build_server_voice(id, sequence, silence, &frame);
-        let hearers = self.players().into_iter().filter(|hearer| {
-            speaker.voice_recipients.contains(hearer) && !self.p2p.is_offloaded(id, *hearer)
-        });
-        for to in hearers.collect::<Vec<_>>() {
-            self.send_unreliable(to, voice_channel(id), &message);
+        let message = build_server_voice(from, sequence, silence, &frame);
+        // Whoever leaves is taken off the list, so everybody on it is here.
+        for &to in &self.peers[&from].voice_recipients {
+            if !self.p2p.is_offloaded(from, to) {
+                self.net.send_unreliable(to, voice_channel(from), &message);
+            }
         }
         Ok(())
     }

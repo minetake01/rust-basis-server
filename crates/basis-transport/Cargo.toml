@@ -29,16 +29,17 @@ cbc = { version = "0.1", features = ["alloc"] }
 ed25519-dalek.workspace = true
 hmac = "0.12"
 pbkdf2 = "0.12"
+rayon = "1"
 serde_json = "1"
 sha1 = "0.10"
-socket2 = "0.5"
+socket2 = { version = "0.5", features = ["all"] }
 sha2.workspace = true
 ureq = { version = "2", default-features = false, features = ["tls"] }
 rand.workspace = true
 chrono.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock"] }
+windows-sys = { version = "0.61", features = ["Win32_Media", "Win32_Networking_WinSock"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

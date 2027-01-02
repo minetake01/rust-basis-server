@@ -1,11 +1,8 @@
-//! Avatar messages on their way to each receiver, packed into compressed bundles.
+//! Avatar messages for one receiver, packed into compressed bundles.
 
-use basis_protocol::bundle::{build_groups, Zstd};
-use basis_protocol::COMPRESSED_AVATAR_BUNDLE_CHANNEL;
-use std::collections::HashMap;
-
-/// Channel and content.
-pub type Message = (u8, Vec<u8>);
+use basis_protocol::bundle::{Builder, Message, Zstd};
+use basis_protocol::{COMPRESSED_AVATAR_BUNDLE_CHANNEL, DELTA_AVATAR_CHANNEL};
+use std::ops::AddAssign;
 
 /// When and how messages are bundled.
 pub struct Bundling {
@@ -14,16 +11,20 @@ pub struct Bundling {
     pub min_bytes: usize,
     /// Largest finished bundle.
     pub max_bytes: usize,
+    /// How small messages are expected to get. A bundle that turns out too large was for nothing.
+    pub ratio: f32,
     pub zstd: Zstd,
 }
 
-#[derive(Default)]
-pub struct BundleQueue {
-    pending: HashMap<u16, Vec<Message>>,
-    pub totals: Totals,
+impl Bundling {
+    /// Whether messages of this channel get smaller in a bundle. Deltas do not, unless Zstd is to be
+    /// used for them: LZ4 only stores them here, and the transport merges what is sent singly.
+    pub fn suits(&self, channel: u8) -> bool {
+        self.zstd.enabled && (channel != DELTA_AVATAR_CHANNEL || self.zstd.deltas)
+    }
 }
 
-/// What went through the queue, for telemetry.
+/// What was sent, for telemetry.
 #[derive(Default)]
 pub struct Totals {
     pub bundles: u64,
@@ -33,81 +34,76 @@ pub struct Totals {
     pub single_messages: u64,
 }
 
-fn raw_size(messages: &[Message]) -> usize {
-    messages.iter().map(|(_, content)| content.len() + 4).sum()
+impl AddAssign for Totals {
+    fn add_assign(&mut self, more: Self) {
+        self.bundles += more.bundles;
+        self.bundled_messages += more.bundled_messages;
+        self.raw_bytes += more.raw_bytes;
+        self.wire_bytes += more.wire_bytes;
+        self.single_messages += more.single_messages;
+    }
 }
 
-fn bundle(messages: &[Message], zstd: Zstd) -> Option<Vec<u8>> {
-    let mut groups: Vec<(u8, Vec<Vec<u8>>)> = Vec::new();
-    for (channel, content) in messages {
-        match groups.last_mut() {
-            Some((last, contents)) if last == channel => contents.push(content.clone()),
-            _ => groups.push((*channel, vec![content.clone()])),
-        }
-    }
-    build_groups(&groups, zstd)
+fn raw_size(messages: &[Message<'_>]) -> usize {
+    messages
+        .iter()
+        .map(|message| message.content.len() + 4)
+        .sum()
 }
 
-impl BundleQueue {
-    pub fn push(&mut self, target: u16, channel: u8, content: Vec<u8>) {
-        self.pending
-            .entry(target)
-            .or_default()
-            .push((channel, content));
-    }
-
-    pub fn targets(&self) -> Vec<u16> {
-        self.pending.keys().copied().collect()
-    }
-
-    /// Takes the messages for one receiver, as bundles where that pays off.
-    pub fn take(&mut self, target: u16, bundling: Option<&Bundling>) -> Vec<Message> {
-        let mut messages = self.pending.remove(&target).unwrap_or_default();
-        let totals = &mut self.totals;
-        let Some(b) = bundling else {
-            totals.single_messages += messages.len() as u64;
-            return messages;
+/// Sends messages to one receiver in bundles, except for those with which that does not pay off.
+pub fn pack(
+    messages: &mut [Message<'_>],
+    b: &Bundling,
+    builder: &mut Builder,
+    mut send: impl FnMut(u8, &[u8]),
+) -> Totals {
+    let mut totals = Totals::default();
+    messages.sort_by_key(|message| message.channel);
+    let mut rest = &*messages;
+    let mut ratio = b.ratio;
+    let mut alone = Vec::new();
+    let mut send_alone = |message: &Message<'_>, send: &mut dyn FnMut(u8, &[u8])| {
+        alone.clear();
+        message.write(&mut alone);
+        send(message.channel, &alone);
+    };
+    while rest.len() >= b.min_messages {
+        let mut size = 0;
+        let fits = |message: &&Message<'_>| {
+            size += message.content.len() + 4;
+            size as f32 * ratio <= b.max_bytes as f32 && size < usize::from(u16::MAX)
         };
-        messages.sort_by_key(|(channel, _)| *channel);
-        let mut out = Vec::new();
-        let mut rest = &messages[..];
-        // A first guess at how well messages compress.
-        let mut ratio = 0.6;
-        while rest.len() >= b.min_messages {
-            let mut size = 0;
-            let fits = |message: &&Message| {
-                size += message.1.len() + 4;
-                size as f32 * ratio <= b.max_bytes as f32 && size < usize::from(u16::MAX)
-            };
-            let count = rest.iter().take_while(fits).count().max(1);
-            let raw = raw_size(&rest[..count]);
-            if raw < b.min_bytes {
-                break;
+        let count = rest.iter().take_while(fits).count().max(1);
+        let raw = raw_size(&rest[..count]);
+        if raw < b.min_bytes {
+            break;
+        }
+        match builder.build(&rest[..count], b.zstd) {
+            Some(done) if done.len() <= b.max_bytes => {
+                ratio = ratio.max(done.len() as f32 / raw as f32);
+                totals.bundles += 1;
+                totals.bundled_messages += count as u64;
+                totals.raw_bytes += raw as u64;
+                totals.wire_bytes += done.len() as u64;
+                send(COMPRESSED_AVATAR_BUNDLE_CHANNEL, done);
+                rest = &rest[count..];
             }
-            match bundle(&rest[..count], b.zstd) {
-                Some(done) if done.len() <= b.max_bytes => {
-                    ratio = done.len() as f32 / raw as f32;
-                    totals.bundles += 1;
-                    totals.bundled_messages += count as u64;
-                    totals.raw_bytes += raw as u64;
-                    totals.wire_bytes += done.len() as u64;
-                    out.push((COMPRESSED_AVATAR_BUNDLE_CHANNEL, done));
-                    rest = &rest[count..];
-                }
-                Some(large) if count > 1 => {
-                    ratio = (ratio * 1.1).max(large.len() as f32 / raw as f32 * 1.05);
-                }
-                _ => {
-                    totals.single_messages += 1;
-                    out.push(rest[0].clone());
-                    rest = &rest[1..];
-                }
+            Some(large) if count > 1 => {
+                ratio = (ratio * 1.1).max(large.len() as f32 / raw as f32 * 1.05);
+            }
+            _ => {
+                totals.single_messages += 1;
+                send_alone(&rest[0], &mut send);
+                rest = &rest[1..];
             }
         }
-        totals.single_messages += rest.len() as u64;
-        out.extend_from_slice(rest);
-        out
     }
+    totals.single_messages += rest.len() as u64;
+    for message in rest {
+        send_alone(message, &mut send);
+    }
+    totals
 }
 
 #[cfg(test)]
@@ -118,6 +114,7 @@ mod tests {
         min_messages: 2,
         min_bytes: 16,
         max_bytes: 200,
+        ratio: 0.6,
         zstd: Zstd {
             enabled: true,
             deltas: false,
@@ -125,9 +122,24 @@ mod tests {
         },
     };
 
+    type Owned = (u8, Vec<u8>);
+
+    fn sent(messages: &[Owned]) -> Vec<Owned> {
+        let mut out = Vec::new();
+        let mut messages: Vec<Message<'_>> = messages
+            .iter()
+            .map(|(channel, content)| Message::from((*channel, &content[..])))
+            .collect();
+        let builder = &mut Builder::default();
+        pack(&mut messages, &BUNDLING, builder, |channel, content| {
+            out.push((channel, content.to_vec()));
+        });
+        out
+    }
+
     /// Everything that arrives, whether bundled or not.
-    fn received(sent: Vec<Message>) -> Vec<Message> {
-        let unpack = |message: Message| match message {
+    fn received(sent: Vec<Owned>) -> Vec<Owned> {
+        let unpack = |message: Owned| match message {
             (COMPRESSED_AVATAR_BUNDLE_CHANNEL, bundle) => {
                 assert!(bundle.len() <= BUNDLING.max_bytes);
                 basis_protocol::bundle::decode(&bundle).unwrap()
@@ -141,7 +153,6 @@ mod tests {
     fn everything_arrives_once_in_packets_of_the_right_size() {
         let mut seed = 0x9E37_79B9u32;
         for round in 0..200 {
-            let mut queue = BundleQueue::default();
             let mut expected = Vec::new();
             for index in 0..round % 60 {
                 let channel = [12, 13, 30, 47][index % 4];
@@ -158,24 +169,21 @@ mod tests {
                         }
                     })
                     .collect();
-                queue.push(1, channel, content.clone());
                 expected.push((channel, content));
             }
+            let sent = sent(&expected);
             expected.sort_by_key(|(channel, _)| *channel);
-            assert_eq!(received(queue.take(1, Some(&BUNDLING))), expected);
+            assert_eq!(received(sent), expected);
         }
     }
 
     #[test]
-    fn few_or_small_messages_stay_single_and_receivers_apart() {
-        let mut queue = BundleQueue::default();
-        queue.push(1, 12, vec![1; 40]);
-        queue.push(2, 12, vec![2; 2]);
-        queue.push(2, 12, vec![3; 2]);
-        let one = queue.take(1, Some(&BUNDLING));
-        assert_eq!(one, [(12, vec![1; 40])]);
-        let small = queue.take(2, Some(&BUNDLING));
-        assert_eq!(small, [(12, vec![2; 2]), (12, vec![3; 2])]);
-        assert!(queue.targets().is_empty());
+    fn few_or_small_messages_stay_single() {
+        for messages in [
+            vec![(12, vec![1; 40])],
+            vec![(12, vec![2; 2]), (12, vec![3; 2])],
+        ] {
+            assert_eq!(sent(&messages), messages);
+        }
     }
 }

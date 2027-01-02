@@ -4,7 +4,7 @@
 //! and (when `HasFileSupport` is enabled) to `Logs/yyyy-MM-dd.log`. This crate reproduces that
 //! external shape, including the control-character sanitisation and the two boot lines.
 
-use basis_clock::Instant;
+use basis_clock::{Busy, Instant};
 use chrono::{Local, Utc};
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
@@ -13,7 +13,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,8 +62,30 @@ struct Logger {
     use_logging: bool,
     write_to_screen: bool,
     log_dir: PathBuf,
-    file_lock: Mutex<()>,
+    waiting: Mutex<Waiting>,
+    /// There are new lines, or all are written.
+    changed: Condvar,
 }
+
+/// Lines that are not written yet.
+#[derive(Default)]
+struct Waiting {
+    lines: Vec<String>,
+    /// There was no room for these.
+    left_out: u64,
+    /// Held until everything is written.
+    busy: Option<Busy>,
+}
+
+impl Logger {
+    fn waiting(&self) -> MutexGuard<'_, Waiting> {
+        self.waiting.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// C# `BasisConsoleWriter.MaxQueuedLines`.
+const MOST_WAITING: usize = 4096;
+const LONGEST_FLUSH: Duration = Duration::from_secs(5);
 
 static LOGGER: OnceLock<Logger> = OnceLock::new();
 static BACKLOG: OnceLock<Mutex<VecDeque<(Level, String)>>> = OnceLock::new();
@@ -125,9 +147,13 @@ pub fn init(config: LogConfig) -> Result<(), String> {
             use_logging: config.use_logging,
             write_to_screen: config.write_to_screen,
             log_dir: config.log_dir,
-            file_lock: Mutex::new(()),
+            waiting: Mutex::default(),
+            changed: Condvar::new(),
         })
-        .map_err(|_| "logger already initialized".to_string())
+        .map_err(|_| "logger already initialized".to_string())?;
+    let writer = std::thread::Builder::new().name("log".into());
+    let writer = writer.spawn(|| LOGGER.get().map(write_lines));
+    writer.map(drop).map_err(|e| e.to_string())
 }
 
 pub fn current_log_file() -> Option<PathBuf> {
@@ -175,19 +201,64 @@ pub fn log(level: Level, args: fmt::Arguments<'_>) {
         println!("{line}");
         return;
     };
-
-    if logger.write_to_screen {
-        println!("{line}");
+    let mut waiting = logger.waiting();
+    if waiting.lines.len() >= MOST_WAITING {
+        waiting.left_out += 1;
+        return;
     }
+    waiting.lines.push(line);
+    waiting.busy.get_or_insert_with(Busy::new);
+    drop(waiting);
+    logger.changed.notify_all();
+}
 
-    if logger.use_logging {
-        let path = logger
-            .log_dir
-            .join(format!("{}.log", Utc::now().format("%Y-%m-%d")));
-        let _guard = logger.file_lock.lock().unwrap_or_else(|e| e.into_inner());
-        if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
-            let _ = writeln!(file, "{line}");
-            let _ = file.flush();
+/// Waits until everything logged so far is written. Call it before the program ends.
+pub fn flush() {
+    if let Some(logger) = LOGGER.get() {
+        let waiting = logger.waiting();
+        let unwritten = |waiting: &mut Waiting| waiting.busy.is_some();
+        let done = logger
+            .changed
+            .wait_timeout_while(waiting, LONGEST_FLUSH, unwritten);
+        drop(done);
+    }
+}
+
+/// Writes what is logged, on a thread of its own: a disk can take seconds, and the server must not
+/// stand still for that.
+fn write_lines(logger: &Logger) {
+    loop {
+        let waiting = logger.waiting();
+        let nothing = |waiting: &mut Waiting| waiting.lines.is_empty();
+        let waiting = logger.changed.wait_while(waiting, nothing);
+        let mut waiting = waiting.unwrap_or_else(|e| e.into_inner());
+        let mut lines = std::mem::take(&mut waiting.lines);
+        let left_out = std::mem::take(&mut waiting.left_out);
+        drop(waiting);
+        if left_out > 0 {
+            let minute = Local::now().format("%H:%M").to_string();
+            let message = format!("{left_out} log lines were left out, as writing took too long.");
+            lines.push(format_line(Level::Warning, &message, &minute));
+        }
+        let text = lines.join("\n") + "\n";
+        if logger.write_to_screen {
+            let mut screen = std::io::stdout().lock();
+            let _ = screen.write_all(text.as_bytes());
+            let _ = screen.flush();
+        }
+        if logger.use_logging {
+            let path = logger
+                .log_dir
+                .join(format!("{}.log", Utc::now().format("%Y-%m-%d")));
+            if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
+                let _ = file.write_all(text.as_bytes());
+            }
+        }
+        let mut waiting = logger.waiting();
+        if waiting.lines.is_empty() {
+            waiting.busy = None;
+            drop(waiting);
+            logger.changed.notify_all();
         }
     }
 }

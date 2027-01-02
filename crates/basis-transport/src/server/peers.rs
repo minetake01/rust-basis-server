@@ -144,9 +144,7 @@ impl Server {
     /// Everybody who has been let in, in the order of their ids.
     pub(super) fn players(&self) -> Vec<u16> {
         let peers = self.peers.values().filter(|peer| peer.authenticated);
-        let mut players: Vec<u16> = peers.map(|peer| peer.id).collect();
-        players.sort_unstable();
-        players
+        peers.map(|peer| peer.id).collect()
     }
 
     /// Somebody who has been let in.
@@ -226,6 +224,8 @@ impl Server {
             );
             return;
         }
+        // Who came after them knows them from the list they got.
+        self.announce_arrivals();
         info!("Peer removed: {id}");
         let signals = self.p2p.remove_peer(id);
         self.send_signals(signals);
@@ -257,9 +257,7 @@ impl Server {
         self.full_quality.remove(&id);
         self.opus.own_bitrates.remove(&id);
         self.avatars.movements.remove(&id);
-        for movement in self.avatars.movements.values_mut() {
-            movement.forget(id);
-        }
+        self.avatars.forget(id);
         for other in self.peers.values_mut() {
             other.voice_recipients.retain(|hearer| *hearer != id);
         }

@@ -5,12 +5,14 @@
 
 use super::connect_guard::{ConnectGuard, COOKIE_BYTES};
 use super::inbound::Inbound;
+use super::merge::Merge;
 use super::packet::{self, Part, CHANNELED_HEADER, FRAGMENT_HEADER, UNRELIABLE_HEADER};
 use super::path_mtu::{self, PathMtu};
 use super::peer_ids::PeerIds;
 use super::reliable::{delivery::*, lane, split_lane};
 use super::reliable::{Fragments, Receiver, RoundTrip, Sender};
 use super::traffic::Traffic;
+use crate::crew::Crew;
 use basis_clock::Instant;
 use basis_config::ServerConfig;
 use basis_crypto::PacketCipher;
@@ -19,7 +21,7 @@ use basis_status::Status;
 use basis_wire::{Reader, WireResult};
 use std::collections::HashMap;
 use std::io;
-use std::net::{SocketAddr, UdpSocket};
+use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 #[cfg(test)]
@@ -30,6 +32,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 const HAS_COOKIE: u8 = 0x80;
 /// How often a disconnect is repeated.
 const CLOSING_INTERVAL: Duration = Duration::from_millis(300);
+/// How often to look for packets that have waited long enough.
+const FLUSH_INTERVAL: Duration = Duration::from_millis(1);
+/// For how long to put off repeating packets at most, see [`Transport::update`].
+const REPEATS_WAIT: Duration = Duration::from_millis(150);
+/// How many sockets share a port on Linux, see [`sockets_per_port`].
+const SOCKETS: usize = 4;
+/// LiteNetLib's `SocketBufferSize`. The system may give less.
+const SOCKET_BUFFER_BYTES: usize = 32 * 1024 * 1024;
 
 pub struct Connection {
     address: SocketAddr,
@@ -47,6 +57,7 @@ pub struct Connection {
     fragments: Fragments,
     round_trip: RoundTrip,
     path: PathMtu,
+    merge: Merge,
 }
 
 impl Connection {
@@ -68,7 +79,63 @@ impl Connection {
             fragments,
             round_trip: RoundTrip::new(now),
             path: PathMtu::new(c, now),
+            merge: Merge::default(),
         }
+    }
+
+    /// Sends a packet together with others that come soon. Not for what the transport itself has to
+    /// say, as LiteNetLib expects that in packets of its own.
+    fn post(&mut self, part: &Part<'_>, hold: Duration, out: &mut impl Out) {
+        let (number, largest, to) = (self.number, self.path.size(), self.address);
+        let send = &mut |data: &[u8]| out.put(data, to);
+        self.merge.add(part, number, largest, send);
+        if hold.is_zero() {
+            self.merge.send(number, send);
+        }
+    }
+
+    /// What [`Transport::update`] does for one client.
+    fn update(
+        &mut self,
+        now: Instant,
+        interval: Duration,
+        hold: Duration,
+        repeats: bool,
+        out: &mut Batch<'_>,
+    ) -> u64 {
+        if let Some(sequence) = self.round_trip.tick(now, interval) {
+            let mut ping = vec![packet::head(packet::PING, self.number)];
+            ping.extend_from_slice(&sequence.to_le_bytes());
+            out.put(&ping, self.address);
+            self.fragments.drop_stale(now);
+        }
+        if let Some(size) = self.path.probe(now, self.sealing()) {
+            let mut probe = vec![0; size];
+            probe[0] = packet::head(packet::MTU_CHECK, self.number);
+            let stated = (size as u32).to_le_bytes();
+            probe[1..5].copy_from_slice(&stated);
+            probe[size - 4..].copy_from_slice(&stated);
+            if !out.wire.send(&probe, self.address) {
+                self.path.give_up();
+            }
+        }
+        if !repeats {
+            return 0;
+        }
+        let delay = self.round_trip.resend_delay();
+        let senders = self.senders.values_mut();
+        let again: Vec<Vec<u8>> = senders
+            .flat_map(|sender| sender.resend(now, delay))
+            .collect();
+        for packet in &again {
+            self.post(&Part::Packet(packet), hold, out);
+        }
+        again.len() as u64
+    }
+
+    fn flush(&mut self, out: &mut impl Out) {
+        let to = self.address;
+        self.merge.send(self.number, &mut |data| out.put(data, to));
     }
 
     /// What the client's encryption adds to its answer to a probe.
@@ -155,21 +222,235 @@ pub struct Message {
     pub payload: Vec<u8>,
 }
 
-pub struct Transport {
-    socket: UdpSocket,
+/// Does this for each client, for many of them at the same time if there is much to do.
+fn for_each<T: Send, R: Send>(
+    crew: &mut Crew,
+    jobs: Vec<T>,
+    hurry: bool,
+    wire: &Wire,
+    run: impl Fn(T, &mut Batch<'_>) -> R + Sync,
+) -> Vec<R> {
+    crew.run(jobs, hurry, |jobs| {
+        let mut out = Batch::new(wire);
+        let done = jobs.into_iter().map(|job| run(job, &mut out)).collect();
+        out.send();
+        done
+    })
+}
+
+/// The way to one client, see [`Transport::serve`].
+pub struct Outlet<'a, 'b> {
+    connection: &'a mut Connection,
+    out: &'a mut Batch<'b>,
+    hold: Duration,
+    /// Channel and size of each message, if somebody wants to know.
+    sent: Option<Vec<(u8, usize)>>,
+}
+
+impl Outlet<'_, '_> {
+    /// Largest packet that gets through, as far as is known.
+    pub fn largest_packet(&self) -> usize {
+        self.connection.path.size()
+    }
+
+    /// Without a look at whether it gets through.
+    pub fn send_unreliable(&mut self, channel: u8, payload: &[u8]) {
+        if let Some(sent) = &mut self.sent {
+            sent.push((channel, payload.len()));
+        }
+        let message = Part::Message(channel, payload);
+        self.connection.post(&message, self.hold, self.out);
+    }
+}
+
+/// Takes packets to be sent.
+trait Out {
+    fn put(&mut self, data: &[u8], to: SocketAddr);
+}
+
+/// At once.
+impl Out for &Wire {
+    fn put(&mut self, data: &[u8], to: SocketAddr) {
+        self.send(data, to);
+    }
+}
+
+/// Many packets for the system to send with one call, where it can do that.
+struct Batch<'a> {
+    wire: &'a Wire,
+    data: Vec<u8>,
+    /// Where each packet ends in `data`, and where it goes.
+    packets: Vec<(usize, SocketAddr)>,
+}
+
+impl<'a> Batch<'a> {
+    /// Most packets in one call.
+    const MOST: usize = 64;
+
+    fn new(wire: &'a Wire) -> Self {
+        Self {
+            wire,
+            data: Vec::new(),
+            packets: Vec::new(),
+        }
+    }
+
+    fn send(&mut self) {
+        let mut start = 0;
+        let packets = self.packets.drain(..).map(|(end, to)| {
+            let data = &self.data[start..end];
+            start = end;
+            (data, to)
+        });
+        self.wire.send_all(&packets.collect::<Vec<_>>());
+        self.data.clear();
+    }
+}
+
+impl Out for Batch<'_> {
+    fn put(&mut self, data: &[u8], to: SocketAddr) {
+        if !cfg!(all(target_os = "linux", not(test))) {
+            self.wire.send(data, to);
+            return;
+        }
+        self.data.extend_from_slice(data);
+        self.packets.push((self.data.len(), to));
+        if self.packets.len() == Self::MOST {
+            self.send();
+        }
+    }
+}
+
+/// The way out.
+struct Wire {
+    /// See [`sockets_per_port`].
+    sockets: Vec<UdpSocket>,
     /// The same port for IPv6, if this machine has it.
-    socket_v6: Option<UdpSocket>,
+    sockets_v6: Vec<UdpSocket>,
+    status: Arc<Status>,
+    /// Test-only capture of outgoing datagrams, so unit tests do not need a real UDP path
+    /// (some sandboxes forbid UDP send entirely, which otherwise fails layout tests).
+    #[cfg(test)]
+    outbox: Mutex<Vec<(SocketAddr, Vec<u8>)>>,
+}
+
+impl Wire {
+    /// Each thread sends with another one, so that they do not get in each other's way.
+    #[cfg(any(not(test), target_os = "linux"))]
+    fn socket(&self, v6: bool) -> Option<&UdpSocket> {
+        let sockets = if v6 { &self.sockets_v6 } else { &self.sockets };
+        let thread = rayon::current_thread_index().unwrap_or(0);
+        sockets.get(thread % sockets.len().max(1))
+    }
+
+    /// Whether the system took the packet.
+    fn send(&self, data: &[u8], to: SocketAddr) -> bool {
+        let counters = &self.status.counters;
+        counters.tx_packets.fetch_add(1, Relaxed);
+        counters.tx_bytes.fetch_add(data.len() as u64, Relaxed);
+        self.put_on_the_wire(data, to)
+    }
+
+    #[cfg(test)]
+    fn put_on_the_wire(&self, data: &[u8], to: SocketAddr) -> bool {
+        self.outbox.lock().unwrap().push((to, data.to_vec()));
+        true
+    }
+
+    #[cfg(not(test))]
+    fn put_on_the_wire(&self, data: &[u8], to: SocketAddr) -> bool {
+        let Some(socket) = self.socket(to.is_ipv6()) else {
+            return false;
+        };
+        let sent = socket.send_to(data, to);
+        if let Err(e) = &sent {
+            // Reliable packets are repeated, and an address nobody answers from times out.
+            debug!("sending to {to} failed: {e}");
+            self.status.counters.send_failures.fetch_add(1, Relaxed);
+        }
+        sent.is_ok()
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn send_all(&self, packets: &[(&[u8], SocketAddr)]) {
+        for (data, to) in packets {
+            self.send(data, *to);
+        }
+    }
+
+    /// At most [`Batch::MOST`] packets.
+    #[cfg(target_os = "linux")]
+    fn send_all(&self, packets: &[(&[u8], SocketAddr)]) {
+        use std::os::fd::AsRawFd;
+        let counters = &self.status.counters;
+        for v6 in [false, true] {
+            let Some(socket) = self.socket(v6) else {
+                continue;
+            };
+            let mine = packets.iter().filter(|(_, to)| to.is_ipv6() == v6);
+            let (mut to, mut parts) = (Vec::new(), Vec::new());
+            for (data, address) in mine {
+                to.push(socket2::SockAddr::from(*address));
+                parts.push(libc::iovec {
+                    iov_base: data.as_ptr().cast_mut().cast(),
+                    iov_len: data.len(),
+                });
+            }
+            let headers = to.iter().zip(&mut parts).map(|(to, part)| {
+                // SAFETY: zeroes are valid, as it is numbers and pointers.
+                let mut header: libc::mmsghdr = unsafe { std::mem::zeroed() };
+                header.msg_hdr.msg_name = to.as_ptr().cast_mut().cast();
+                header.msg_hdr.msg_namelen = to.len();
+                header.msg_hdr.msg_iov = part;
+                header.msg_hdr.msg_iovlen = 1;
+                header
+            });
+            let mut headers: Vec<libc::mmsghdr> = headers.collect();
+            let mut rest = &mut headers[..];
+            while !rest.is_empty() {
+                // SAFETY: each header names an address and a packet that outlive the call, which
+                // only reads them.
+                let sent = unsafe {
+                    let count = rest.len() as libc::c_uint;
+                    libc::sendmmsg(socket.as_raw_fd(), rest.as_mut_ptr(), count, 0)
+                };
+                let mut done = usize::try_from(sent).unwrap_or(0);
+                let bytes = rest[..done].iter().map(|header| u64::from(header.msg_len));
+                counters.tx_bytes.fetch_add(bytes.sum(), Relaxed);
+                counters.tx_packets.fetch_add(done as u64, Relaxed);
+                if done == 0 {
+                    // The first one is what it could not send.
+                    debug!("sending failed: {}", io::Error::last_os_error());
+                    counters.send_failures.fetch_add(1, Relaxed);
+                    done = 1;
+                }
+                rest = &mut rest[done..];
+            }
+        }
+    }
+}
+
+pub struct Transport {
+    wire: Wire,
+    /// How long a packet may wait for others to the same client.
+    hold: Duration,
+    /// When to look for packets that have waited long enough.
+    next_flush: Instant,
+    last_repeats: Instant,
+    /// When the datagram arrived that is being handled. What is passed on because of it has waited
+    /// since then.
+    pub heard: Option<Instant>,
+    /// There is more to do than time for it, so others should help early.
+    pub hurry: bool,
+    serving: Crew,
+    flushing: Crew,
+    updating: Crew,
     connections: HashMap<u16, Connection>,
     addresses: HashMap<SocketAddr, u16>,
     ids: PeerIds,
     guard: ConnectGuard,
     closing: HashMap<SocketAddr, Closing>,
     pub traffic: Traffic,
-    status: Arc<Status>,
-    /// Test-only capture of outgoing datagrams, so unit tests do not need a real UDP path
-    /// (some sandboxes forbid UDP send entirely, which otherwise fails layout tests).
-    #[cfg(test)]
-    outbox: Mutex<Vec<(SocketAddr, Vec<u8>)>>,
 }
 
 /// As a limit in bytes; zero or less means none.
@@ -191,8 +472,7 @@ fn now_ticks() -> i64 {
 
 /// Like C#, goes on without IPv6 if it cannot be had. An address given for IPv4 alone means just
 /// that one.
-fn bind_v6(c: &ServerConfig, port: u16) -> Option<UdpSocket> {
-    use socket2::{Domain, Protocol, Socket, Type};
+fn bind_v6(c: &ServerConfig, port: u16) -> Vec<UdpSocket> {
     use std::net::Ipv6Addr;
     let ip = if c.override_addresses {
         c.ipv6_address.parse().unwrap_or_else(|_| {
@@ -203,62 +483,124 @@ fn bind_v6(c: &ServerConfig, port: u16) -> Option<UdpSocket> {
     } else if c.bind == "0.0.0.0" {
         Ipv6Addr::UNSPECIFIED
     } else {
-        return None;
+        return Vec::new();
     };
     if !c.ipv6_enabled {
-        return None;
+        return Vec::new();
     }
-    let bind = || -> io::Result<UdpSocket> {
-        let socket = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP))?;
-        socket.set_only_v6(true)?;
-        socket.bind(&SocketAddr::from((ip, port)).into())?;
-        Ok(socket.into())
-    };
-    match bind() {
-        Ok(socket) => {
+    match bind_group(SocketAddr::from((ip, port))) {
+        Ok(sockets) => {
             info!("  IPv6 bind: [{ip}]");
-            Some(socket)
+            sockets
         }
         Err(e) => {
             warn!("Not listening on IPv6: {e}");
-            None
+            Vec::new()
         }
     }
 }
 
+/// How many sockets share a port. Each has a buffer of its own in the system, which may not give more
+/// than 200 KB, and a thread that reads it. All packets of a client arrive at the same one.
+fn sockets_per_port() -> usize {
+    let shared = cfg!(all(
+        target_os = "linux",
+        not(any(test, feature = "virtual-time"))
+    ));
+    let processors = std::thread::available_parallelism().map_or(1, |count| count.get());
+    if shared && processors > 2 {
+        SOCKETS
+    } else {
+        1
+    }
+}
+
+fn bind_group(address: SocketAddr) -> io::Result<Vec<UdpSocket>> {
+    use socket2::{Domain, Protocol, Socket, Type};
+    let open = |address: SocketAddr, shared: bool| -> io::Result<UdpSocket> {
+        let domain = Domain::for_address(address);
+        let socket = Socket::new(domain, Type::DGRAM, Some(Protocol::UDP))?;
+        if address.is_ipv6() {
+            socket.set_only_v6(true)?;
+        }
+        #[cfg(target_os = "linux")]
+        if shared {
+            socket.set_reuse_port(true)?;
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = shared;
+        socket.bind(&address.into())?;
+        Ok(socket.into())
+    };
+    // Fails if anybody else has the port, which shared sockets would not notice.
+    let first = open(address, false)?;
+    let count = sockets_per_port();
+    if count == 1 {
+        return Ok(vec![first]);
+    }
+    let address = first.local_addr()?;
+    drop(first);
+    (0..count).map(|_| open(address, true)).collect()
+}
+
 impl Transport {
     pub fn bind(c: &ServerConfig, status: Arc<Status>) -> io::Result<Self> {
-        let socket = UdpSocket::bind(format!("{}:{}", c.bind, c.port))?;
-        if let Err(e) = path_mtu::forbid_fragments(&socket) {
-            warn!("Packets may be cut up on the way: {e}");
+        let address = format!("{}:{}", c.bind, c.port);
+        let address = address.to_socket_addrs()?.next();
+        let address = address.ok_or(io::ErrorKind::AddrNotAvailable)?;
+        let sockets = bind_group(address)?;
+        for socket in &sockets {
+            if let Err(e) = path_mtu::forbid_fragments(socket) {
+                warn!("Packets may be cut up on the way: {e}");
+            }
         }
-        let socket_v6 = bind_v6(c, socket.local_addr()?.port());
+        let sockets_v6 = bind_v6(c, sockets[0].local_addr()?.port());
+        for socket in sockets.iter().chain(&sockets_v6) {
+            let socket = socket2::SockRef::from(socket);
+            let larger = socket
+                .set_recv_buffer_size(SOCKET_BUFFER_BYTES)
+                .and_then(|()| socket.set_send_buffer_size(SOCKET_BUFFER_BYTES));
+            if let Err(e) = larger {
+                debug!("the buffers of the socket stay as they are: {e}");
+            }
+        }
         Ok(Self {
-            socket,
-            socket_v6,
+            wire: Wire {
+                sockets,
+                sockets_v6,
+                status,
+                #[cfg(test)]
+                outbox: Mutex::new(Vec::new()),
+            },
+            hold: Duration::try_from_secs_f32(c.merge_hold_ms / 1000.0).unwrap_or_default(),
+            next_flush: Instant::now(),
+            last_repeats: Instant::now(),
+            heard: None,
+            hurry: false,
+            serving: Crew::default(),
+            flushing: Crew::default(),
+            updating: Crew::default(),
             connections: HashMap::new(),
             addresses: HashMap::new(),
             ids: PeerIds::default(),
             guard: ConnectGuard::default(),
             closing: HashMap::new(),
             traffic: Traffic::default(),
-            status,
-            #[cfg(test)]
-            outbox: Mutex::new(Vec::new()),
         })
     }
 
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
-        self.socket.local_addr()
+        self.wire.sockets[0].local_addr()
     }
 
     /// Starts to receive.
     pub fn listen(&self) -> io::Result<Inbound> {
-        let mut sockets = vec![self.socket.try_clone()?];
-        if let Some(socket) = &self.socket_v6 {
-            sockets.push(socket.try_clone()?);
-        }
-        Inbound::start(sockets)
+        let sockets = self.wire.sockets.iter().chain(&self.wire.sockets_v6);
+        Inbound::start(
+            sockets
+                .map(UdpSocket::try_clone)
+                .collect::<Result<_, _>>()?,
+        )
     }
 
     // ---- connections
@@ -317,7 +659,7 @@ impl Transport {
     fn insert(&mut self, id: u16, connection: Connection) {
         self.addresses.insert(connection.address, id);
         self.connections.insert(id, connection);
-        self.status.visitors.fetch_add(1, Relaxed);
+        self.wire.status.visitors.fetch_add(1, Relaxed);
     }
 
     fn send_accept(&self, request: &Request<'_>, id: u16) {
@@ -337,9 +679,11 @@ impl Transport {
     /// Tells a client that its connection is over; `payload` says why. The connection is there
     /// until [`Self::forget`].
     pub fn disconnect(&mut self, id: u16, payload: &[u8], c: &ServerConfig) {
-        if let Some(connection) = self.connections.get(&id) {
+        if let Some(connection) = self.connections.get_mut(&id) {
+            connection.flush(&mut &self.wire);
             let (number, time) = (connection.number, connection.connect_time);
-            self.close(connection.address, number, time, payload, c);
+            let address = connection.address;
+            self.close(address, number, time, payload, c);
         }
     }
 
@@ -372,7 +716,7 @@ impl Transport {
     pub fn forget(&mut self, id: u16) {
         if let Some(connection) = self.connections.remove(&id) {
             self.addresses.remove(&connection.address);
-            self.status.visitors.fetch_sub(1, Relaxed);
+            self.wire.status.visitors.fetch_sub(1, Relaxed);
             self.ids.release(id, Instant::now());
         }
     }
@@ -412,9 +756,14 @@ impl Transport {
         let Some(cipher) = &mut connection.cipher else {
             return true;
         };
+        // A failed attempt destroys it.
+        let before = (!connection.proven).then(|| datagram.clone());
         if cipher.open(datagram) {
             connection.proven = true;
             return true;
+        }
+        if let Some(before) = before {
+            *datagram = before;
         }
         // C# `BasisPeerCipherLayer`: the client seals nothing before it has the challenge. Until
         // then its connection retries and acks must get through, or one lost packet ends the login.
@@ -608,9 +957,8 @@ impl Transport {
                 if let Some(sender) = connection.senders.get_mut(&data[3]) {
                     sender.acknowledge(sequence, &data[CHANNELED_HEADER..]);
                     let next = sender.send_queued(Instant::now());
-                    let address = connection.address;
                     for packet in next {
-                        self.send_raw(&packet, address);
+                        connection.post(&Part::Packet(&packet), self.hold, &mut &self.wire);
                     }
                 }
                 Vec::new()
@@ -639,9 +987,8 @@ impl Transport {
         let messages = messages.collect();
         if let Some((sequence, bits)) = received.ack {
             let head = [packet::head(packet::ACK, connection.number)];
-            let address = connection.address;
             let ack = [&head[..], &sequence.to_le_bytes(), &[lane], &bits].concat();
-            self.send_raw(&ack, address);
+            connection.post(&Part::Packet(&ack), self.hold, &mut &self.wire);
         }
         messages
     }
@@ -650,46 +997,24 @@ impl Transport {
 
     /// Pings every client, repeats what was not acknowledged in time and forgets stale fragments.
     /// Returns how many packets were repeated.
-    pub fn update(&mut self, now: Instant, c: &ServerConfig) -> u64 {
-        let mut packets = Vec::new();
-        let mut probes = Vec::new();
-        let mut resends = 0;
+    /// While the server is `behind`, what has arrived may well acknowledge what seems to be lost. To
+    /// repeat that would only make for more to read, so it is put off, but not for long.
+    pub fn update(&mut self, now: Instant, behind: bool, c: &ServerConfig) -> u64 {
         let interval = milliseconds(c.ping_interval_ms);
-        for (id, connection) in &mut self.connections {
-            let address = connection.address;
-            if let Some(sequence) = connection.round_trip.tick(now, interval) {
-                let mut ping = vec![packet::head(packet::PING, connection.number)];
-                ping.extend_from_slice(&sequence.to_le_bytes());
-                packets.push((ping, address));
-                connection.fragments.drop_stale(now);
-            }
-            if let Some(size) = connection.path.probe(now, connection.sealing()) {
-                let mut probe = vec![0; size];
-                probe[0] = packet::head(packet::MTU_CHECK, connection.number);
-                let stated = (size as u32).to_le_bytes();
-                probe[1..5].copy_from_slice(&stated);
-                probe[size - 4..].copy_from_slice(&stated);
-                probes.push((probe, address, *id));
-            }
-            let delay = connection.round_trip.resend_delay();
-            for sender in connection.senders.values_mut() {
-                for packet in sender.resend(now, delay) {
-                    resends += 1;
-                    packets.push((packet, address));
-                }
-            }
+        let repeats = !behind || now.duration_since(self.last_repeats) >= REPEATS_WAIT;
+        if repeats {
+            self.last_repeats = now;
         }
-        for (packet, address) in packets {
-            self.send_raw(&packet, address);
-        }
-        for (probe, address, id) in probes {
-            if !self.try_send(&probe, address) {
-                if let Some(connection) = self.connections.get_mut(&id) {
-                    connection.path.give_up();
-                }
-            }
-        }
-        resends
+        let (hold, wire) = (self.hold, &self.wire);
+        let connections = self.connections.values_mut().collect();
+        let resends = for_each(
+            &mut self.updating,
+            connections,
+            self.hurry,
+            wire,
+            |connection, out| connection.update(now, interval, hold, repeats, out),
+        );
+        resends.into_iter().sum()
     }
 
     pub fn repeat_disconnects(&mut self, now: Instant) {
@@ -722,12 +1047,75 @@ impl Transport {
 
     /// Without a look at whether it gets through.
     pub fn send_unreliable(&mut self, to: u16, channel: u8, payload: &[u8]) {
-        let Some(connection) = self.connections.get(&to) else {
-            return;
+        if let Some(connection) = self.connections.get_mut(&to) {
+            self.traffic.send(channel, payload.len());
+            let message = Part::Message(channel, payload);
+            connection.post(&message, self.hold, &mut &self.wire);
+            if let Some(heard) = self.heard {
+                connection.merge.heard(heard);
+            }
+        }
+    }
+
+    /// Sends what has waited long enough. Returns when to look again, if anybody is there.
+    pub fn flush(&mut self, now: Instant) -> Option<Instant> {
+        if self.hold.is_zero() || self.connections.is_empty() {
+            return None;
+        }
+        if now >= self.next_flush {
+            let (hold, mut next) = (self.hold, now + self.hold);
+            let waited = |connection: &&mut Connection| {
+                let Some(since) = connection.merge.since() else {
+                    return false;
+                };
+                let over = since + hold <= now;
+                if !over {
+                    next = next.min(since + hold);
+                }
+                over
+            };
+            let due = self.connections.values_mut().filter(waited).collect();
+            for_each(
+                &mut self.flushing,
+                due,
+                self.hurry,
+                &self.wire,
+                |connection, out| connection.flush(out),
+            );
+            // A little later more of them can go at once.
+            self.next_flush = next.max(now + FLUSH_INTERVAL);
+        }
+        Some(self.next_flush)
+    }
+
+    /// Lets `serve` send to each client for whom there is `work`, to many of them at the same time.
+    pub fn serve<T: Send, R: Send>(
+        &mut self,
+        mut work: impl FnMut(u16) -> Option<T>,
+        serve: impl Fn(T, &mut Outlet<'_, '_>) -> R + Sync,
+    ) -> Vec<R> {
+        let (hold, wire, recording) = (self.hold, &self.wire, self.traffic.recording);
+        let connections = self.connections.iter_mut();
+        let jobs: Vec<(T, &mut Connection)> = connections
+            .filter_map(|(id, connection)| Some((work(*id)?, connection)))
+            .collect();
+        let run = |(work, connection): (T, &mut Connection), out: &mut Batch<'_>| {
+            let mut outlet = Outlet {
+                connection,
+                out,
+                hold,
+                sent: recording.then(Vec::new),
+            };
+            (serve(work, &mut outlet), outlet.sent)
         };
-        self.traffic.send(channel, payload.len());
-        let head = [packet::head(packet::UNRELIABLE, connection.number), channel];
-        self.send_raw(&[&head[..], payload].concat(), connection.address);
+        let done = for_each(&mut self.serving, jobs, self.hurry, wire, run);
+        let count = |(result, sent): (R, Option<Vec<(u8, usize)>>)| {
+            for (channel, bytes) in sent.into_iter().flatten() {
+                self.traffic.send(channel, bytes);
+            }
+            result
+        };
+        done.into_iter().map(count).collect()
     }
 
     fn send_channeled(
@@ -768,9 +1156,8 @@ impl Transport {
                 sender.push(packet);
             }
         }
-        let (packets, address) = (sender.send_queued(Instant::now()), connection.address);
-        for packet in packets {
-            self.send_raw(&packet, address);
+        for packet in sender.send_queued(Instant::now()) {
+            connection.post(&Part::Packet(&packet), self.hold, &mut &self.wire);
         }
         Ok(())
     }
@@ -800,36 +1187,7 @@ impl Transport {
 
     /// Sends a datagram as it is.
     pub fn send_raw(&self, data: &[u8], to: SocketAddr) {
-        self.try_send(data, to);
-    }
-
-    /// Whether the system took the packet.
-    fn try_send(&self, data: &[u8], to: SocketAddr) -> bool {
-        let counters = &self.status.counters;
-        counters.tx_packets.fetch_add(1, Relaxed);
-        counters.tx_bytes.fetch_add(data.len() as u64, Relaxed);
-        self.put_on_the_wire(data, to)
-    }
-
-    #[cfg(test)]
-    fn put_on_the_wire(&self, data: &[u8], to: SocketAddr) -> bool {
-        self.outbox.lock().unwrap().push((to, data.to_vec()));
-        true
-    }
-
-    #[cfg(not(test))]
-    fn put_on_the_wire(&self, data: &[u8], to: SocketAddr) -> bool {
-        let socket = match &self.socket_v6 {
-            Some(socket) if to.is_ipv6() => socket,
-            _ => &self.socket,
-        };
-        let sent = socket.send_to(data, to);
-        if let Err(e) = &sent {
-            // Reliable packets are repeated, and an address nobody answers from times out.
-            debug!("sending to {to} failed: {e}");
-            self.status.counters.send_failures.fetch_add(1, Relaxed);
-        }
-        sent.is_ok()
+        self.wire.send(data, to);
     }
 }
 
@@ -837,7 +1195,7 @@ impl Transport {
 #[cfg(test)]
 impl Transport {
     pub fn take_sent(&self) -> Vec<(SocketAddr, Vec<u8>)> {
-        std::mem::take(&mut *self.outbox.lock().unwrap())
+        std::mem::take(&mut *self.wire.outbox.lock().unwrap())
     }
 
     /// Makes a connection with this very id.
@@ -883,6 +1241,7 @@ mod tests {
         let c = ServerConfig {
             port: 0,
             bind: "127.0.0.1".into(),
+            merge_hold_ms: 0.0,
             ..ServerConfig::default()
         };
         let status = Arc::new(Status::new("", 1));
@@ -971,13 +1330,13 @@ mod tests {
         let mut now = Instant::now();
         for _ in 0..20 {
             now += Duration::from_millis(30);
-            assert_eq!(net.update(now, &c), 1);
+            assert_eq!(net.update(now, false, &c), 1);
             assert_eq!(net.take_sent(), first);
         }
         let mut merged = vec![packet::MERGED, 21, 0, packet::ACK, 0, 0, LANE, 1];
         merged.resize(3 + 21, 0);
         assert!(hear(&mut net, &merged).is_empty());
-        assert_eq!(net.update(now + Duration::from_millis(30), &c), 0);
+        assert_eq!(net.update(now + Duration::from_millis(30), false, &c), 0);
         assert!(net.take_sent().is_empty());
     }
 

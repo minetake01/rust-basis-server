@@ -104,11 +104,14 @@ pub fn split_merged(data: &[u8]) -> Vec<Part<'_>> {
     parts
 }
 
+/// In a tag: what follows is a packet with its header, not a message.
+pub const WHOLE_PACKET: u8 = 0x40;
+/// In a tag: the length has two bytes.
+pub const LONG: u8 = 0x80;
+
 /// Like [`split_merged`], where unreliable messages leave out their header:
 /// `[tag][length:1 or 2][content]...`. The tag is a channel and two flags.
 pub fn split_compact(data: &[u8]) -> Vec<Part<'_>> {
-    const WHOLE_PACKET: u8 = 0x40;
-    const LONG: u8 = 0x80;
     let mut parts = Vec::new();
     let mut rest = &data[1..];
     while let [tag, after @ ..] = rest {

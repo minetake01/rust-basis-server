@@ -295,6 +295,7 @@ settings! {
     MaxHeldFragmentMegabytesPerPeer max_held_fragment_megabytes: i32 = 32;
     MaxQueuedReliableMegabytesPerPeer max_queued_reliable_megabytes: i32 = 128;
     ShutdownLingerMs shutdown_linger_ms: i32 = 3000;
+    MergeHoldMs merge_hold_ms: f32 = 3.0;
     IPv6Enabled ipv6_enabled: bool = true;
     NatPunchEnabled nat_punch_enabled: bool = true;
     NatPortPredictionRange nat_port_prediction: i32 = 32;
@@ -318,6 +319,7 @@ const TRANSPORT: &[&str] = &[
     "MaxHeldFragmentMegabytesPerPeer",
     "MaxQueuedReliableMegabytesPerPeer",
     "ShutdownLingerMs",
+    "MergeHoldMs",
     "IPv6Enabled",
     "NatPunchEnabled",
     "NatPortPredictionRange",
@@ -368,19 +370,21 @@ const NOT_USED: &[(&str, &str)] = &[
     ("BSRMaxSliceCount", "tuning of the C# scheduler"),
     // In the file of the transport.
     ("UseNativeSockets", "tuning of the .NET sockets"),
-    ("MultiSocketCount", "there is one socket per address family"),
-    ("MaxSendSockets", "there is one socket per address family"),
+    (
+        "MultiSocketCount",
+        "the server chooses how many sockets it uses",
+    ),
+    (
+        "MaxSendSockets",
+        "the server chooses how many sockets it uses",
+    ),
     ("PacketPoolSizePerPeer", "tuning of the .NET memory use"),
     ("PacketPoolSizeMax", "tuning of the .NET memory use"),
     ("PeerUpdateParallelism", "tuning of the C# scheduler"),
     ("PeerUpdatePeersPerWorker", "tuning of the C# scheduler"),
     ("MaxUnreliableQueuePerPeer", UNQUEUED),
     ("MaxPriorityUnreliableQueuePerPeer", UNQUEUED),
-    ("MergeHoldMs", "packets are not merged before they are sent"),
-    (
-        "CompactMerged",
-        "packets are not merged before they are sent",
-    ),
+    ("CompactMerged", "merged packets always have the short form"),
     ("SimulatePacketLoss", UNSIMULATED),
     ("SimulateLatency", UNSIMULATED),
     ("SimulationPacketLossChance", UNSIMULATED),
@@ -395,7 +399,7 @@ const NOT_USED: &[(&str, &str)] = &[
         "the official server does not use it",
     ),
 ];
-const UNQUEUED: &str = "unreliable packets are sent at once, never queued";
+const UNQUEUED: &str = "unreliable packets are merged, but never queued";
 const UNSIMULATED: &str = "a bad network is not simulated";
 
 /// Says so if a setting without effect has been changed from what `template` has.

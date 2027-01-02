@@ -64,11 +64,13 @@ The scenarios below include one server taking over the folder of the other, in b
 - LiteNetLib is the only transport.
 - Distances are not computed on a GPU, and settings that tune the .NET runtime or the C# scheduler
   do nothing. `/health` and the periodic log lines report figures of this process instead.
-- Unreliable packets are sent at once: they are neither merged nor queued. A bad network cannot be
-  simulated.
-- Two faults of the official server are not copied: when a player stops, others can be left with a
-  slightly older pose, and on Linux an unreadable packet can take others with it that arrive at the
-  same moment.
+- Unreliable packets are merged as in the official server (`MergeHoldMs`), but there is no queue for
+  them with a limit of its own. Bundles that hold nothing but deltas are not made, as they would not
+  get smaller; the deltas are merged like other packets. A bad network cannot be simulated.
+- Three faults of the official server are not copied: when a player stops, others can be left with a
+  slightly older pose; on Linux an unreadable packet can take others with it that arrive at the same
+  moment; and if a client's full poses are lost for 13 seconds, its deltas are applied to an old one
+  with the same number, which shows the player in a pose nobody sent.
 
 `NOT_USED` in `crates/basis-config/src/config.rs` lists every setting without effect and why, and the
 server says so at the start if you change one. A test fails if a setting of the official files is

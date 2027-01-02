@@ -31,65 +31,93 @@ pub struct Zstd {
     pub level: i32,
 }
 
-/// Builds a bundle from channel-grouped payloads. Returns `None` when a group is empty,
-/// a payload exceeds u16, or the raw body would exceed u16.
-pub fn build_groups(groups: &[(u8, Vec<Vec<u8>>)], zstd: Zstd) -> Option<Vec<u8>> {
-    let mut raw = Vec::new();
-    for (channel, payloads) in groups {
-        if payloads.is_empty() {
-            return None;
+/// A message that many receivers get, and what only one of them gets in it.
+#[derive(Clone, Copy)]
+pub struct Message<'a> {
+    pub channel: u8,
+    pub content: &'a [u8],
+    /// Where in the content to put which byte.
+    pub own: Option<(usize, u8)>,
+}
+
+impl<'a> From<(u8, &'a [u8])> for Message<'a> {
+    fn from((channel, content): (u8, &'a [u8])) -> Self {
+        Self {
+            channel,
+            content,
+            own: None,
         }
-        let mut index = 0usize;
-        while index < payloads.len() {
-            let count = (payloads.len() - index).min(255);
-            raw.push(*channel);
-            raw.push(count as u8);
-            for payload in &payloads[index..index + count] {
-                if payload.len() > u16::MAX as usize {
-                    return None;
-                }
-                raw.extend_from_slice(&(payload.len() as u16).to_le_bytes());
+    }
+}
+
+impl Message<'_> {
+    /// Appends the content as this receiver gets it.
+    pub fn write(&self, out: &mut Vec<u8>) {
+        let start = out.len();
+        out.extend_from_slice(self.content);
+        if let Some((place, byte)) = self.own {
+            out[start + place] = byte;
+        }
+    }
+
+    fn byte(&self, place: usize) -> Option<u8> {
+        let byte = *self.content.get(place)?;
+        let own = self.own.filter(|(own, _)| *own == place);
+        Some(own.map_or(byte, |(_, own)| own))
+    }
+}
+
+/// Makes bundles, one after the other in the same memory.
+#[derive(Default)]
+pub struct Builder {
+    raw: Vec<u8>,
+    bundle: Vec<u8>,
+}
+
+impl Builder {
+    /// Messages with the same channel should follow each other. `None` if there are none, or more
+    /// than fit in a bundle.
+    pub fn build(&mut self, messages: &[Message<'_>], zstd: Zstd) -> Option<&[u8]> {
+        let raw = &mut self.raw;
+        raw.clear();
+        let mut rest = messages;
+        while let Some(first) = rest.first() {
+            let channel = first.channel;
+            let same = |message: &&Message<'_>| message.channel == channel;
+            let count = rest.iter().take(255).take_while(same).count();
+            let (group, others) = rest.split_at(count);
+            rest = others;
+            raw.extend_from_slice(&[channel, count as u8]);
+            for message in group {
+                let length = u16::try_from(message.content.len()).ok()?;
+                raw.extend_from_slice(&length.to_le_bytes());
             }
-            if *channel == 30 {
-                let max_len = payloads[index..index + count]
-                    .iter()
-                    .map(Vec::len)
-                    .max()
-                    .unwrap_or(0);
-                for offset in 0..max_len {
-                    for payload in &payloads[index..index + count] {
-                        if let Some(byte) = payload.get(offset) {
-                            raw.push(*byte);
-                        }
-                    }
+            if channel == 30 {
+                let longest = group.iter().map(|message| message.content.len()).max();
+                for place in 0..longest.unwrap_or(0) {
+                    raw.extend(group.iter().filter_map(|message| message.byte(place)));
                 }
             } else {
-                for payload in &payloads[index..index + count] {
-                    raw.extend_from_slice(payload);
-                }
+                group.iter().for_each(|message| message.write(raw));
             }
-            index += count;
         }
-    }
-    if raw.len() > u16::MAX as usize {
-        return None;
-    }
-    let keyframe = groups.iter().any(|(channel, _)| *channel != 30);
-    if zstd.enabled && (keyframe || zstd.deltas) {
-        if let Some(body) = crate::zstd_dict::compress(&raw, zstd.level) {
-            let mut out = Vec::with_capacity(BUNDLE_HEADER + body.len());
-            out.push(pack_flags(CODEC_ZSTD_DICT, crate::zstd_dict::GENERATION));
-            out.extend_from_slice(&(raw.len() as u16).to_le_bytes());
-            out.extend_from_slice(&body);
-            return Some(out);
+        let size = u16::try_from(raw.len()).ok().filter(|size| *size > 0)?;
+        let size = size.to_le_bytes();
+        let keyframe = messages.iter().any(|message| message.channel != 30);
+        let out = &mut self.bundle;
+        out.clear();
+        if zstd.enabled && (keyframe || zstd.deltas) {
+            let flags = pack_flags(CODEC_ZSTD_DICT, crate::zstd_dict::GENERATION);
+            out.extend_from_slice(&[flags, size[0], size[1]]);
+            if crate::zstd_dict::compress(raw, zstd.level, out) {
+                return Some(out);
+            }
+            out.clear();
         }
+        out.extend_from_slice(&[pack_flags(CODEC_LZ4, 0), size[0], size[1]]);
+        out.extend_from_slice(&lz4::encode_literal_block(raw));
+        Some(out)
     }
-    let body = lz4::encode_literal_block(&raw);
-    let mut out = Vec::with_capacity(BUNDLE_HEADER + body.len());
-    out.push(pack_flags(CODEC_LZ4, 0));
-    out.extend_from_slice(&(raw.len() as u16).to_le_bytes());
-    out.extend_from_slice(&body);
-    Some(out)
 }
 
 /// Parses a bundle into its flags, declared raw length, and body.
@@ -167,11 +195,38 @@ pub fn decode(data: &[u8]) -> Option<Vec<(u8, Vec<u8>)>> {
 mod tests {
     use super::*;
 
+    fn build_groups(groups: &[(u8, Vec<Vec<u8>>)], zstd: Zstd) -> Option<Vec<u8>> {
+        let messages = groups.iter().flat_map(|(channel, payloads)| {
+            let payloads = payloads.iter();
+            payloads.map(|payload| Message::from((*channel, &payload[..])))
+        });
+        let messages: Vec<Message<'_>> = messages.collect();
+        let mut builder = Builder::default();
+        // What an earlier bundle has left behind must not matter.
+        builder.build(&[Message::from((9, &[1; 99][..]))], zstd);
+        builder.build(&messages, zstd).map(<[u8]>::to_vec)
+    }
+
     const ZSTD: Zstd = Zstd {
         enabled: true,
         deltas: false,
         level: -2,
     };
+
+    #[test]
+    fn a_receiver_gets_its_own_byte() {
+        for channel in [12, 30] {
+            let own = |place| Message {
+                channel,
+                content: b"shared",
+                own: Some((place, b'!')),
+            };
+            let mut builder = Builder::default();
+            let bundle = builder.build(&[own(1), own(5)], ZSTD).unwrap();
+            let expected = [b"s!ared", b"share!"].map(|text| (channel, text.to_vec()));
+            assert_eq!(decode(bundle).unwrap(), expected);
+        }
+    }
 
     #[test]
     fn single_message_bundle_round_trips() {

@@ -274,6 +274,14 @@ impl Server {
         }
     }
 
+    /// Lines are written by a thread of their own, so they may come after what they are about.
+    #[track_caller]
+    fn expect_log(&mut self, line: &str) {
+        if let Err(problem) = self.wait_for_log(line, Duration::from_secs(5)) {
+            panic!("{problem}\n{}", self.stdout());
+        }
+    }
+
     fn wait_for_health(&mut self, timeout: Duration) {
         let address = SocketAddr::from(([127, 0, 0, 1], self.health_port));
         let deadline = Instant::now() + timeout;
@@ -667,12 +675,20 @@ fn log_lines_and_file_match_the_csharp_shape() {
             .expect("Server Booting line"),
     );
 
-    let log_file = fs::read_dir(&server.logs_dir)
-        .expect("read Logs directory")
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .find(|path| path.extension().and_then(|e| e.to_str()) == Some("log"))
-        .expect("a log file");
+    let find = || {
+        let files = fs::read_dir(&server.logs_dir).expect("read Logs directory");
+        let mut files = files.filter_map(Result::ok).map(|entry| entry.path());
+        files.find(|path| path.extension().and_then(|e| e.to_str()) == Some("log"))
+    };
+    // The file is written after the screen.
+    let complete = |path: &PathBuf| {
+        fs::read_to_string(path).is_ok_and(|text| text.contains("Listening on UDP port"))
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !find().is_some_and(|path| complete(&path)) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let log_file = find().expect("a log file");
     let name = log_file.file_name().unwrap().to_string_lossy().into_owned();
     assert!(
         is_utc_log_name(&name),
@@ -1053,7 +1069,7 @@ fn server_full_reject_matches_the_csharp_structured_payload() {
     if !udp_send_permitted() {
         return;
     }
-    let server = Launch::new("server-full")
+    let mut server = Launch::new("server-full")
         .arg("--peer-limit=0")
         .no_health()
         .start();
@@ -1075,13 +1091,7 @@ fn server_full_reject_matches_the_csharp_structured_payload() {
         message,
         "This server is full (0/0). Please try again later."
     );
-    assert!(
-        server
-            .stdout()
-            .contains("Rejected (kind 2): This server is full (0/0)."),
-        "missing C# reject log line:\n{}",
-        server.stdout()
-    );
+    server.expect_log("Rejected (kind 2): This server is full (0/0).");
 }
 
 #[test]
@@ -1089,7 +1099,7 @@ fn invalid_client_data_reject_matches_the_csharp_disconnect() {
     if !udp_send_permitted() {
         return;
     }
-    let server = Launch::new("invalid-data").no_health().start();
+    let mut server = Launch::new("invalid-data").no_health().start();
 
     // Half a protocol version.
     let response = server.send_connect_request(&[59]);
@@ -1099,13 +1109,7 @@ fn invalid_client_data_reject_matches_the_csharp_disconnect() {
     let framed = u16::from_le_bytes(response[9..11].try_into().unwrap()) as usize;
     let reason = String::from_utf8_lossy(&response[11..11 + framed - 1]);
     assert_eq!(reason, "Invalid client data.");
-    assert!(
-        server
-            .stdout()
-            .contains("Rejected for reason: Invalid client data."),
-        "missing C# invalid-data log line:\n{}",
-        server.stdout()
-    );
+    server.expect_log("Rejected for reason: Invalid client data.");
 }
 
 // ---------------------------------------------------------------------------------------------
