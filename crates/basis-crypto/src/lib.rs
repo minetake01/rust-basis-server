@@ -9,6 +9,7 @@ use chacha20poly1305::aead::{AeadInPlace, KeyInit};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce, Tag};
 use hkdf::Hkdf;
 use rand::rngs::OsRng;
+use ring::aead::{Aad, LessSafeKey, UnboundKey, CHACHA20_POLY1305};
 use sha2::{Digest, Sha256};
 use x25519_dalek::{PublicKey, StaticSecret};
 
@@ -161,15 +162,18 @@ impl std::fmt::Debug for PacketCipher {
     }
 }
 pub struct PacketCipher {
-    cipher: ChaCha20Poly1305,
+    key: LessSafeKey,
     send_counter: u64,
     replay: ReplayWindow,
 }
 
 impl PacketCipher {
     pub fn new(key: &[u8; 32]) -> Self {
+        let Ok(key) = UnboundKey::new(&CHACHA20_POLY1305, key) else {
+            unreachable!("the key has the length this cipher needs");
+        };
         Self {
-            cipher: ChaCha20Poly1305::new(Key::from_slice(key)),
+            key: LessSafeKey::new(key),
             send_counter: 0,
             replay: ReplayWindow::default(),
         }
@@ -182,21 +186,20 @@ impl PacketCipher {
         self.send_counter = self.send_counter.wrapping_add(1);
         let counter = self.send_counter;
         let header = packet[0];
-        let plain_len = packet.len() - 1;
-        let nonce = nonce_for_counter(counter);
-        let tag = match self.cipher.encrypt_in_place_detached(
-            Nonce::from_slice(&nonce),
-            &[header],
-            &mut packet[1..1 + plain_len],
-        ) {
-            Ok(tag) => tag,
-            Err(_) => return false,
+        let nonce = ring::aead::Nonce::assume_unique_for_key(nonce_for_counter(counter));
+        let data = &mut packet[1..];
+        let Ok(tag) = self
+            .key
+            .seal_in_place_separate_tag(nonce, Aad::from([header]), data)
+        else {
+            return false;
         };
-        packet.extend_from_slice(&tag);
+        packet.extend_from_slice(tag.as_ref());
         packet.extend_from_slice(&counter.to_le_bytes());
         true
     }
 
+    /// Decrypts in place. If that fails, nothing is left of what was in the packet.
     pub fn open(&mut self, packet: &mut Vec<u8>) -> bool {
         if packet.len() < 1 + PACKET_OVERHEAD {
             return false;
@@ -206,25 +209,15 @@ impl PacketCipher {
         if !self.replay.could_accept(counter) {
             return false;
         }
-        let tag_offset = counter_offset - TAG_SIZE;
-        let plain_len = tag_offset - 1;
         let header = packet[0];
-        let mut tag = [0u8; TAG_SIZE];
-        tag.copy_from_slice(&packet[tag_offset..counter_offset]);
-        let nonce = nonce_for_counter(counter);
-        if self
-            .cipher
-            .decrypt_in_place_detached(
-                Nonce::from_slice(&nonce),
-                &[header],
-                &mut packet[1..1 + plain_len],
-                Tag::from_slice(&tag),
-            )
-            .is_err()
-        {
+        let nonce = ring::aead::Nonce::assume_unique_for_key(nonce_for_counter(counter));
+        // The tag follows the data.
+        let sealed = &mut packet[1..counter_offset];
+        let opened = self.key.open_in_place(nonce, Aad::from([header]), sealed);
+        let Ok(length) = opened.map(|data| data.len()) else {
             return false;
-        }
-        packet.truncate(1 + plain_len);
+        };
+        packet.truncate(1 + length);
         self.replay.accept(counter);
         true
     }

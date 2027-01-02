@@ -98,17 +98,20 @@ impl Bits<'_> {
 
     /// A zigzag-coded number in Exp-Golomb form.
     fn difference(&mut self) -> Option<i32> {
-        let mut zeros = 0;
-        while self.bit()? == 0 {
-            zeros += 1;
-            if zeros > 32 {
-                return None;
-            }
+        let left = self.data.len() * 8 - self.at;
+        let zeros = match left {
+            0 => return None,
+            left => read_bits(self.data, self.at, left.min(33)).trailing_zeros() as usize,
+        };
+        // The digits that follow as many zeros, and a one in front of them.
+        if zeros > 32 || 2 * zeros + 1 > left {
+            return None;
         }
-        let mut number = 1u32;
-        for _ in 0..zeros {
-            number = number << 1 | self.bit()?;
-        }
+        self.at += zeros + 1;
+        let digits = read_bits(self.data, self.at, zeros);
+        self.at += zeros;
+        let digits = digits.reverse_bits().checked_shr(64 - zeros as u32);
+        let number = (1u64 << zeros | digits.unwrap_or(0)) as u32;
         let zigzag = number.wrapping_sub(1);
         Some((zigzag >> 1) as i32 ^ -((zigzag & 1) as i32))
     }
@@ -161,9 +164,9 @@ struct BitWriter {
 }
 
 impl BitWriter {
-    /// The lowest `width` bits, up to 32.
-    fn put(&mut self, value: u32, width: usize) {
-        let value = u64::from(value) & ((1 << width) - 1);
+    /// The lowest `width` bits, up to 57.
+    fn put(&mut self, value: u64, width: usize) {
+        let value = value & ((1 << width) - 1);
         let (first, shift) = (self.at / 8, self.at % 8);
         self.at += width;
         self.data.resize(self.at.div_ceil(8), 0);
@@ -209,18 +212,17 @@ pub fn build(keyframe: &[u8], current: &[u8], quality: AvatarQuality) -> Option<
         };
         let plain: usize = field.iter().map(|channel| channel.width).sum();
         let whole = plain < values.iter().map(length).sum();
-        body.put(u32::from(whole), 1);
+        body.put(u64::from(whole), 1);
         for &(channel, now, before) in &values {
             if whole || channel.raw {
-                body.put(now, channel.width);
+                body.put(u64::from(now), channel.width);
                 continue;
             }
+            // As many zeros as digits follow the first one, then the number from its highest digit on.
             let number = number(channel, now, before);
-            let digits = number.ilog2() as usize;
-            body.put(0, digits);
-            for digit in (0..=digits).rev() {
-                body.put(number >> digit, 1);
-            }
+            let digits = number.ilog2();
+            let reversed = number.reverse_bits() >> (31 - digits);
+            body.put(u64::from(reversed) << digits, 2 * digits as usize + 1);
         }
     }
     Some([&mask[..], &body.data].concat())

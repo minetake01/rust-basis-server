@@ -144,9 +144,7 @@ impl Server {
     /// Everybody who has been let in, in the order of their ids.
     pub(super) fn players(&self) -> Vec<u16> {
         let peers = self.peers.values().filter(|peer| peer.authenticated);
-        let mut players: Vec<u16> = peers.map(|peer| peer.id).collect();
-        players.sort_unstable();
-        players
+        peers.map(|peer| peer.id).collect()
     }
 
     /// Somebody who has been let in.

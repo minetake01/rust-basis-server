@@ -9,11 +9,14 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Datagrams read ahead of the server. Beyond that the system's own buffer fills up.
 const READ_AHEAD: usize = 4096;
 const MAX_DATAGRAM: usize = 65536;
+/// When datagrams come faster than this, the next ones are left to gather for as long. To wake two
+/// threads for each would take far longer than to handle it.
+const GATHERING: Duration = Duration::from_micros(700);
 
 type Datagram = (Vec<u8>, SocketAddr);
 
@@ -151,7 +154,7 @@ impl Inbound {
 /// request may get lost like any other packet, so it can be repeated: numbers only go up.
 #[cfg(feature = "virtual-time")]
 mod steps {
-    use super::*;
+    use super::{io, Datagram, Duration, Inbound};
     use basis_clock::Instant;
 
     /// No packet of the transport begins like this.
@@ -215,14 +218,19 @@ fn read(socket: &UdpSocket, queue: &Queue, stopping: &AtomicBool) {
     let mut source = Source::new();
     let mut datagrams = Vec::new();
     loop {
+        let asked = Instant::now();
         let received = source.receive(socket, &mut datagrams);
         if stopping.load(Ordering::Acquire) {
             return;
         }
+        let more_waits = datagrams.len() >= Source::MOST;
         // An address that closed answers with an ICMP error. That peer times out.
         let failed = received.err().filter(|e| !is_harmless(e));
         if (failed.is_some() || !datagrams.is_empty()) && !queue.push(&mut datagrams, failed) {
             return;
+        }
+        if Source::TAKES_MANY && !more_waits && asked.elapsed() < GATHERING {
+            std::thread::sleep(GATHERING);
         }
     }
 }
@@ -233,6 +241,9 @@ struct Source(Vec<u8>);
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 impl Source {
+    const TAKES_MANY: bool = false;
+    const MOST: usize = 1;
+
     fn new() -> Self {
         Self(vec![0; MAX_DATAGRAM])
     }
@@ -251,6 +262,8 @@ struct Source(Vec<u8>);
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 impl Source {
+    /// With virtual time, nothing may depend on how long something really takes.
+    const TAKES_MANY: bool = !cfg!(feature = "virtual-time");
     /// Most datagrams in one call.
     const MOST: usize = 64;
 
@@ -332,7 +345,6 @@ impl Drop for Inbound {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
 
     #[test]
     fn nothing_is_lost_when_a_datagram_arrives_as_the_wait_ends() {

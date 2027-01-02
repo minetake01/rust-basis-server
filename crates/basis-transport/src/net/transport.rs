@@ -692,9 +692,14 @@ impl Transport {
         let Some(cipher) = &mut connection.cipher else {
             return true;
         };
+        // A failed attempt destroys it.
+        let before = (!connection.proven).then(|| datagram.clone());
         if cipher.open(datagram) {
             connection.proven = true;
             return true;
+        }
+        if let Some(before) = before {
+            *datagram = before;
         }
         // C# `BasisPeerCipherLayer`: the client seals nothing before it has the challenge. Until
         // then its connection retries and acks must get through, or one lost packet ends the login.

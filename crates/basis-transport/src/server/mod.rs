@@ -16,7 +16,7 @@ use basis_status::Status;
 use basis_wire::{Reader, Writer};
 use ed25519_dalek::{Signature, Verifier};
 use keys::ledger as content_keys;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::io;
 use std::net::{IpAddr, SocketAddr};
@@ -117,7 +117,7 @@ pub struct Server {
     /// Also holds the current state of every lock and limit an admin can change.
     config: ServerConfig,
     net: Transport,
-    peers: HashMap<u16, Peer>,
+    peers: BTreeMap<u16, Peer>,
     admissions: u64,
     /// Players the others have not been told of yet: admission, id and introduction.
     arrivals: Vec<(u64, u16, Vec<u8>)>,
@@ -222,7 +222,7 @@ impl Server {
         let permissions = files.permissions();
         let now = Instant::now();
         let mut server = Self {
-            peers: HashMap::new(),
+            peers: BTreeMap::new(),
             net,
             admissions: 0,
             arrivals: Vec::new(),
