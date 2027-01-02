@@ -6,6 +6,7 @@ use crate::net::connect_guard::network;
 use crate::net::transport::{Request, Screening};
 use basis_config::RestrictionMode;
 use basis_protocol::dotnet::sanitize_display_name;
+use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 
 pub(super) const HEADLESS_DISALLOWED: &str = "Headless client disallowed by server.";
 /// C# `ServerReadyBatchMessage.MaxPayloadBytes`: a list of players is cut into messages of about this.
@@ -384,8 +385,10 @@ impl Server {
             }
         }
         self.arrivals.push((newcomer.admitted, id, introduction));
-        for list in lists.iter().filter(|list| !list.is_empty()) {
-            let batch = build_ready_batch(list);
+        // To compress them is most of the work when a crowd comes in.
+        let lists = lists.par_iter().filter(|list| !list.is_empty());
+        let batches: Vec<Vec<u8>> = lists.map(|list| build_ready_batch(list)).collect();
+        for batch in batches {
             self.send_reliable(id, CREATE_REMOTE_PLAYERS_FOR_NEW_PEER_CHANNEL, &batch);
         }
     }

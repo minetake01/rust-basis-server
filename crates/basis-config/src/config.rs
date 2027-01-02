@@ -370,8 +370,14 @@ const NOT_USED: &[(&str, &str)] = &[
     ("BSRMaxSliceCount", "tuning of the C# scheduler"),
     // In the file of the transport.
     ("UseNativeSockets", "tuning of the .NET sockets"),
-    ("MultiSocketCount", "there is one socket per address family"),
-    ("MaxSendSockets", "there is one socket per address family"),
+    (
+        "MultiSocketCount",
+        "the server chooses how many sockets it uses",
+    ),
+    (
+        "MaxSendSockets",
+        "the server chooses how many sockets it uses",
+    ),
     ("PacketPoolSizePerPeer", "tuning of the .NET memory use"),
     ("PacketPoolSizeMax", "tuning of the .NET memory use"),
     ("PeerUpdateParallelism", "tuning of the C# scheduler"),

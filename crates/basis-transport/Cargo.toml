@@ -32,7 +32,7 @@ pbkdf2 = "0.12"
 rayon = "1"
 serde_json = "1"
 sha1 = "0.10"
-socket2 = "0.5"
+socket2 = { version = "0.5", features = ["all"] }
 sha2.workspace = true
 ureq = { version = "2", default-features = false, features = ["tls"] }
 rand.workspace = true

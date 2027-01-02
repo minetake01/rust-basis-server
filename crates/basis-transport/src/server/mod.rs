@@ -303,7 +303,7 @@ impl Server {
             if iteration >= self.next_update {
                 self.next_update = iteration + UPDATE_INTERVAL;
                 self.announce_arrivals();
-                self.update_connections(iteration);
+                self.update_connections(iteration, inbound.is_behind());
                 self.update_cameras(iteration);
                 self.expire_spheres(iteration);
                 self.reap_stale_peers(iteration);
@@ -373,8 +373,8 @@ impl Server {
         }
     }
 
-    fn update_connections(&mut self, now: Instant) {
-        let resends = self.net.update(now, &self.config);
+    fn update_connections(&mut self, now: Instant, behind: bool) {
+        let resends = self.net.update(now, behind, &self.config);
         if resends > 0 {
             self.telemetry.record_reliable(resends, 0);
         }
