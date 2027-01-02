@@ -12,13 +12,13 @@ use super::peer_ids::PeerIds;
 use super::reliable::{delivery::*, lane, split_lane};
 use super::reliable::{Fragments, Receiver, RoundTrip, Sender};
 use super::traffic::Traffic;
+use crate::crew::Crew;
 use basis_clock::Instant;
 use basis_config::ServerConfig;
 use basis_crypto::PacketCipher;
 use basis_logging::{debug, info, warn};
 use basis_status::Status;
 use basis_wire::{Reader, WireResult};
-use rayon::iter::{IntoParallelIterator, ParallelIterator};
 use std::collections::HashMap;
 use std::io;
 use std::net::{SocketAddr, UdpSocket};
@@ -34,8 +34,6 @@ const HAS_COOKIE: u8 = 0x80;
 const CLOSING_INTERVAL: Duration = Duration::from_millis(300);
 /// How often to look for packets that have waited long enough.
 const FLUSH_INTERVAL: Duration = Duration::from_millis(1);
-/// How many clients it takes to be worth waking another thread.
-const CLIENTS_PER_THREAD: usize = 64;
 /// LiteNetLib's `SocketBufferSize`. The system may give less.
 const SOCKET_BUFFER_BYTES: usize = 32 * 1024 * 1024;
 
@@ -216,26 +214,19 @@ pub struct Message {
     pub payload: Vec<u8>,
 }
 
-/// Does this for each client, for many of them at the same time.
+/// Does this for each client, for many of them at the same time if there is much to do.
 fn for_each<T: Send, R: Send>(
-    mut jobs: Vec<T>,
+    crew: &mut Crew,
+    jobs: Vec<T>,
     wire: &Wire,
     run: impl Fn(T, &mut Batch<'_>) -> R + Sync,
 ) -> Vec<R> {
-    let some = |jobs: Vec<T>| -> Vec<R> {
+    crew.run(jobs, |jobs| {
         let mut out = Batch::new(wire);
         let done = jobs.into_iter().map(|job| run(job, &mut out)).collect();
         out.send();
         done
-    };
-    if jobs.len() < 2 * CLIENTS_PER_THREAD {
-        return some(jobs);
-    }
-    let mut parts = Vec::new();
-    while !jobs.is_empty() {
-        parts.push(jobs.split_off(jobs.len().saturating_sub(CLIENTS_PER_THREAD)));
-    }
-    parts.into_par_iter().flat_map_iter(some).collect()
+    })
 }
 
 /// The way to one client, see [`Transport::serve`].
@@ -428,6 +419,9 @@ pub struct Transport {
     hold: Duration,
     /// When to look for packets that have waited long enough.
     next_flush: Instant,
+    serving: Crew,
+    flushing: Crew,
+    updating: Crew,
     connections: HashMap<u16, Connection>,
     addresses: HashMap<SocketAddr, u16>,
     ids: PeerIds,
@@ -516,6 +510,9 @@ impl Transport {
             },
             hold: Duration::try_from_secs_f32(c.merge_hold_ms / 1000.0).unwrap_or_default(),
             next_flush: Instant::now(),
+            serving: Crew::default(),
+            flushing: Crew::default(),
+            updating: Crew::default(),
             connections: HashMap::new(),
             addresses: HashMap::new(),
             ids: PeerIds::default(),
@@ -931,7 +928,7 @@ impl Transport {
         let interval = milliseconds(c.ping_interval_ms);
         let (hold, wire) = (self.hold, &self.wire);
         let connections = self.connections.values_mut().collect();
-        let resends = for_each(connections, wire, |connection, out| {
+        let resends = for_each(&mut self.updating, connections, wire, |connection, out| {
             connection.update(now, interval, hold, out)
         });
         resends.into_iter().sum()
@@ -992,7 +989,9 @@ impl Transport {
                 over
             };
             let due = self.connections.values_mut().filter(waited).collect();
-            for_each(due, &self.wire, |connection, out| connection.flush(out));
+            for_each(&mut self.flushing, due, &self.wire, |connection, out| {
+                connection.flush(out)
+            });
             // A little later more of them can go at once.
             self.next_flush = next.max(now + FLUSH_INTERVAL);
         }
@@ -1019,7 +1018,7 @@ impl Transport {
             };
             (serve(work, &mut outlet), outlet.sent)
         };
-        let done = for_each(jobs, wire, run);
+        let done = for_each(&mut self.serving, jobs, wire, run);
         let count = |(result, sent): (R, Option<Vec<(u8, usize)>>)| {
             for (channel, bytes) in sent.into_iter().flatten() {
                 self.traffic.send(channel, bytes);

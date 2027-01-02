@@ -4,15 +4,16 @@
 pub(super) mod bundles;
 
 use super::*;
+use crate::crew::Crew;
 use basis_avatar::delta;
 use bundles::{pack, Bundling, Message, Totals};
-use rayon::iter::{IndexedParallelIterator, IntoParallelRefMutIterator, ParallelIterator};
 
 /// The poses of everybody.
 pub(super) struct Avatars {
     pub movements: HashMap<u16, Movement>,
     pub next_poses: Instant,
     started: Instant,
+    sharing: Crew,
     pub totals: Totals,
 }
 
@@ -22,6 +23,7 @@ impl Default for Avatars {
             movements: HashMap::new(),
             next_poses: Instant::now(),
             started: Instant::now(),
+            sharing: Crew::default(),
             totals: Totals::default(),
         }
     }
@@ -33,9 +35,6 @@ const SMALL_DELTAS_TO_STRETCH: u32 = 4;
 const NACK_INTERVAL: Duration = Duration::from_secs(1);
 /// How often poses go out.
 const TICK: Duration = Duration::from_millis(12);
-
-/// How many pairs of players to look at it takes to be worth waking another thread.
-const PAIRS_PER_THREAD: usize = 4000;
 
 /// For how long the distance between two players is taken to stay the same, as in [`Round::now`].
 const DISTANCE_HOLDS: u32 = 500;
@@ -546,17 +545,11 @@ impl Server {
         if due.is_empty() {
             return;
         }
-        let share = |(id, movement, origin): &mut (u16, &mut Movement, Option<[f32; 3]>)| {
-            movement.share(*id, *origin, &round)
-        };
-        let shared: Vec<Vec<Pending>> = if due.len() * round.receivers.len() < 2 * PAIRS_PER_THREAD
-        {
-            due.iter_mut().map(share).collect()
-        } else {
-            let due = due.par_iter_mut();
-            let each = PAIRS_PER_THREAD / round.receivers.len() + 1;
-            due.with_min_len(each).map(share).collect()
-        };
+        let shared = self.avatars.sharing.run(due.iter_mut().collect(), |due| {
+            let due = due.into_iter();
+            due.map(|(id, movement, origin)| movement.share(*id, *origin, &round))
+                .collect()
+        });
         // From here on by receiver: who sent it, and what.
         let mut inboxes: Vec<Vec<(usize, Pending)>> = Vec::new();
         inboxes.resize_with(round.receivers.len(), Vec::new);
