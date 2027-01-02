@@ -1,0 +1,7521 @@
+{
+ "date": "2027-01-02",
+ "quick": false,
+ "same": false,
+ "repetitions": 5,
+ "warm_up": 20,
+ "seconds": 30,
+ "settings": [],
+ "machine": {
+  "processor": "AMD Ryzen 7 7800X3D 8-Core Processor",
+  "logical processors": 16,
+  "system": "Windows-10-10.0.26300-SP0"
+ },
+ "versions": {
+  "this server": "b35536de6fb3fb96cd4310b519212b14db00769b",
+  "official server": "c0d7d83d1d14802700a4baab4c68f13ce29023e6",
+  "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)",
+  ".NET runtime": "10.0.16"
+ },
+ "link": null,
+ "remote": false,
+ "cpus": {
+  "server": [
+   0,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "crowd": [
+   8,
+   9,
+   10,
+   11,
+   12,
+   13,
+   14,
+   15
+  ]
+ },
+ "scenarios": {
+  "idle": [
+   {
+    "rust": {
+     "scenario": "idle",
+     "players": 0,
+     "seconds": 29.996859,
+     "start_seconds": 0.141707,
+     "cores": 0.0006603139233591272,
+     "memory_mb": 17.502541089965398,
+     "memory_peak_mb": 17.5078125,
+     "kbit_per_player": 0,
+     "packets_per_player": 0,
+     "voice": null,
+     "objects": null,
+     "chat": null,
+     "near_age": null,
+     "poses": [
+      null,
+      null,
+      null,
+      null
+     ],
+     "login": null,
+     "complete": null,
+     "everybody_in": null,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.02352360717045662,
+      "threads": 1,
+      "turn_p99": null,
+      "turn_max": 0,
+      "others": 0.49878750068071076
+     },
+     "remote": null
+    },
+    "official": {
+     "scenario": "idle",
+     "players": 0,
+     "seconds": 29.997581999999998,
+     "start_seconds": 0.7608734,
+     "cores": 0.003602539075041202,
+     "memory_mb": 53.72804090711806,
+     "memory_peak_mb": 54.78515625,
+     "kbit_per_player": 0,
+     "packets_per_player": 0,
+     "voice": null,
+     "objects": null,
+     "chat": null,
+     "near_age": null,
+     "poses": [
+      null,
+      null,
+      null,
+      null
+     ],
+     "login": null,
+     "complete": null,
+     "everybody_in": null,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.023888874386585872,
+      "threads": 1,
+      "turn_p99": null,
+      "turn_max": 0,
+      "others": 0.4298371138843437
+     },
+     "remote": null
+    }
+   },
+   {
+    "official": {
+     "scenario": "idle",
+     "players": 0,
+     "seconds": 30.001074000000003,
+     "start_seconds": 0.7600944,
+     "cores": 0.0036686702799505174,
+     "memory_mb": 53.68633758650519,
+     "memory_peak_mb": 54.625,
+     "kbit_per_player": 0,
+     "packets_per_player": 0,
+     "voice": null,
+     "objects": null,
+     "chat": null,
+     "near_age": null,
+     "poses": [
+      null,
+      null,
+      null,
+      null
+     ],
+     "login": null,
+     "complete": null,
+     "everybody_in": null,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.02495284454773361,
+      "threads": 1,
+      "turn_p99": null,
+      "turn_max": 0,
+      "others": 0.5755235234466123
+     },
+     "remote": null
+    },
+    "rust": {
+     "scenario": "idle",
+     "players": 0,
+     "seconds": 29.998165,
+     "start_seconds": 0.1327549,
+     "cores": 0.00069727256598449,
+     "memory_mb": 13.68584735576923,
+     "memory_peak_mb": 13.71484375,
+     "kbit_per_player": 0,
+     "packets_per_player": 0,
+     "voice": null,
+     "objects": null,
+     "chat": null,
+     "near_age": null,
+     "poses": [
+      null,
+      null,
+      null,
+      null
+     ],
+     "login": null,
+     "complete": null,
+     "everybody_in": null,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.032880470675177645,
+      "threads": 1,
+      "turn_p99": null,
+      "turn_max": 0,
+      "others": 1.6238153006333549
+     },
+     "remote": null
+    }
+   },
+   {
+    "rust": {
+     "scenario": "idle",
+     "players": 0,
+     "seconds": 29.999892000000003,
+     "start_seconds": 0.1457219,
+     "cores": 0.000649601663487218,
+     "memory_mb": 13.733104455017301,
+     "memory_peak_mb": 13.734375,
+     "kbit_per_player": 0,
+     "packets_per_player": 0,
+     "voice": null,
+     "objects": null,
+     "chat": null,
+     "near_age": null,
+     "poses": [
+      null,
+      null,
+      null,
+      null
+     ],
+     "login": null,
+     "complete": null,
+     "everybody_in": null,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.02381577783803709,
+      "threads": 1,
+      "turn_p99": null,
+      "turn_max": 0,
+      "others": 0.4734530796715954
+     },
+     "remote": null
+    },
+    "official": {
+     "scenario": "idle",
+     "players": 0,
+     "seconds": 29.998162,
+     "start_seconds": 0.7524649,
+     "cores": 0.003533083151191554,
+     "memory_mb": 53.35820855034722,
+     "memory_peak_mb": 54.1484375,
+     "kbit_per_player": 0,
+     "packets_per_player": 0,
+     "voice": null,
+     "objects": null,
+     "chat": null,
+     "near_age": null,
+     "poses": [
+      null,
+      null,
+      null,
+      null
+     ],
+     "login": null,
+     "complete": null,
+     "everybody_in": null,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.02383988324566794,
+      "threads": 1,
+      "turn_p99": null,
+      "turn_max": 0,
+      "others": 0.4012991302469282
+     },
+     "remote": null
+    }
+   },
+   {
+    "official": {
+     "scenario": "idle",
+     "players": 0,
+     "seconds": 30.000995999999997,
+     "start_seconds": 0.7512809,
+     "cores": 0.003588258577259418,
+     "memory_mb": 53.55437662197232,
+     "memory_peak_mb": 54.3125,
+     "kbit_per_player": 0,
+     "packets_per_player": 0,
+     "voice": null,
+     "objects": null,
+     "chat": null,
+     "near_age": null,
+     "poses": [
+      null,
+      null,
+      null,
+      null
+     ],
+     "login": null,
+     "complete": null,
+     "everybody_in": null,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.024412876592632513,
+      "threads": 1,
+      "turn_p99": null,
+      "turn_max": 0,
+      "others": 0.5823952663362448
+     },
+     "remote": null
+    },
+    "rust": {
+     "scenario": "idle",
+     "players": 0,
+     "seconds": 29.997656000000003,
+     "start_seconds": 0.141975,
+     "cores": 0.0006487921545987269,
+     "memory_mb": 13.696583044982699,
+     "memory_peak_mb": 13.69921875,
+     "kbit_per_player": 0,
+     "packets_per_player": 0,
+     "voice": null,
+     "objects": null,
+     "chat": null,
+     "near_age": null,
+     "poses": [
+      null,
+      null,
+      null,
+      null
+     ],
+     "login": null,
+     "complete": null,
+     "everybody_in": null,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.023719961683164988,
+      "threads": 1,
+      "turn_p99": null,
+      "turn_max": 0,
+      "others": 0.5173402383581598
+     },
+     "remote": null
+    }
+   },
+   {
+    "rust": {
+     "scenario": "idle",
+     "players": 0,
+     "seconds": 30.001395000000002,
+     "start_seconds": 0.1389606,
+     "cores": 0.0006636083465633348,
+     "memory_mb": 13.724245689655172,
+     "memory_peak_mb": 13.734375,
+     "kbit_per_player": 0,
+     "packets_per_player": 0,
+     "voice": null,
+     "objects": null,
+     "chat": null,
+     "near_age": null,
+     "poses": [
+      null,
+      null,
+      null,
+      null
+     ],
+     "login": null,
+     "complete": null,
+     "everybody_in": null,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.023554270398313627,
+      "threads": 1,
+      "turn_p99": null,
+      "turn_max": 0,
+      "others": 0.5382559662213321
+     },
+     "remote": null
+    },
+    "official": {
+     "scenario": "idle",
+     "players": 0,
+     "seconds": 29.998223999999997,
+     "start_seconds": 0.7474067,
+     "cores": 0.00360327832007312,
+     "memory_mb": 53.56147275086505,
+     "memory_peak_mb": 54.33203125,
+     "kbit_per_player": 0,
+     "packets_per_player": 0,
+     "voice": null,
+     "objects": null,
+     "chat": null,
+     "near_age": null,
+     "poses": [
+      null,
+      null,
+      null,
+      null
+     ],
+     "login": null,
+     "complete": null,
+     "everybody_in": null,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.023238913226785337,
+      "threads": 1,
+      "turn_p99": null,
+      "turn_max": 0,
+      "others": 0.4804795085644548
+     },
+     "remote": null
+    }
+   }
+  ],
+  "friends": [
+   {
+    "rust": {
+     "scenario": "friends",
+     "players": 8,
+     "seconds": 29.998146,
+     "start_seconds": 0.139106,
+     "cores": 0.01856815728590223,
+     "memory_mb": 14.956334680944057,
+     "memory_peak_mb": 15.00390625,
+     "kbit_per_player": 171.13460945219748,
+     "packets_per_player": 106.7524306335465,
+     "voice": {
+      "expected": 15211,
+      "arrived": 15211,
+      "share": 100,
+      "delay": {
+       "count": 15211,
+       "p50": 6.015,
+       "p95": 6.527,
+       "p99": 6.655,
+       "p999": 7.167,
+       "max": 7.514
+      }
+     },
+     "objects": null,
+     "chat": {
+      "expected": 14,
+      "arrived": 14,
+      "share": 100,
+      "delay": {
+       "count": 14,
+       "p50": 4.031,
+       "p95": 5.519,
+       "p99": 5.519,
+       "p999": 5.519,
+       "max": 5.519
+      }
+     },
+     "near_age": {
+      "count": 16639,
+      "p50": 62.463,
+      "p95": 102.399,
+      "p99": 114.687,
+      "p999": 129.023,
+      "max": 161.49
+     },
+     "poses": [
+      {
+       "rate": 16.386497187409876,
+       "promised": 18.97476312600784
+      },
+      null,
+      null,
+      null
+     ],
+     "login": null,
+     "complete": null,
+     "everybody_in": null,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.07517242101151538,
+      "threads": 8,
+      "turn_p99": 2.559,
+      "turn_max": 3.519,
+      "others": 1.6115731434239182
+     },
+     "remote": null
+    },
+    "official": {
+     "scenario": "friends",
+     "players": 8,
+     "seconds": 29.997501,
+     "start_seconds": 0.7678123,
+     "cores": 0.023643610851253806,
+     "memory_mb": 70.64303927951389,
+     "memory_peak_mb": 74.0546875,
+     "kbit_per_player": 169.6322637008996,
+     "packets_per_player": 89.35327646126255,
+     "voice": {
+      "expected": 15218,
+      "arrived": 15218,
+      "share": 100,
+      "delay": {
+       "count": 15218,
+       "p50": 8.959,
+       "p95": 11.007,
+       "p99": 12.031,
+       "p999": 12.799,
+       "max": 13.107
+      }
+     },
+     "objects": null,
+     "chat": {
+      "expected": 14,
+      "arrived": 14,
+      "share": 100,
+      "delay": {
+       "count": 14,
+       "p50": 8.063,
+       "p95": 10.015,
+       "p99": 10.015,
+       "p999": 10.015,
+       "max": 10.015
+      }
+     },
+     "near_age": {
+      "count": 16660,
+      "p50": 65.535,
+      "p95": 104.447,
+      "p99": 114.687,
+      "p999": 124.927,
+      "max": 132.561
+     },
+     "poses": [
+      {
+       "rate": 16.614176235643107,
+       "promised": 18.97497233269951
+      },
+      null,
+      null,
+      null
+     ],
+     "login": null,
+     "complete": null,
+     "everybody_in": null,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.06670271564513447,
+      "threads": 8,
+      "turn_p99": 2.559,
+      "turn_max": 2.999,
+      "others": 0.5331431101736864
+     },
+     "remote": null
+    }
+   },
+   {
+    "official": {
+     "scenario": "friends",
+     "players": 8,
+     "seconds": 29.997327,
+     "start_seconds": 0.7657251,
+     "cores": 0.024922861938714125,
+     "memory_mb": 72.0102573208042,
+     "memory_peak_mb": 74.0234375,
+     "kbit_per_player": 178.38082706502485,
+     "packets_per_player": 94.95429376090743,
+     "voice": {
+      "expected": 16030,
+      "arrived": 16030,
+      "share": 100,
+      "delay": {
+       "count": 16030,
+       "p50": 8.703,
+       "p95": 10.751,
+       "p99": 12.031,
+       "p999": 12.543,
+       "max": 12.558
+      }
+     },
+     "objects": {
+      "expected": 4200,
+      "arrived": 4200,
+      "share": 100,
+      "delay": {
+       "count": 4200,
+       "p50": 8.703,
+       "p95": 10.751,
+       "p99": 12.031,
+       "p999": 12.671,
+       "max": 12.671
+      }
+     },
+     "chat": null,
+     "near_age": {
+      "count": 16064,
+      "p50": 67.583,
+      "p95": 108.543,
+      "p99": 124.927,
+      "p999": 147.455,
+      "max": 159.107
+     },
+     "poses": [
+      {
+       "rate": 16.008675136038775,
+       "promised": 18.255794980146455
+      },
+      {
+       "rate": 11.873732730557915,
+       "promised": 13.333333333333332
+      },
+      null,
+      null
+     ],
+     "login": null,
+     "complete": null,
+     "everybody_in": null,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.0752880048271872,
+      "threads": 8,
+      "turn_p99": 2.559,
+      "turn_max": 3.069,
+      "others": 0.747260476264096
+     },
+     "remote": null
+    },
+    "rust": {
+     "scenario": "friends",
+     "players": 8,
+     "seconds": 29.996146999999997,
+     "start_seconds": 0.1372262,
+     "cores": 0.01958722370200358,
+     "memory_mb": 15.1243896484375,
+     "memory_peak_mb": 15.1953125,
+     "kbit_per_player": 183.33841343023158,
+     "packets_per_player": 126.89963147600258,
+     "voice": {
+      "expected": 16023,
+      "arrived": 16023,
+      "share": 100,
+      "delay": {
+       "count": 16023,
+       "p50": 6.015,
+       "p95": 6.527,
+       "p99": 6.655,
+       "p999": 7.039,
+       "max": 7.235
+      }
+     },
+     "objects": {
+      "expected": 4200,
+      "arrived": 4200,
+      "share": 100,
+      "delay": {
+       "count": 4200,
+       "p50": 6.015,
+       "p95": 6.527,
+       "p99": 6.783,
+       "p999": 7.238,
+       "max": 7.238
+      }
+     },
+     "chat": null,
+     "near_age": {
+      "count": 16052,
+      "p50": 63.487,
+      "p95": 106.495,
+      "p99": 124.927,
+      "p999": 147.455,
+      "max": 171.624
+     },
+     "poses": [
+      {
+       "rate": 15.857393999377923,
+       "promised": 18.257578934204517
+      },
+      {
+       "rate": 11.979993810781465,
+       "promised": 13.333333333333336
+      },
+      null,
+      null
+     ],
+     "login": null,
+     "complete": null,
+     "everybody_in": null,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.0722146578216797,
+      "threads": 8,
+      "turn_p99": 2.559,
+      "turn_max": 3.374,
+      "others": 0.5244230956375502
+     },
+     "remote": null
+    }
+   },
+   {
+    "rust": {
+     "scenario": "friends",
+     "players": 8,
+     "seconds": 29.999722000000002,
+     "start_seconds": 0.1377236,
+     "cores": 0.018044336382256145,
+     "memory_mb": 15.116335964532873,
+     "memory_peak_mb": 15.15625,
+     "kbit_per_player": 178.46825380581856,
+     "packets_per_player": 115.60107123659346,
+     "voice": {
+      "expected": 17066,
+      "arrived": 17066,
+      "share": 100,
+      "delay": {
+       "count": 17066,
+       "p50": 6.015,
+       "p95": 6.527,
+       "p99": 6.655,
+       "p999": 7.504,
+       "max": 7.504
+      }
+     },
+     "objects": null,
+     "chat": null,
+     "near_age": {
+      "count": 16646,
+      "p50": 62.463,
+      "p95": 104.447,
+      "p99": 118.783,
+      "p999": 135.167,
+      "max": 163.393
+     },
+     "poses": [
+      {
+       "rate": 15.961528443922818,
+       "promised": 18.403990138450695
+      },
+      null,
+      null,
+      null
+     ],
+     "login": null,
+     "complete": null,
+     "everybody_in": null,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.07164258288953475,
+      "threads": 8,
+      "turn_p99": 2.559,
+      "turn_max": 3.515,
+      "others": 0.46396404456047396
+     },
+     "remote": null
+    },
+    "official": {
+     "scenario": "friends",
+     "players": 8,
+     "seconds": 29.997473,
+     "start_seconds": 0.7505072,
+     "cores": 0.022646920860540654,
+     "memory_mb": 72.00505913628473,
+     "memory_peak_mb": 75.59375,
+     "kbit_per_player": 175.36650503860776,
+     "packets_per_player": 87.15734155340351,
+     "voice": {
+      "expected": 17094,
+      "arrived": 17094,
+      "share": 100,
+      "delay": {
+       "count": 17094,
+       "p50": 8.191,
+       "p95": 10.751,
+       "p99": 12.031,
+       "p999": 12.543,
+       "max": 12.611
+      }
+     },
+     "objects": null,
+     "chat": null,
+     "near_age": {
+      "count": 16681,
+      "p50": 67.583,
+      "p95": 106.495,
+      "p99": 118.783,
+      "p999": 135.167,
+      "max": 153.256
+     },
+     "poses": [
+      {
+       "rate": 16.251367018845542,
+       "promised": 18.40337466694248
+      },
+      null,
+      null,
+      null
+     ],
+     "login": null,
+     "complete": null,
+     "everybody_in": null,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.07050970955175091,
+      "threads": 8,
+      "turn_p99": 2.559,
+      "turn_max": 3.184,
+      "others": 0.4553270701980899
+     },
+     "remote": null
+    }
+   },
+   {
+    "official": {
+     "scenario": "friends",
+     "players": 8,
+     "seconds": 30.000559000000003,
+     "start_seconds": 0.7450519,
+     "cores": 0.02361229284221388,
+     "memory_mb": 72.2107489224138,
+     "memory_peak_mb": 75.4921875,
+     "kbit_per_player": 187.73586852164985,
+     "packets_per_player": 93.40659285715309,
+     "voice": {
+      "expected": 16968,
+      "arrived": 16968,
+      "share": 100,
+      "delay": {
+       "count": 16968,
+       "p50": 8.063,
+       "p95": 10.751,
+       "p99": 12.031,
+       "p999": 12.799,
+       "max": 12.889
+      }
+     },
+     "objects": {
+      "expected": 8400,
+      "arrived": 8400,
+      "share": 100,
+      "delay": {
+       "count": 8400,
+       "p50": 8.063,
+       "p95": 10.751,
+       "p99": 12.031,
+       "p999": 12.287,
+       "max": 13.033
+      }
+     },
+     "chat": {
+      "expected": 7,
+      "arrived": 7,
+      "share": 100,
+      "delay": {
+       "count": 7,
+       "p50": 9.512,
+       "p95": 9.512,
+       "p99": 9.512,
+       "p999": 9.512,
+       "max": 9.512
+      }
+     },
+     "near_age": {
+      "count": 16653,
+      "p50": 64.511,
+      "p95": 106.495,
+      "p99": 118.783,
+      "p999": 139.263,
+      "max": 149.509
+     },
+     "poses": [
+      {
+       "rate": 16.131233333266266,
+       "promised": 18.172707629855605
+      },
+      null,
+      null,
+      null
+     ],
+     "login": null,
+     "complete": null,
+     "everybody_in": null,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.07182986706442453,
+      "threads": 8,
+      "turn_p99": 2.559,
+      "turn_max": 3.079,
+      "others": 0.5149631328747394
+     },
+     "remote": null
+    },
+    "rust": {
+     "scenario": "friends",
+     "players": 8,
+     "seconds": 29.997515000000003,
+     "start_seconds": 0.1376865,
+     "cores": 0.02152962451429119,
+     "memory_mb": 15.006897399475525,
+     "memory_peak_mb": 15.05078125,
+     "kbit_per_player": 198.5200107408897,
+     "packets_per_player": 151.46671315940668,
+     "voice": {
+      "expected": 16940,
+      "arrived": 16940,
+      "share": 100,
+      "delay": {
+       "count": 16940,
+       "p50": 6.015,
+       "p95": 6.527,
+       "p99": 6.655,
+       "p999": 7.167,
+       "max": 7.763
+      }
+     },
+     "objects": {
+      "expected": 8400,
+      "arrived": 8400,
+      "share": 100,
+      "delay": {
+       "count": 8400,
+       "p50": 6.015,
+       "p95": 6.527,
+       "p99": 6.655,
+       "p999": 7.039,
+       "max": 7.082
+      }
+     },
+     "chat": {
+      "expected": 7,
+      "arrived": 7,
+      "share": 100,
+      "delay": {
+       "count": 7,
+       "p50": 5.629,
+       "p95": 5.629,
+       "p99": 5.629,
+       "p999": 5.629,
+       "max": 5.629
+      }
+     },
+     "near_age": {
+      "count": 16632,
+      "p50": 63.487,
+      "p95": 106.495,
+      "p99": 118.783,
+      "p999": 135.167,
+      "max": 151.591
+     },
+     "poses": [
+      {
+       "rate": 15.929178393734643,
+       "promised": 18.172147037649562
+      },
+      null,
+      null,
+      null
+     ],
+     "login": null,
+     "complete": null,
+     "everybody_in": null,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.0780876250781869,
+      "threads": 8,
+      "turn_p99": 2.559,
+      "turn_max": 3.325,
+      "others": 1.4796802355492078
+     },
+     "remote": null
+    }
+   },
+   {
+    "rust": {
+     "scenario": "friends",
+     "players": 8,
+     "seconds": 29.996679000000004,
+     "start_seconds": 0.1392067,
+     "cores": 0.022444643209494693,
+     "memory_mb": 15.213758680555555,
+     "memory_peak_mb": 15.26171875,
+     "kbit_per_player": 217.59525446133551,
+     "packets_per_player": 168.16861626582062,
+     "voice": {
+      "expected": 18200,
+      "arrived": 18200,
+      "share": 100,
+      "delay": {
+       "count": 18200,
+       "p50": 6.015,
+       "p95": 6.527,
+       "p99": 6.655,
+       "p999": 7.039,
+       "max": 7.496
+      }
+     },
+     "objects": {
+      "expected": 12600,
+      "arrived": 12600,
+      "share": 100,
+      "delay": {
+       "count": 12600,
+       "p50": 6.015,
+       "p95": 6.527,
+       "p99": 6.655,
+       "p999": 7.039,
+       "max": 7.061
+      }
+     },
+     "chat": {
+      "expected": 21,
+      "arrived": 21,
+      "share": 100,
+      "delay": {
+       "count": 21,
+       "p50": 6.143,
+       "p95": 6.504,
+       "p99": 6.504,
+       "p999": 6.504,
+       "max": 6.504
+      }
+     },
+     "near_age": {
+      "count": 16646,
+      "p50": 59.391,
+      "p95": 98.303,
+      "p99": 108.543,
+      "p999": 120.831,
+      "max": 130.806
+     },
+     "poses": [
+      {
+       "rate": 17.161773869170958,
+       "promised": 19.74465064336848
+      },
+      null,
+      null,
+      null
+     ],
+     "login": null,
+     "complete": null,
+     "everybody_in": null,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.07528532566314605,
+      "threads": 8,
+      "turn_p99": 2.559,
+      "turn_max": 3.504,
+      "others": 0.5398406101904615
+     },
+     "remote": null
+    },
+    "official": {
+     "scenario": "friends",
+     "players": 8,
+     "seconds": 30.000353,
+     "start_seconds": 0.7407098,
+     "cores": 0.024995815973896548,
+     "memory_mb": 73.20819366349481,
+     "memory_peak_mb": 80.046875,
+     "kbit_per_player": 202.31475276307583,
+     "packets_per_player": 100.09465555288632,
+     "voice": {
+      "expected": 18207,
+      "arrived": 18207,
+      "share": 100,
+      "delay": {
+       "count": 18207,
+       "p50": 8.703,
+       "p95": 11.263,
+       "p99": 12.031,
+       "p999": 12.543,
+       "max": 12.727
+      }
+     },
+     "objects": {
+      "expected": 12600,
+      "arrived": 12600,
+      "share": 100,
+      "delay": {
+       "count": 12600,
+       "p50": 8.063,
+       "p95": 10.751,
+       "p99": 12.031,
+       "p999": 12.543,
+       "max": 12.626
+      }
+     },
+     "chat": {
+      "expected": 21,
+      "arrived": 21,
+      "share": 100,
+      "delay": {
+       "count": 21,
+       "p50": 10.239,
+       "p95": 11.541,
+       "p99": 11.541,
+       "p999": 11.541,
+       "max": 11.541
+      }
+     },
+     "near_age": {
+      "count": 16653,
+      "p50": 63.487,
+      "p95": 102.399,
+      "p99": 112.639,
+      "p999": 122.879,
+      "max": 129.818
+     },
+     "poses": [
+      {
+       "rate": 16.906107237316654,
+       "promised": 19.74446829086906
+      },
+      null,
+      null,
+      null
+     ],
+     "login": null,
+     "complete": null,
+     "everybody_in": null,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.07459089364715119,
+      "threads": 8,
+      "turn_p99": 2.559,
+      "turn_max": 3.217,
+      "others": 0.45978170847723265
+     },
+     "remote": null
+    }
+   }
+  ],
+  "hangout": [
+   {
+    "rust": {
+     "scenario": "hangout",
+     "players": 30,
+     "seconds": 29.997868999999998,
+     "start_seconds": 0.1370274,
+     "cores": 0.12558583279283056,
+     "memory_mb": 16.128173828125,
+     "memory_peak_mb": 16.20703125,
+     "kbit_per_player": 503.6337392277209,
+     "packets_per_player": 348.00805350540065,
+     "voice": {
+      "expected": 209671,
+      "arrived": 209671,
+      "share": 100,
+      "delay": {
+       "count": 209671,
+       "p50": 6.015,
+       "p95": 6.527,
+       "p99": 6.783,
+       "p999": 7.295,
+       "max": 10.142
+      }
+     },
+     "objects": {
+      "expected": 34560,
+      "arrived": 34560,
+      "share": 100,
+      "delay": {
+       "count": 34560,
+       "p50": 6.015,
+       "p95": 6.527,
+       "p99": 6.783,
+       "p999": 7.295,
+       "max": 7.376
+      }
+     },
+     "chat": {
+      "expected": 316,
+      "arrived": 316,
+      "share": 100,
+      "delay": {
+       "count": 316,
+       "p50": 6.143,
+       "p95": 6.527,
+       "p99": 6.548,
+       "p999": 6.548,
+       "max": 6.548
+      }
+     },
+     "near_age": {
+      "count": 113016,
+      "p50": 64.511,
+      "p95": 110.591,
+      "p99": 129.023,
+      "p999": 2490.367,
+      "max": 3463.534
+     },
+     "poses": [
+      {
+       "rate": 15.492208691038607,
+       "promised": 17.03890458571969
+      },
+      {
+       "rate": 9.622492119274195,
+       "promised": 10.329158990526237
+      },
+      null,
+      null
+     ],
+     "login": {
+      "count": 1,
+      "p50": 6.539,
+      "p95": 6.539,
+      "p99": 6.539,
+      "p999": 6.539,
+      "max": 6.539
+     },
+     "complete": {
+      "count": 1,
+      "p50": 6.53,
+      "p95": 6.53,
+      "p99": 6.53,
+      "p999": 6.53,
+      "max": 6.53
+     },
+     "everybody_in": null,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.2018293497563651,
+      "threads": 8,
+      "turn_p99": 2.559,
+      "turn_max": 5.305,
+      "others": 0.4455563908649026
+     },
+     "remote": null
+    },
+    "official": {
+     "scenario": "hangout",
+     "players": 30,
+     "seconds": 29.997992000000004,
+     "start_seconds": 0.7479521,
+     "cores": 0.10485204821705736,
+     "memory_mb": 101.81350368923611,
+     "memory_peak_mb": 104.86328125,
+     "kbit_per_player": 458.7026136060484,
+     "packets_per_player": 153.54249933351093,
+     "voice": {
+      "expected": 209669,
+      "arrived": 209669,
+      "share": 100,
+      "delay": {
+       "count": 209669,
+       "p50": 8.063,
+       "p95": 10.751,
+       "p99": 12.031,
+       "p999": 12.799,
+       "max": 14.053
+      }
+     },
+     "objects": {
+      "expected": 34560,
+      "arrived": 34560,
+      "share": 100,
+      "delay": {
+       "count": 34560,
+       "p50": 8.063,
+       "p95": 10.751,
+       "p99": 12.031,
+       "p999": 12.27,
+       "max": 12.27
+      }
+     },
+     "chat": {
+      "expected": 316,
+      "arrived": 316,
+      "share": 100,
+      "delay": {
+       "count": 316,
+       "p50": 9.727,
+       "p95": 13.055,
+       "p99": 14.079,
+       "p999": 15.903,
+       "max": 15.903
+      }
+     },
+     "near_age": {
+      "count": 113060,
+      "p50": 69.631,
+      "p95": 112.639,
+      "p99": 129.023,
+      "p999": 2424.831,
+      "max": 3476.071
+     },
+     "poses": [
+      {
+       "rate": 15.168252011140309,
+       "promised": 17.039431262928133
+      },
+      {
+       "rate": 9.65539521891894,
+       "promised": 10.328895282114836
+      },
+      null,
+      null
+     ],
+     "login": {
+      "count": 1,
+      "p50": 11.546,
+      "p95": 11.546,
+      "p99": 11.546,
+      "p999": 11.546,
+      "max": 11.546
+     },
+     "complete": {
+      "count": 1,
+      "p50": 13.545,
+      "p95": 13.545,
+      "p99": 13.545,
+      "p999": 13.545,
+      "max": 13.545
+     },
+     "everybody_in": null,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.18490140438462074,
+      "threads": 8,
+      "turn_p99": 2.559,
+      "turn_max": 3.346,
+      "others": 0.4530045960037084
+     },
+     "remote": null
+    }
+   },
+   {
+    "official": {
+     "scenario": "hangout",
+     "players": 30,
+     "seconds": 29.999858000000003,
+     "start_seconds": 0.7516426,
+     "cores": 0.10742924906005209,
+     "memory_mb": 101.46059958910034,
+     "memory_peak_mb": 105.08984375,
+     "kbit_per_player": 535.9803858627153,
+     "packets_per_player": 158.35297175962188,
+     "voice": {
+      "expected": 227023,
+      "arrived": 227023,
+      "share": 100,
+      "delay": {
+       "count": 227023,
+       "p50": 8.063,
+       "p95": 10.751,
+       "p99": 12.031,
+       "p999": 12.543,
+       "max": 13.08
+      }
+     },
+     "objects": {
+      "expected": 86395,
+      "arrived": 86395,
+      "share": 100,
+      "delay": {
+       "count": 86395,
+       "p50": 8.063,
+       "p95": 10.751,
+       "p99": 12.031,
+       "p999": 12.543,
+       "max": 12.645
+      }
+     },
+     "chat": {
+      "expected": 200,
+      "arrived": 200,
+      "share": 100,
+      "delay": {
+       "count": 200,
+       "p50": 8.063,
+       "p95": 10.69,
+       "p99": 10.69,
+       "p999": 10.69,
+       "max": 10.69
+      }
+     },
+     "near_age": {
+      "count": 154424,
+      "p50": 67.583,
+      "p95": 108.543,
+      "p99": 122.879,
+      "p999": 2293.759,
+      "max": 3295.806
+     },
+     "poses": [
+      {
+       "rate": 15.6466883892985,
+       "promised": 17.59083595060398
+      },
+      {
+       "rate": 9.566640895411561,
+       "promised": 10.27141799594501
+      },
+      {
+       "rate": 6.207372576449699,
+       "promised": 6.57847844629919
+      },
+      null
+     ],
+     "login": {
+      "count": 1,
+      "p50": 9.518,
+      "p95": 9.518,
+      "p99": 9.518,
+      "p999": 9.518,
+      "max": 9.518
+     },
+     "complete": {
+      "count": 1,
+      "p50": 9.509,
+      "p95": 9.509,
+      "p99": 9.509,
+      "p999": 9.509,
+      "max": 9.509
+     },
+     "everybody_in": null,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.19696800755204155,
+      "threads": 8,
+      "turn_p99": 2.559,
+      "turn_max": 3.536,
+      "others": 0.4351895774322541
+     },
+     "remote": null
+    },
+    "rust": {
+     "scenario": "hangout",
+     "players": 30,
+     "seconds": 30.000870000000003,
+     "start_seconds": 0.1420205,
+     "cores": 0.14086299518939396,
+     "memory_mb": 16.007407006920417,
+     "memory_peak_mb": 16.07421875,
+     "kbit_per_player": 596.4380810734266,
+     "packets_per_player": 427.06317072360457,
+     "voice": {
+      "expected": 226995,
+      "arrived": 226995,
+      "share": 100,
+      "delay": {
+       "count": 226995,
+       "p50": 6.015,
+       "p95": 6.527,
+       "p99": 6.911,
+       "p999": 7.423,
+       "max": 10.122
+      }
+     },
+     "objects": {
+      "expected": 86400,
+      "arrived": 86400,
+      "share": 100,
+      "delay": {
+       "count": 86400,
+       "p50": 6.015,
+       "p95": 6.655,
+       "p99": 6.783,
+       "p999": 8.063,
+       "max": 8.127
+      }
+     },
+     "chat": {
+      "expected": 200,
+      "arrived": 200,
+      "share": 100,
+      "delay": {
+       "count": 200,
+       "p50": 6.015,
+       "p95": 6.655,
+       "p99": 6.69,
+       "p999": 6.69,
+       "max": 6.69
+      }
+     },
+     "near_age": {
+      "count": 154380,
+      "p50": 63.487,
+      "p95": 106.495,
+      "p99": 122.879,
+      "p999": 172.031,
+      "max": 2870.473
+     },
+     "poses": [
+      {
+       "rate": 15.998591606804998,
+       "promised": 17.591176032052942
+      },
+      {
+       "rate": 9.600694074012592,
+       "promised": 10.272272931766953
+      },
+      {
+       "rate": 6.283457021500421,
+       "promised": 6.578501596112029
+      },
+      null
+     ],
+     "login": {
+      "count": 1,
+      "p50": 6.002,
+      "p95": 6.002,
+      "p99": 6.002,
+      "p999": 6.002,
+      "max": 6.002
+     },
+     "complete": {
+      "count": 1,
+      "p50": 5.993,
+      "p95": 5.993,
+      "p99": 5.993,
+      "p999": 5.993,
+      "max": 5.993
+     },
+     "everybody_in": null,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.21965693200105624,
+      "threads": 8,
+      "turn_p99": 2.559,
+      "turn_max": 6.102,
+      "others": 0.5149755167750082
+     },
+     "remote": null
+    }
+   },
+   {
+    "rust": {
+     "scenario": "hangout",
+     "players": 30,
+     "seconds": 30.000552,
+     "start_seconds": 0.1332041,
+     "cores": 0.13541174845802473,
+     "memory_mb": 16.0177618684669,
+     "memory_peak_mb": 16.12109375,
+     "kbit_per_player": 556.6080073015545,
+     "packets_per_player": 363.95108107788593,
+     "voice": {
+      "expected": 221027,
+      "arrived": 221027,
+      "share": 100,
+      "delay": {
+       "count": 221027,
+       "p50": 6.015,
+       "p95": 6.655,
+       "p99": 7.039,
+       "p999": 8.063,
+       "max": 9.998
+      }
+     },
+     "objects": {
+      "expected": 34560,
+      "arrived": 34560,
+      "share": 100,
+      "delay": {
+       "count": 34560,
+       "p50": 6.015,
+       "p95": 6.527,
+       "p99": 6.655,
+       "p999": 7.039,
+       "max": 10.353
+      }
+     },
+     "chat": {
+      "expected": 229,
+      "arrived": 229,
+      "share": 100,
+      "delay": {
+       "count": 229,
+       "p50": 5.631,
+       "p95": 6.553,
+       "p99": 6.553,
+       "p999": 6.553,
+       "max": 6.553
+      }
+     },
+     "near_age": {
+      "count": 130739,
+      "p50": 63.487,
+      "p95": 106.495,
+      "p99": 122.879,
+      "p999": 2359.295,
+      "max": 3237.181
+     },
+     "poses": [
+      {
+       "rate": 16.064783562026758,
+       "promised": 17.74164873401023
+      },
+      {
+       "rate": 9.366266612229484,
+       "promised": 10.02083982207859
+      },
+      null,
+      null
+     ],
+     "login": {
+      "count": 1,
+      "p50": 5.993,
+      "p95": 5.993,
+      "p99": 5.993,
+      "p999": 5.993,
+      "max": 5.993
+     },
+     "complete": {
+      "count": 1,
+      "p50": 5.985,
+      "p95": 5.985,
+      "p99": 5.985,
+      "p999": 5.985,
+      "max": 5.985
+     },
+     "everybody_in": null,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.20878102003312657,
+      "threads": 8,
+      "turn_p99": 2.559,
+      "turn_max": 6.07,
+      "others": 1.5391059121464585
+     },
+     "remote": null
+    },
+    "official": {
+     "scenario": "hangout",
+     "players": 30,
+     "seconds": 29.996793999999998,
+     "start_seconds": 0.7551254,
+     "cores": 0.10594769373592129,
+     "memory_mb": 101.95148383246527,
+     "memory_peak_mb": 105.66015625,
+     "kbit_per_player": 507.20791917518477,
+     "packets_per_player": 150.82056213518464,
+     "voice": {
+      "expected": 220889,
+      "arrived": 220889,
+      "share": 100,
+      "delay": {
+       "count": 220889,
+       "p50": 8.063,
+       "p95": 10.751,
+       "p99": 12.031,
+       "p999": 12.799,
+       "max": 13.016
+      }
+     },
+     "objects": {
+      "expected": 34558,
+      "arrived": 34558,
+      "share": 100,
+      "delay": {
+       "count": 34558,
+       "p50": 8.063,
+       "p95": 10.751,
+       "p99": 11.775,
+       "p999": 12.287,
+       "max": 12.537
+      }
+     },
+     "chat": {
+      "expected": 229,
+      "arrived": 229,
+      "share": 100,
+      "delay": {
+       "count": 229,
+       "p50": 9.215,
+       "p95": 16.059,
+       "p99": 16.059,
+       "p999": 16.059,
+       "max": 16.059
+      }
+     },
+     "near_age": {
+      "count": 130894,
+      "p50": 67.583,
+      "p95": 108.543,
+      "p99": 124.927,
+      "p999": 2686.975,
+      "max": 3612.335
+     },
+     "poses": [
+      {
+       "rate": 15.651043293818892,
+       "promised": 17.740946869988004
+      },
+      {
+       "rate": 9.358239235741602,
+       "promised": 10.021426329255569
+      },
+      null,
+      null
+     ],
+     "login": {
+      "count": 1,
+      "p50": 12.015,
+      "p95": 12.015,
+      "p99": 12.015,
+      "p999": 12.015,
+      "max": 12.015
+     },
+     "complete": {
+      "count": 1,
+      "p50": 12.006,
+      "p95": 12.006,
+      "p99": 12.006,
+      "p999": 12.006,
+      "max": 12.006
+     },
+     "everybody_in": null,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.19022343388708293,
+      "threads": 8,
+      "turn_p99": 2.559,
+      "turn_max": 3.503,
+      "others": 0.28201566127183575
+     },
+     "remote": null
+    }
+   },
+   {
+    "official": {
+     "scenario": "hangout",
+     "players": 30,
+     "seconds": 29.996663,
+     "start_seconds": 0.7569879,
+     "cores": 0.10422099421681155,
+     "memory_mb": 100.67721896701389,
+     "memory_peak_mb": 104.359375,
+     "kbit_per_player": 456.56907014401344,
+     "packets_per_player": 145.7373219592237,
+     "voice": {
+      "expected": 210204,
+      "arrived": 210204,
+      "share": 100,
+      "delay": {
+       "count": 210204,
+       "p50": 8.063,
+       "p95": 10.751,
+       "p99": 12.031,
+       "p999": 12.799,
+       "max": 17.172
+      }
+     },
+     "objects": {
+      "expected": 17280,
+      "arrived": 17280,
+      "share": 100,
+      "delay": {
+       "count": 17280,
+       "p50": 8.063,
+       "p95": 10.751,
+       "p99": 12.031,
+       "p999": 12.647,
+       "max": 12.647
+      }
+     },
+     "chat": {
+      "expected": 202,
+      "arrived": 202,
+      "share": 100,
+      "delay": {
+       "count": 202,
+       "p50": 8.063,
+       "p95": 9.451,
+       "p99": 9.451,
+       "p999": 9.451,
+       "max": 9.451
+      }
+     },
+     "near_age": {
+      "count": 109512,
+      "p50": 67.583,
+      "p95": 110.591,
+      "p99": 126.975,
+      "p999": 147.455,
+      "max": 195.084
+     },
+     "poses": [
+      {
+       "rate": 15.269539982861936,
+       "promised": 16.94114102530951
+      },
+      {
+       "rate": 9.678757893504018,
+       "promised": 10.350954976863616
+      },
+      {
+       "rate": 5.998067971672938,
+       "promised": 6.251984863942711
+      },
+      null
+     ],
+     "login": {
+      "count": 1,
+      "p50": 10.04,
+      "p95": 10.04,
+      "p99": 10.04,
+      "p999": 10.04,
+      "max": 10.04
+     },
+     "complete": {
+      "count": 1,
+      "p50": 10.027,
+      "p95": 10.027,
+      "p99": 10.027,
+      "p999": 10.027,
+      "max": 10.027
+     },
+     "everybody_in": null,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.1817631397374229,
+      "threads": 8,
+      "turn_p99": 2.559,
+      "turn_max": 3.191,
+      "others": 0.37711045760083284
+     },
+     "remote": null
+    },
+    "rust": {
+     "scenario": "hangout",
+     "players": 30,
+     "seconds": 29.998026999999997,
+     "start_seconds": 0.1317813,
+     "cores": 0.12504745901073142,
+     "memory_mb": 16.038099500868057,
+     "memory_peak_mb": 16.171875,
+     "kbit_per_player": 497.8640228572366,
+     "packets_per_player": 329.64723535540077,
+     "voice": {
+      "expected": 210235,
+      "arrived": 210235,
+      "share": 100,
+      "delay": {
+       "count": 210235,
+       "p50": 6.015,
+       "p95": 6.655,
+       "p99": 6.783,
+       "p999": 7.295,
+       "max": 10.344
+      }
+     },
+     "objects": {
+      "expected": 17280,
+      "arrived": 17280,
+      "share": 100,
+      "delay": {
+       "count": 17280,
+       "p50": 6.143,
+       "p95": 6.655,
+       "p99": 6.783,
+       "p999": 7.551,
+       "max": 7.575
+      }
+     },
+     "chat": {
+      "expected": 202,
+      "arrived": 202,
+      "share": 100,
+      "delay": {
+       "count": 202,
+       "p50": 6.015,
+       "p95": 6.119,
+       "p99": 6.119,
+       "p999": 6.119,
+       "max": 6.119
+      }
+     },
+     "near_age": {
+      "count": 109399,
+      "p50": 64.511,
+      "p95": 108.543,
+      "p99": 124.927,
+      "p999": 163.839,
+      "max": 3225.778
+     },
+     "poses": [
+      {
+       "rate": 15.499216838974712,
+       "promised": 16.940838192665737
+      },
+      {
+       "rate": 9.640649700284756,
+       "promised": 10.350903482580602
+      },
+      {
+       "rate": 5.976246531446358,
+       "promised": 6.251967497394696
+      },
+      null
+     ],
+     "login": {
+      "count": 1,
+      "p50": 6.212,
+      "p95": 6.212,
+      "p99": 6.212,
+      "p999": 6.212,
+      "max": 6.212
+     },
+     "complete": {
+      "count": 1,
+      "p50": 6.199,
+      "p95": 6.199,
+      "p99": 6.199,
+      "p999": 6.199,
+      "max": 6.199
+     },
+     "everybody_in": null,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.19809317448002903,
+      "threads": 8,
+      "turn_p99": 2.559,
+      "turn_max": 6.032,
+      "others": 0.3638837164773224
+     },
+     "remote": null
+    }
+   },
+   {
+    "rust": {
+     "scenario": "hangout",
+     "players": 30,
+     "seconds": 29.997757,
+     "start_seconds": 0.1362055,
+     "cores": 0.1486863533553364,
+     "memory_mb": 16.06169976128472,
+     "memory_peak_mb": 16.1640625,
+     "kbit_per_player": 611.785101132728,
+     "packets_per_player": 477.2434596804465,
+     "voice": {
+      "expected": 221148,
+      "arrived": 221148,
+      "share": 100,
+      "delay": {
+       "count": 221148,
+       "p50": 6.015,
+       "p95": 6.655,
+       "p99": 6.911,
+       "p999": 7.807,
+       "max": 10.329
+      }
+     },
+     "objects": {
+      "expected": 138240,
+      "arrived": 138240,
+      "share": 100,
+      "delay": {
+       "count": 138240,
+       "p50": 6.143,
+       "p95": 6.655,
+       "p99": 7.039,
+       "p999": 8.191,
+       "max": 10.343
+      }
+     },
+     "chat": {
+      "expected": 229,
+      "arrived": 229,
+      "share": 100,
+      "delay": {
+       "count": 229,
+       "p50": 6.015,
+       "p95": 6.143,
+       "p99": 6.172,
+       "p999": 6.172,
+       "max": 6.172
+      }
+     },
+     "near_age": {
+      "count": 117288,
+      "p50": 64.511,
+      "p95": 110.591,
+      "p99": 129.023,
+      "p999": 192.511,
+      "max": 2910.359
+     },
+     "poses": [
+      {
+       "rate": 15.33966374396326,
+       "promised": 16.89001237097734
+      },
+      {
+       "rate": 10.11290743716522,
+       "promised": 10.875050919728473
+      },
+      {
+       "rate": 6.055589534643399,
+       "promised": 6.437793420617528
+      },
+      null
+     ],
+     "login": {
+      "count": 1,
+      "p50": 6.028,
+      "p95": 6.028,
+      "p99": 6.028,
+      "p999": 6.028,
+      "max": 6.028
+     },
+     "complete": {
+      "count": 1,
+      "p50": 6.02,
+      "p95": 6.02,
+      "p99": 6.02,
+      "p999": 6.02,
+      "max": 6.02
+     },
+     "everybody_in": null,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.21611584683365836,
+      "threads": 8,
+      "turn_p99": 2.559,
+      "turn_max": 6.081,
+      "others": 0.614437680979454
+     },
+     "remote": null
+    },
+    "official": {
+     "scenario": "hangout",
+     "players": 30,
+     "seconds": 29.999516,
+     "start_seconds": 0.7701316,
+     "cores": 0.11044640803328637,
+     "memory_mb": 101.69655601211073,
+     "memory_peak_mb": 105.21875,
+     "kbit_per_player": 540.9352070880077,
+     "packets_per_player": 161.62594089851316,
+     "voice": {
+      "expected": 221230,
+      "arrived": 221230,
+      "share": 100,
+      "delay": {
+       "count": 221230,
+       "p50": 8.063,
+       "p95": 10.751,
+       "p99": 12.031,
+       "p999": 12.543,
+       "max": 13.015
+      }
+     },
+     "objects": {
+      "expected": 138239,
+      "arrived": 138239,
+      "share": 100,
+      "delay": {
+       "count": 138239,
+       "p50": 8.063,
+       "p95": 10.751,
+       "p99": 12.031,
+       "p999": 12.543,
+       "max": 12.687
+      }
+     },
+     "chat": {
+      "expected": 229,
+      "arrived": 229,
+      "share": 100,
+      "delay": {
+       "count": 229,
+       "p50": 6.655,
+       "p95": 10.058,
+       "p99": 10.058,
+       "p999": 10.058,
+       "max": 10.058
+      }
+     },
+     "near_age": {
+      "count": 117323,
+      "p50": 67.583,
+      "p95": 112.639,
+      "p99": 129.023,
+      "p999": 2359.295,
+      "max": 3320.945
+     },
+     "poses": [
+      {
+       "rate": 15.093004053829333,
+       "promised": 16.889767760869415
+      },
+      {
+       "rate": 10.121594393321933,
+       "promised": 10.874711553400473
+      },
+      {
+       "rate": 6.171909954878692,
+       "promised": 6.43771061856717
+      },
+      null
+     ],
+     "login": {
+      "count": 1,
+      "p50": 9.987,
+      "p95": 9.987,
+      "p99": 9.987,
+      "p999": 9.987,
+      "max": 9.987
+     },
+     "complete": {
+      "count": 1,
+      "p50": 11.988,
+      "p95": 11.988,
+      "p99": 11.988,
+      "p999": 11.988,
+      "max": 11.988
+     },
+     "everybody_in": null,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.1934713951972972,
+      "threads": 8,
+      "turn_p99": 2.559,
+      "turn_max": 3.019,
+      "others": 0.4393233543934261
+     },
+     "remote": null
+    }
+   }
+  ],
+  "party": [
+   {
+    "rust": {
+     "scenario": "party",
+     "players": 80,
+     "seconds": 29.999999,
+     "start_seconds": 0.1407597,
+     "cores": 0.7304314011444003,
+     "memory_mb": 18.313316637630663,
+     "memory_peak_mb": 18.93359375,
+     "kbit_per_player": 1600.3760300125346,
+     "packets_per_player": 1134.6683711556125,
+     "voice": {
+      "expected": 2238486,
+      "arrived": 2172975,
+      "share": 97.07342373372002,
+      "delay": {
+       "count": 2172975,
+       "p50": 9.215,
+       "p95": 1245.183,
+       "p99": 1343.487,
+       "p999": 1353.937,
+       "max": 1353.937
+      }
+     },
+     "objects": {
+      "expected": 282816,
+      "arrived": 280710,
+      "share": 99.25534623217922,
+      "delay": {
+       "count": 280710,
+       "p50": 7.679,
+       "p95": 1081.343,
+       "p99": 1343.487,
+       "p999": 1835.007,
+       "max": 1980.01
+      }
+     },
+     "chat": {
+      "expected": 1257,
+      "arrived": 1257,
+      "share": 100,
+      "delay": {
+       "count": 1257,
+       "p50": 6.143,
+       "p95": 1248.92,
+       "p99": 1248.92,
+       "p999": 1248.92,
+       "max": 1248.92
+      }
+     },
+     "near_age": {
+      "count": 258764,
+      "p50": 75.775,
+      "p95": 1179.647,
+      "p99": 1409.023,
+      "p999": 1769.471,
+      "max": 2526.304
+     },
+     "poses": [
+      {
+       "rate": 14.923341486303125,
+       "promised": 17.04520059366899
+      },
+      {
+       "rate": 9.153017106626919,
+       "promised": 9.851989094212675
+      },
+      {
+       "rate": 5.830648840207061,
+       "promised": 6.1030718111947815
+      },
+      null
+     ],
+     "login": {
+      "count": 2,
+      "p50": 8.063,
+      "p95": 1112.066,
+      "p99": 1112.066,
+      "p999": 1112.066,
+      "max": 1112.066
+     },
+     "complete": {
+      "count": 2,
+      "p50": 8.063,
+      "p95": 1112.061,
+      "p99": 1112.061,
+      "p999": 1112.061,
+      "max": 1112.061
+     },
+     "everybody_in": null,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.5205755821143134,
+      "threads": 8,
+      "turn_p99": 2.559,
+      "turn_max": 6.636,
+      "others": 0.5224305758558717
+     },
+     "remote": null
+    },
+    "official": {
+     "scenario": "party",
+     "players": 80,
+     "seconds": 29.998214,
+     "start_seconds": 0.7497252,
+     "cores": 0.2844219050115936,
+     "memory_mb": 114.53730193661971,
+     "memory_peak_mb": 117.8125,
+     "kbit_per_player": 1448.8529717135827,
+     "packets_per_player": 234.48645976057108,
+     "voice": {
+      "expected": 2242435,
+      "arrived": 2242435,
+      "share": 100,
+      "delay": {
+       "count": 2242435,
+       "p50": 7.679,
+       "p95": 10.239,
+       "p99": 11.775,
+       "p999": 12.543,
+       "max": 18.29
+      }
+     },
+     "objects": {
+      "expected": 282958,
+      "arrived": 282958,
+      "share": 100,
+      "delay": {
+       "count": 282958,
+       "p50": 7.935,
+       "p95": 10.495,
+       "p99": 12.031,
+       "p999": 12.543,
+       "max": 14.138
+      }
+     },
+     "chat": {
+      "expected": 1257,
+      "arrived": 1257,
+      "share": 100,
+      "delay": {
+       "count": 1257,
+       "p50": 8.447,
+       "p95": 18.29,
+       "p99": 18.29,
+       "p999": 18.29,
+       "max": 18.29
+      }
+     },
+     "near_age": {
+      "count": 258935,
+      "p50": 67.583,
+      "p95": 108.543,
+      "p99": 124.927,
+      "p999": 147.455,
+      "max": 220.208
+     },
+     "poses": [
+      {
+       "rate": 15.286858130037052,
+       "promised": 17.04589525800892
+      },
+      {
+       "rate": 9.259568777997659,
+       "promised": 9.852066704529985
+      },
+      {
+       "rate": 5.878739854200862,
+       "promised": 6.103754754111192
+      },
+      null
+     ],
+     "login": {
+      "count": 2,
+      "p50": 8.191,
+      "p95": 10.76,
+      "p99": 10.76,
+      "p999": 10.76,
+      "max": 10.76
+     },
+     "complete": {
+      "count": 2,
+      "p50": 10.239,
+      "p95": 10.757,
+      "p99": 10.757,
+      "p999": 10.757,
+      "max": 10.757
+     },
+     "everybody_in": null,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.4292573715447179,
+      "threads": 8,
+      "turn_p99": 2.559,
+      "turn_max": 5.027,
+      "others": 1.3348801810167292
+     },
+     "remote": null
+    }
+   },
+   {
+    "official": {
+     "scenario": "party",
+     "players": 80,
+     "seconds": 30.000642000000003,
+     "start_seconds": 0.7765967,
+     "cores": 0.27682461672214537,
+     "memory_mb": 115.87308090156795,
+     "memory_peak_mb": 118.41796875,
+     "kbit_per_player": 1564.8539187928043,
+     "packets_per_player": 245.51182938018457,
+     "voice": {
+      "expected": 2501785,
+      "arrived": 2501785,
+      "share": 100,
+      "delay": {
+       "count": 2501785,
+       "p50": 7.679,
+       "p95": 10.239,
+       "p99": 11.775,
+       "p999": 12.543,
+       "max": 19.561
+      }
+     },
+     "objects": {
+      "expected": 470395,
+      "arrived": 470395,
+      "share": 100,
+      "delay": {
+       "count": 470395,
+       "p50": 7.807,
+       "p95": 10.495,
+       "p99": 11.775,
+       "p999": 12.799,
+       "max": 14.761
+      }
+     },
+     "chat": {
+      "expected": 1017,
+      "arrived": 1017,
+      "share": 100,
+      "delay": {
+       "count": 1017,
+       "p50": 8.063,
+       "p95": 10.239,
+       "p99": 10.579,
+       "p999": 10.579,
+       "max": 10.579
+      }
+     },
+     "near_age": {
+      "count": 292673,
+      "p50": 67.583,
+      "p95": 110.591,
+      "p99": 124.927,
+      "p999": 147.455,
+      "max": 2018.322
+     },
+     "poses": [
+      {
+       "rate": 15.195378025909408,
+       "promised": 16.98995912911935
+      },
+      {
+       "rate": 10.013847337982895,
+       "promised": 10.737906009893605
+      },
+      {
+       "rate": 5.694842909163993,
+       "promised": 5.915713438437477
+      },
+      null
+     ],
+     "login": {
+      "count": 3,
+      "p50": 10.239,
+      "p95": 12.02,
+      "p99": 12.02,
+      "p999": 12.02,
+      "max": 12.02
+     },
+     "complete": {
+      "count": 3,
+      "p50": 10.239,
+      "p95": 12.015,
+      "p99": 12.015,
+      "p999": 12.015,
+      "max": 12.015
+     },
+     "everybody_in": null,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.43841341748224333,
+      "threads": 8,
+      "turn_p99": 2.559,
+      "turn_max": 6.034,
+      "others": 0.38005102660970963
+     },
+     "remote": null
+    },
+    "rust": {
+     "scenario": "party",
+     "players": 80,
+     "seconds": 30.001553,
+     "start_seconds": 0.1332376,
+     "cores": 0.7704849934813607,
+     "memory_mb": 18.370361328125,
+     "memory_peak_mb": 19.109375,
+     "kbit_per_player": 1666.7317955173853,
+     "packets_per_player": 1252.071851080509,
+     "voice": {
+      "expected": 2501266,
+      "arrived": 2265784,
+      "share": 90.58548750912539,
+      "delay": {
+       "count": 2265784,
+       "p50": 9.727,
+       "p95": 1310.719,
+       "p99": 1343.487,
+       "p999": 1352,
+       "max": 1352
+      }
+     },
+     "objects": {
+      "expected": 470135,
+      "arrived": 460307,
+      "share": 97.90953662245951,
+      "delay": {
+       "count": 460307,
+       "p50": 8.063,
+       "p95": 1245.183,
+       "p99": 1343.487,
+       "p999": 2064.383,
+       "max": 3107.14
+      }
+     },
+     "chat": {
+      "expected": 1017,
+      "arrived": 1017,
+      "share": 100,
+      "delay": {
+       "count": 1017,
+       "p50": 7.935,
+       "p95": 2596.853,
+       "p99": 2596.853,
+       "p999": 2596.853,
+       "max": 2596.853
+      }
+     },
+     "near_age": {
+      "count": 292162,
+      "p50": 77.823,
+      "p95": 1376.255,
+      "p99": 1900.543,
+      "p999": 2818.047,
+      "max": 3680.487
+     },
+     "poses": [
+      {
+       "rate": 14.26284820786828,
+       "promised": 16.992316355089976
+      },
+      {
+       "rate": 9.685310330330033,
+       "promised": 10.737663172670878
+      },
+      {
+       "rate": 5.517546812328526,
+       "promised": 5.915831681096142
+      },
+      null
+     ],
+     "login": {
+      "count": 3,
+      "p50": 10.751,
+      "p95": 1390.976,
+      "p99": 1390.976,
+      "p999": 1390.976,
+      "max": 1390.976
+     },
+     "complete": {
+      "count": 3,
+      "p50": 10.751,
+      "p95": 1390.965,
+      "p99": 1390.965,
+      "p999": 1390.965,
+      "max": 1390.965
+     },
+     "everybody_in": null,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.5468327200759906,
+      "threads": 8,
+      "turn_p99": 2.559,
+      "turn_max": 8.412,
+      "others": 0.5081086235392649
+     },
+     "remote": null
+    }
+   },
+   {
+    "rust": {
+     "scenario": "party",
+     "players": 80,
+     "seconds": 30.000649000000003,
+     "start_seconds": 0.1375587,
+     "cores": 0.7317258239448767,
+     "memory_mb": 18.276595165505228,
+     "memory_peak_mb": 18.8515625,
+     "kbit_per_player": 1623.1575690245897,
+     "packets_per_player": 1129.3830676796358,
+     "voice": {
+      "expected": 2398306,
+      "arrived": 2254942,
+      "share": 94.02228072647944,
+      "delay": {
+       "count": 2254942,
+       "p50": 9.215,
+       "p95": 1310.719,
+       "p99": 1334.933,
+       "p999": 1334.933,
+       "max": 1334.933
+      }
+     },
+     "objects": {
+      "expected": 186514,
+      "arrived": 182926,
+      "share": 98.07628381783672,
+      "delay": {
+       "count": 182926,
+       "p50": 6.911,
+       "p95": 1212.415,
+       "p99": 1310.719,
+       "p999": 2064.383,
+       "max": 2270.247
+      }
+     },
+     "chat": {
+      "expected": 1647,
+      "arrived": 1647,
+      "share": 100,
+      "delay": {
+       "count": 1647,
+       "p50": 6.527,
+       "p95": 1058.627,
+       "p99": 1058.627,
+       "p999": 1058.627,
+       "max": 1058.627
+      }
+     },
+     "near_age": {
+      "count": 312236,
+      "p50": 75.775,
+      "p95": 1310.719,
+      "p99": 1572.863,
+      "p999": 2359.295,
+      "max": 3035.711
+     },
+     "poses": [
+      {
+       "rate": 14.604418931760925,
+       "promised": 16.969902875890917
+      },
+      {
+       "rate": 9.300302469405725,
+       "promised": 10.085578876726899
+      },
+      {
+       "rate": 5.878619345294669,
+       "promised": 6.294705235902638
+      },
+      null
+     ],
+     "login": {
+      "count": 3,
+      "p50": 8.063,
+      "p95": 1084.098,
+      "p99": 1084.098,
+      "p999": 1084.098,
+      "max": 1084.098
+     },
+     "complete": {
+      "count": 3,
+      "p50": 9.727,
+      "p95": 1084.094,
+      "p99": 1084.094,
+      "p999": 1084.094,
+      "max": 1084.094
+     },
+     "everybody_in": null,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.5284242935100433,
+      "threads": 8,
+      "turn_p99": 2.559,
+      "turn_max": 6.514,
+      "others": 0.36846048360241035
+     },
+     "remote": null
+    },
+    "official": {
+     "scenario": "party",
+     "players": 80,
+     "seconds": 30.000826,
+     "start_seconds": 0.7492443,
+     "cores": 0.2679350388350289,
+     "memory_mb": 115.44858127170139,
+     "memory_peak_mb": 118.30078125,
+     "kbit_per_player": 1506.749337501574,
+     "packets_per_player": 237.9788643152692,
+     "voice": {
+      "expected": 2403160,
+      "arrived": 2403160,
+      "share": 100,
+      "delay": {
+       "count": 2403160,
+       "p50": 7.807,
+       "p95": 10.239,
+       "p99": 11.775,
+       "p999": 12.543,
+       "max": 14.207
+      }
+     },
+     "objects": {
+      "expected": 188158,
+      "arrived": 188158,
+      "share": 100,
+      "delay": {
+       "count": 188158,
+       "p50": 7.935,
+       "p95": 10.239,
+       "p99": 11.775,
+       "p999": 12.799,
+       "max": 13.088
+      }
+     },
+     "chat": {
+      "expected": 1647,
+      "arrived": 1647,
+      "share": 100,
+      "delay": {
+       "count": 1647,
+       "p50": 8.191,
+       "p95": 12.031,
+       "p99": 12.543,
+       "p999": 12.744,
+       "max": 12.744
+      }
+     },
+     "near_age": {
+      "count": 312658,
+      "p50": 67.583,
+      "p95": 110.591,
+      "p99": 124.927,
+      "p999": 151.551,
+      "max": 2121.627
+     },
+     "poses": [
+      {
+       "rate": 15.168399598089316,
+       "promised": 16.971444223245086
+      },
+      {
+       "rate": 9.465491360549507,
+       "promised": 10.087198381677737
+      },
+      {
+       "rate": 6.04639962235178,
+       "promised": 6.294708618457362
+      },
+      null
+     ],
+     "login": {
+      "count": 3,
+      "p50": 7.679,
+      "p95": 10.29,
+      "p99": 10.29,
+      "p999": 10.29,
+      "max": 10.29
+     },
+     "complete": {
+      "count": 3,
+      "p50": 9.727,
+      "p95": 12.053,
+      "p99": 12.053,
+      "p999": 12.053,
+      "max": 12.053
+     },
+     "everybody_in": null,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.43408672496310974,
+      "threads": 8,
+      "turn_p99": 2.559,
+      "turn_max": 6.005,
+      "others": 0.3745110956637975
+     },
+     "remote": null
+    }
+   },
+   {
+    "official": {
+     "scenario": "party",
+     "players": 80,
+     "seconds": 29.999378,
+     "start_seconds": 0.7518246,
+     "cores": 0.2739958138594846,
+     "memory_mb": 114.74325900607639,
+     "memory_peak_mb": 116.9765625,
+     "kbit_per_player": 1582.3965850225293,
+     "packets_per_player": 247.55054921472038,
+     "voice": {
+      "expected": 2349081,
+      "arrived": 2349081,
+      "share": 100,
+      "delay": {
+       "count": 2349081,
+       "p50": 7.679,
+       "p95": 10.239,
+       "p99": 11.775,
+       "p999": 12.799,
+       "max": 14.628
+      }
+     },
+     "objects": {
+      "expected": 282239,
+      "arrived": 282239,
+      "share": 100,
+      "delay": {
+       "count": 282239,
+       "p50": 7.679,
+       "p95": 10.495,
+       "p99": 12.031,
+       "p999": 13.055,
+       "max": 13.906
+      }
+     },
+     "chat": {
+      "expected": 2039,
+      "arrived": 2039,
+      "share": 100,
+      "delay": {
+       "count": 2039,
+       "p50": 7.807,
+       "p95": 11.775,
+       "p99": 16.127,
+       "p999": 16.147,
+       "max": 16.147
+      }
+     },
+     "near_age": {
+      "count": 338125,
+      "p50": 67.583,
+      "p95": 110.591,
+      "p99": 124.927,
+      "p999": 155.647,
+      "max": 2666.1
+     },
+     "poses": [
+      {
+       "rate": 15.24394299011869,
+       "promised": 17.089927474701817
+      },
+      {
+       "rate": 9.766640920119634,
+       "promised": 10.462432543261501
+      },
+      {
+       "rate": 5.885497782900843,
+       "promised": 6.120942772939045
+      },
+      null
+     ],
+     "login": {
+      "count": 3,
+      "p50": 9.471,
+      "p95": 10.103,
+      "p99": 10.103,
+      "p999": 10.103,
+      "max": 10.103
+     },
+     "complete": {
+      "count": 3,
+      "p50": 10.239,
+      "p95": 10.945,
+      "p99": 10.945,
+      "p999": 10.945,
+      "max": 10.945
+     },
+     "everybody_in": null,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.4364784088906341,
+      "threads": 8,
+      "turn_p99": 2.559,
+      "turn_max": 6.506,
+      "others": 0.6489289622092493
+     },
+     "remote": null
+    },
+    "rust": {
+     "scenario": "party",
+     "players": 80,
+     "seconds": 29.997650999999998,
+     "start_seconds": 0.1386808,
+     "cores": 0.7383758937097127,
+     "memory_mb": 18.275424651567945,
+     "memory_peak_mb": 18.8359375,
+     "kbit_per_player": 1665.8815685268157,
+     "packets_per_player": 1127.4753646543859,
+     "voice": {
+      "expected": 2348342,
+      "arrived": 2148194,
+      "share": 91.47705061698849,
+      "delay": {
+       "count": 2148194,
+       "p50": 9.727,
+       "p95": 1245.183,
+       "p99": 1310.719,
+       "p999": 1331.36,
+       "max": 1331.36
+      }
+     },
+     "objects": {
+      "expected": 282106,
+      "arrived": 273994,
+      "share": 97.12448512261349,
+      "delay": {
+       "count": 273994,
+       "p50": 8.063,
+       "p95": 1179.647,
+       "p99": 1310.719,
+       "p999": 2359.295,
+       "max": 3331.671
+      }
+     },
+     "chat": {
+      "expected": 2038,
+      "arrived": 2038,
+      "share": 100,
+      "delay": {
+       "count": 2038,
+       "p50": 7.807,
+       "p95": 1277.951,
+       "p99": 2316.112,
+       "p999": 2316.112,
+       "max": 2316.112
+      }
+     },
+     "near_age": {
+      "count": 338172,
+      "p50": 77.823,
+      "p95": 1310.719,
+      "p99": 1769.471,
+      "p999": 2686.975,
+      "max": 3553.267
+     },
+     "poses": [
+      {
+       "rate": 14.494769925338447,
+       "promised": 17.089187330341563
+      },
+      {
+       "rate": 9.529587079425477,
+       "promised": 10.461651981254953
+      },
+      {
+       "rate": 5.753848838536358,
+       "promised": 6.120766587307599
+      },
+      null
+     ],
+     "login": {
+      "count": 3,
+      "p50": 9.983,
+      "p95": 1046.175,
+      "p99": 1046.175,
+      "p999": 1046.175,
+      "max": 1046.175
+     },
+     "complete": {
+      "count": 3,
+      "p50": 9.983,
+      "p95": 1046.17,
+      "p99": 1046.17,
+      "p999": 1046.17,
+      "max": 1046.17
+     },
+     "everybody_in": null,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.5306741149184775,
+      "threads": 8,
+      "turn_p99": 2.559,
+      "turn_max": 6.977,
+      "others": 0.5904705918348263
+     },
+     "remote": null
+    }
+   },
+   {
+    "rust": {
+     "scenario": "party",
+     "players": 80,
+     "seconds": 30.002636,
+     "start_seconds": 0.1298071,
+     "cores": 0.767538249807425,
+     "memory_mb": 18.515105987762237,
+     "memory_peak_mb": 19.2421875,
+     "kbit_per_player": 1683.9422609400053,
+     "packets_per_player": 1179.6855116330444,
+     "voice": {
+      "expected": 2339746,
+      "arrived": 2183902,
+      "share": 93.33927699844342,
+      "delay": {
+       "count": 2183902,
+       "p50": 9.727,
+       "p95": 1245.183,
+       "p99": 1310.719,
+       "p999": 1310.719,
+       "max": 1312.289
+      }
+     },
+     "objects": {
+      "expected": 376139,
+      "arrived": 369197,
+      "share": 98.15440568513236,
+      "delay": {
+       "count": 369197,
+       "p50": 8.063,
+       "p95": 1146.879,
+       "p99": 1277.951,
+       "p999": 1671.167,
+       "max": 2666.828
+      }
+     },
+     "chat": {
+      "expected": 1564,
+      "arrived": 1564,
+      "share": 100,
+      "delay": {
+       "count": 1564,
+       "p50": 7.551,
+       "p95": 12.287,
+       "p99": 12.287,
+       "p999": 12.313,
+       "max": 12.313
+      }
+     },
+     "near_age": {
+      "count": 329806,
+      "p50": 75.775,
+      "p95": 1245.183,
+      "p99": 1605.631,
+      "p999": 2359.295,
+      "max": 2958.582
+     },
+     "poses": [
+      {
+       "rate": 14.483662009548144,
+       "promised": 16.83165179568419
+      },
+      {
+       "rate": 9.735297757882305,
+       "promised": 10.623703319890916
+      },
+      {
+       "rate": 5.846269008770326,
+       "promised": 6.145277040189968
+      },
+      null
+     ],
+     "login": {
+      "count": 3,
+      "p50": 6.015,
+      "p95": 1115.421,
+      "p99": 1115.421,
+      "p999": 1115.421,
+      "max": 1115.421
+     },
+     "complete": {
+      "count": 3,
+      "p50": 6.015,
+      "p95": 1117.493,
+      "p99": 1117.493,
+      "p999": 1117.493,
+      "max": 1117.493
+     },
+     "everybody_in": null,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.5293049794390421,
+      "threads": 8,
+      "turn_p99": 2.559,
+      "turn_max": 6.997,
+      "others": 1.4487488580621282
+     },
+     "remote": null
+    },
+    "official": {
+     "scenario": "party",
+     "players": 80,
+     "seconds": 29.999351,
+     "start_seconds": 0.7660438,
+     "cores": 0.27634569407667997,
+     "memory_mb": 115.9106462325784,
+     "memory_peak_mb": 121.51953125,
+     "kbit_per_player": 1569.4784230498854,
+     "packets_per_player": 246.18032570104597,
+     "voice": {
+      "expected": 2340722,
+      "arrived": 2340722,
+      "share": 100,
+      "delay": {
+       "count": 2340722,
+       "p50": 7.679,
+       "p95": 10.239,
+       "p99": 11.775,
+       "p999": 12.543,
+       "max": 14.572
+      }
+     },
+     "objects": {
+      "expected": 376315,
+      "arrived": 376315,
+      "share": 100,
+      "delay": {
+       "count": 376315,
+       "p50": 7.935,
+       "p95": 10.239,
+       "p99": 11.775,
+       "p999": 12.543,
+       "max": 14.034
+      }
+     },
+     "chat": {
+      "expected": 1566,
+      "arrived": 1566,
+      "share": 100,
+      "delay": {
+       "count": 1566,
+       "p50": 8.191,
+       "p95": 11.775,
+       "p99": 15.468,
+       "p999": 15.468,
+       "max": 15.468
+      }
+     },
+     "near_age": {
+      "count": 330041,
+      "p50": 67.583,
+      "p95": 110.591,
+      "p99": 124.927,
+      "p999": 151.551,
+      "max": 2970.472
+     },
+     "poses": [
+      {
+       "rate": 15.107756095109567,
+       "promised": 16.831254447076592
+      },
+      {
+       "rate": 9.932789117459304,
+       "promised": 10.624206210527614
+      },
+      {
+       "rate": 5.901296912323001,
+       "promised": 6.145123033167642
+      },
+      null
+     ],
+     "login": {
+      "count": 3,
+      "p50": 11.519,
+      "p95": 11.978,
+      "p99": 11.978,
+      "p999": 11.978,
+      "max": 11.978
+     },
+     "complete": {
+      "count": 3,
+      "p50": 13.567,
+      "p95": 13.988,
+      "p99": 13.988,
+      "p999": 13.988,
+      "max": 13.988
+     },
+     "everybody_in": null,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.440253695794712,
+      "threads": 8,
+      "turn_p99": 2.559,
+      "turn_max": 6.086,
+      "others": 0.4860307936949124
+     },
+     "remote": null
+    }
+   }
+  ],
+  "event": [
+   {
+    "rust": {
+     "scenario": "event",
+     "players": 250,
+     "seconds": 30.003223000000002,
+     "start_seconds": 0.1359841,
+     "cores": 0.994412328395066,
+     "memory_mb": 33.203508771929826,
+     "memory_peak_mb": 34.66796875,
+     "kbit_per_player": 460.21641661630815,
+     "packets_per_player": 239.70384781661622,
+     "voice": {
+      "expected": 1891101,
+      "arrived": 602897,
+      "share": 31.880740372936188,
+      "delay": {
+       "count": 602897,
+       "p50": 1507.327,
+       "p95": 1769.471,
+       "p99": 1933.311,
+       "p999": 1945.404,
+       "max": 1945.404
+      }
+     },
+     "objects": {
+      "expected": 739421,
+      "arrived": 290483,
+      "share": 39.28519747207613,
+      "delay": {
+       "count": 290483,
+       "p50": 1540.095,
+       "p95": 14680.063,
+       "p99": 19398.655,
+       "p999": 23068.671,
+       "max": 23211.343
+      }
+     },
+     "chat": {
+      "expected": 15779,
+      "arrived": 13019,
+      "share": 82.50839723683377,
+      "delay": {
+       "count": 13019,
+       "p50": 4587.519,
+       "p95": 14155.775,
+       "p99": 17597.503,
+       "p999": 17597.503,
+       "max": 17597.503
+      }
+     },
+     "near_age": {
+      "count": 199252,
+      "p50": 1900.543,
+      "p95": 3932.159,
+      "p99": 6029.311,
+      "p999": 12845.055,
+      "max": 14300.42
+     },
+     "poses": [
+      {
+       "rate": 3.6310449083548555,
+       "promised": 16.63277461044262
+      },
+      {
+       "rate": 3.079834757731944,
+       "promised": 9.332968788385969
+      },
+      {
+       "rate": 2.042206225736744,
+       "promised": 3.8981764905984404
+      },
+      {
+       "rate": 1.2138187014022852,
+       "promised": 1.5434957429088243
+      }
+     ],
+     "login": {
+      "count": 7,
+      "p50": 4063.231,
+      "p95": 5955.946,
+      "p99": 5955.946,
+      "p999": 5955.946,
+      "max": 5955.946
+     },
+     "complete": {
+      "count": 7,
+      "p50": 4063.231,
+      "p95": 5959.474,
+      "p99": 5959.474,
+      "p999": 5959.474,
+      "max": 5959.474
+     },
+     "everybody_in": null,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.6587760156282869,
+      "threads": 8,
+      "turn_p99": 2.559,
+      "turn_max": 13.004,
+      "others": 0.5174117945017646
+     },
+     "remote": null
+    },
+    "official": {
+     "scenario": "event",
+     "players": 250,
+     "seconds": 29.997481,
+     "start_seconds": 0.7620652,
+     "cores": 0.5987122771395825,
+     "memory_mb": 166.82106899207747,
+     "memory_peak_mb": 172.51171875,
+     "kbit_per_player": 1047.5752712702777,
+     "packets_per_player": 200.43696335702322,
+     "voice": {
+      "expected": 1909660,
+      "arrived": 1909660,
+      "share": 100,
+      "delay": {
+       "count": 1909660,
+       "p50": 7.807,
+       "p95": 10.495,
+       "p99": 12.031,
+       "p999": 13.055,
+       "max": 17.255
+      }
+     },
+     "objects": {
+      "expected": 742393,
+      "arrived": 742393,
+      "share": 100,
+      "delay": {
+       "count": 742393,
+       "p50": 8.063,
+       "p95": 10.495,
+       "p99": 12.031,
+       "p999": 13.567,
+       "max": 14.935
+      }
+     },
+     "chat": {
+      "expected": 16335,
+      "arrived": 16335,
+      "share": 100,
+      "delay": {
+       "count": 16335,
+       "p50": 8.191,
+       "p95": 10.239,
+       "p99": 12.287,
+       "p999": 12.478,
+       "max": 12.478
+      }
+     },
+     "near_age": {
+      "count": 200869,
+      "p50": 67.583,
+      "p95": 112.639,
+      "p99": 131.071,
+      "p999": 167.935,
+      "max": 244.794
+     },
+     "poses": [
+      {
+       "rate": 14.906019741739632,
+       "promised": 16.636617058579525
+      },
+      {
+       "rate": 8.811201469106578,
+       "promised": 9.33476475178786
+      },
+      {
+       "rate": 3.798872450456186,
+       "promised": 3.899089104518375
+      },
+      {
+       "rate": 1.5323217811699468,
+       "promised": 1.5438604900460993
+      }
+     ],
+     "login": {
+      "count": 7,
+      "p50": 7.807,
+      "p95": 10.195,
+      "p99": 10.195,
+      "p999": 10.195,
+      "max": 10.195
+     },
+     "complete": {
+      "count": 7,
+      "p50": 9.983,
+      "p95": 12.512,
+      "p99": 12.512,
+      "p999": 12.512,
+      "max": 12.512
+     },
+     "everybody_in": null,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.7682779929341419,
+      "threads": 8,
+      "turn_p99": 2.559,
+      "turn_max": 7.507,
+      "others": 0.6310941690830167
+     },
+     "remote": null
+    }
+   },
+   {
+    "official": {
+     "scenario": "event",
+     "players": 250,
+     "seconds": 29.996367,
+     "start_seconds": 0.7530472,
+     "cores": 0.5622752032999232,
+     "memory_mb": 161.13874064700704,
+     "memory_peak_mb": 166.83984375,
+     "kbit_per_player": 967.7972845178218,
+     "packets_per_player": 182.13352303630637,
+     "voice": {
+      "expected": 1609309,
+      "arrived": 1609309,
+      "share": 100,
+      "delay": {
+       "count": 1609309,
+       "p50": 7.935,
+       "p95": 10.495,
+       "p99": 12.031,
+       "p999": 13.311,
+       "max": 16.206
+      }
+     },
+     "objects": {
+      "expected": 296957,
+      "arrived": 296957,
+      "share": 100,
+      "delay": {
+       "count": 296957,
+       "p50": 7.935,
+       "p95": 10.495,
+       "p99": 11.775,
+       "p999": 13.055,
+       "max": 15.695
+      }
+     },
+     "chat": {
+      "expected": 16332,
+      "arrived": 16332,
+      "share": 100,
+      "delay": {
+       "count": 16332,
+       "p50": 8.191,
+       "p95": 11.007,
+       "p99": 12.031,
+       "p999": 12.543,
+       "max": 12.566
+      }
+     },
+     "near_age": {
+      "count": 215887,
+      "p50": 67.583,
+      "p95": 110.591,
+      "p99": 129.023,
+      "p999": 208.895,
+      "max": 6263.516
+     },
+     "poses": [
+      {
+       "rate": 15.191384594538127,
+       "promised": 17.023881764071184
+      },
+      {
+       "rate": 8.83751853987935,
+       "promised": 9.387809210205727
+      },
+      {
+       "rate": 3.6825322744019204,
+       "promised": 3.7806026867113105
+      },
+      {
+       "rate": 1.4832517736922222,
+       "promised": 1.4947695371409309
+      }
+     ],
+     "login": {
+      "count": 7,
+      "p50": 8.063,
+      "p95": 9.427,
+      "p99": 9.427,
+      "p999": 9.427,
+      "max": 9.427
+     },
+     "complete": {
+      "count": 7,
+      "p50": 10.751,
+      "p95": 12.088,
+      "p99": 12.088,
+      "p999": 12.088,
+      "max": 12.088
+     },
+     "everybody_in": null,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.7314833269900031,
+      "threads": 8,
+      "turn_p99": 2.559,
+      "turn_max": 7.52,
+      "others": 0.6585612289662532
+     },
+     "remote": null
+    },
+    "rust": {
+     "scenario": "event",
+     "players": 250,
+     "seconds": 29.997260000000004,
+     "start_seconds": 0.1384215,
+     "cores": 0.9985265683669633,
+     "memory_mb": 32.494759573063384,
+     "memory_peak_mb": 33.20703125,
+     "kbit_per_player": 467.57902448423613,
+     "packets_per_player": 211.27743000527377,
+     "voice": {
+      "expected": 1602828,
+      "arrived": 559944,
+      "share": 34.934752824382905,
+      "delay": {
+       "count": 559944,
+       "p50": 1376.255,
+       "p95": 1671.167,
+       "p99": 1703.935,
+       "p999": 1721.973,
+       "max": 1721.973
+      }
+     },
+     "objects": {
+      "expected": 295834,
+      "arrived": 164739,
+      "share": 55.686297044964405,
+      "delay": {
+       "count": 164739,
+       "p50": 1409.023,
+       "p95": 9175.039,
+       "p99": 12320.767,
+       "p999": 13194.91,
+       "max": 13194.91
+      }
+     },
+     "chat": {
+      "expected": 16265,
+      "arrived": 14988,
+      "share": 92.14878573624347,
+      "delay": {
+       "count": 14988,
+       "p50": 4325.375,
+       "p95": 14155.775,
+       "p99": 16900.243,
+       "p999": 16900.243,
+       "max": 16900.243
+      }
+     },
+     "near_age": {
+      "count": 213133,
+      "p50": 1703.935,
+      "p95": 3473.407,
+      "p99": 5242.879,
+      "p999": 12582.911,
+      "max": 14794.066
+     },
+     "poses": [
+      {
+       "rate": 4.331825101483823,
+       "promised": 17.02459670258679
+      },
+      {
+       "rate": 3.5780252827666814,
+       "promised": 9.392562501532906
+      },
+      {
+       "rate": 2.199314179257612,
+       "promised": 3.780555407724754
+      },
+      {
+       "rate": 1.251567842611042,
+       "promised": 1.4942928241969842
+      }
+     ],
+     "login": {
+      "count": 7,
+      "p50": 3080.191,
+      "p95": 6369.747,
+      "p99": 6369.747,
+      "p999": 6369.747,
+      "max": 6369.747
+     },
+     "complete": {
+      "count": 7,
+      "p50": 3080.191,
+      "p95": 6373.687,
+      "p99": 6373.687,
+      "p999": 6373.687,
+      "max": 6373.687
+     },
+     "everybody_in": null,
+     "waiting": 0,
+     "failed_logins": 1,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.6428452783502356,
+      "threads": 8,
+      "turn_p99": 2.559,
+      "turn_max": 10.197,
+      "others": 0.44579794812406304
+     },
+     "remote": null
+    }
+   },
+   {
+    "rust": {
+     "scenario": "event",
+     "players": 250,
+     "seconds": 29.998128,
+     "start_seconds": 0.1333651,
+     "cores": 0.9981040540897943,
+     "memory_mb": 32.44334552304964,
+     "memory_peak_mb": 34.35546875,
+     "kbit_per_player": 450.2190675364809,
+     "packets_per_player": 229.6100610011398,
+     "voice": {
+      "expected": 1933460,
+      "arrived": 536294,
+      "share": 27.73752754129902,
+      "delay": {
+       "count": 536294,
+       "p50": 1474.559,
+       "p95": 1736.703,
+       "p99": 1802.239,
+       "p999": 1802.239,
+       "max": 1808.207
+      }
+     },
+     "objects": {
+      "expected": 592135,
+      "arrived": 250590,
+      "share": 42.319741275215954,
+      "delay": {
+       "count": 250590,
+       "p50": 1474.559,
+       "p95": 14155.775,
+       "p99": 19922.943,
+       "p999": 22020.095,
+       "max": 22484.537
+      }
+     },
+     "chat": {
+      "expected": 17523,
+      "arrived": 16002,
+      "share": 91.31997945557268,
+      "delay": {
+       "count": 16002,
+       "p50": 1769.471,
+       "p95": 13631.487,
+       "p99": 17137.699,
+       "p999": 17137.699,
+       "max": 17137.699
+      }
+     },
+     "near_age": {
+      "count": 167335,
+      "p50": 1835.007,
+      "p95": 3932.159,
+      "p99": 5767.167,
+      "p999": 12582.911,
+      "max": 15573.474
+     },
+     "poses": [
+      {
+       "rate": 3.6953284760561522,
+       "promised": 17.137645687409677
+      },
+      {
+       "rate": 3.15447631816087,
+       "promised": 9.460888618655371
+      },
+      {
+       "rate": 2.0362222355080877,
+       "promised": 3.8448451808245503
+      },
+      {
+       "rate": 1.198660062559954,
+       "promised": 1.5041098227533602
+      }
+     ],
+     "login": {
+      "count": 7,
+      "p50": 3014.655,
+      "p95": 3478.597,
+      "p99": 3478.597,
+      "p999": 3478.597,
+      "max": 3478.597
+     },
+     "complete": {
+      "count": 7,
+      "p50": 3014.655,
+      "p95": 3480.782,
+      "p99": 3480.782,
+      "p999": 3480.782,
+      "max": 3480.782
+     },
+     "everybody_in": null,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.6369964909624994,
+      "threads": 8,
+      "turn_p99": 2.559,
+      "turn_max": 9.398,
+      "others": 1.3713370566540528
+     },
+     "remote": null
+    },
+    "official": {
+     "scenario": "event",
+     "players": 250,
+     "seconds": 29.996968000000003,
+     "start_seconds": 0.7587048,
+     "cores": 0.5912922836030465,
+     "memory_mb": 165.25856899207747,
+     "memory_peak_mb": 171.16015625,
+     "kbit_per_player": 1018.1217088340395,
+     "packets_per_player": 194.51645913013607,
+     "voice": {
+      "expected": 1939094,
+      "arrived": 1939094,
+      "share": 100,
+      "delay": {
+       "count": 1939094,
+       "p50": 7.935,
+       "p95": 10.495,
+       "p99": 12.031,
+       "p999": 13.055,
+       "max": 16.066
+      }
+     },
+     "objects": {
+      "expected": 593914,
+      "arrived": 593914,
+      "share": 100,
+      "delay": {
+       "count": 593914,
+       "p50": 8.063,
+       "p95": 10.495,
+       "p99": 12.031,
+       "p999": 12.799,
+       "max": 14.835
+      }
+     },
+     "chat": {
+      "expected": 17574,
+      "arrived": 17574,
+      "share": 100,
+      "delay": {
+       "count": 17574,
+       "p50": 8.063,
+       "p95": 11.263,
+       "p99": 14.335,
+       "p999": 16.127,
+       "max": 16.329
+      }
+     },
+     "near_age": {
+      "count": 167573,
+      "p50": 67.583,
+      "p95": 110.591,
+      "p99": 131.071,
+      "p999": 2162.687,
+      "max": 6625.49
+     },
+     "poses": [
+      {
+       "rate": 15.29482745069309,
+       "promised": 17.136629903947558
+      },
+      {
+       "rate": 8.901724254352668,
+       "promised": 9.460259983680853
+      },
+      {
+       "rate": 3.738844657044036,
+       "promised": 3.8446137544813324
+      },
+      {
+       "rate": 1.4912479929481877,
+       "promised": 1.5042116091448372
+      }
+     ],
+     "login": {
+      "count": 7,
+      "p50": 8.063,
+      "p95": 10.038,
+      "p99": 10.038,
+      "p999": 10.038,
+      "max": 10.038
+     },
+     "complete": {
+      "count": 7,
+      "p50": 10.239,
+      "p95": 13.566,
+      "p99": 13.566,
+      "p999": 13.566,
+      "max": 13.566
+     },
+     "everybody_in": null,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.7415007461600153,
+      "threads": 8,
+      "turn_p99": 2.559,
+      "turn_max": 7.522,
+      "others": 0.7017875985191031
+     },
+     "remote": null
+    }
+   },
+   {
+    "official": {
+     "scenario": "event",
+     "players": 250,
+     "seconds": 29.996204,
+     "start_seconds": 0.7769867,
+     "cores": 0.5954345637725434,
+     "memory_mb": 161.5226122359155,
+     "memory_peak_mb": 166.140625,
+     "kbit_per_player": 1055.3092768671663,
+     "packets_per_player": 198.81102288809612,
+     "voice": {
+      "expected": 2003637,
+      "arrived": 2003637,
+      "share": 100,
+      "delay": {
+       "count": 2003637,
+       "p50": 7.807,
+       "p95": 10.495,
+       "p99": 12.031,
+       "p999": 13.823,
+       "max": 16.283
+      }
+     },
+     "objects": {
+      "expected": 564230,
+      "arrived": 564230,
+      "share": 100,
+      "delay": {
+       "count": 564230,
+       "p50": 7.935,
+       "p95": 10.495,
+       "p99": 12.031,
+       "p999": 12.799,
+       "max": 15.128
+      }
+     },
+     "chat": {
+      "expected": 17328,
+      "arrived": 17328,
+      "share": 100,
+      "delay": {
+       "count": 17328,
+       "p50": 8.191,
+       "p95": 11.007,
+       "p99": 12.543,
+       "p999": 12.799,
+       "max": 12.914
+      }
+     },
+     "near_age": {
+      "count": 186900,
+      "p50": 67.583,
+      "p95": 110.591,
+      "p99": 135.167,
+      "p999": 2359.295,
+      "max": 5984.781
+     },
+     "poses": [
+      {
+       "rate": 15.269103586191541,
+       "promised": 17.127266640041718
+      },
+      {
+       "rate": 8.7271189979238,
+       "promised": 9.279804835095483
+      },
+      {
+       "rate": 3.8091325741460516,
+       "promised": 3.9148073122589184
+      },
+      {
+       "rate": 1.520867483289192,
+       "promised": 1.535015386621846
+      }
+     ],
+     "login": {
+      "count": 7,
+      "p50": 9.727,
+      "p95": 10.634,
+      "p99": 10.634,
+      "p999": 10.634,
+      "max": 10.634
+     },
+     "complete": {
+      "count": 7,
+      "p50": 12.543,
+      "p95": 13.599,
+      "p99": 13.599,
+      "p999": 13.599,
+      "max": 13.599
+     },
+     "everybody_in": null,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.7567424251581176,
+      "threads": 8,
+      "turn_p99": 2.559,
+      "turn_max": 8.02,
+      "others": 0.49232723567055847
+     },
+     "remote": null
+    },
+    "rust": {
+     "scenario": "event",
+     "players": 250,
+     "seconds": 29.998020999999998,
+     "start_seconds": 0.1409162,
+     "cores": 1.0050737687164566,
+     "memory_mb": 34.2392578125,
+     "memory_peak_mb": 35.90625,
+     "kbit_per_player": 463.53948695482285,
+     "packets_per_player": 238.1353089925499,
+     "voice": {
+      "expected": 1978263,
+      "arrived": 616699,
+      "share": 31.173762032651876,
+      "delay": {
+       "count": 616699,
+       "p50": 1441.791,
+       "p95": 1736.703,
+       "p99": 1900.543,
+       "p999": 1900.543,
+       "max": 1911.912
+      }
+     },
+     "objects": {
+      "expected": 562034,
+      "arrived": 234403,
+      "share": 41.706195710579784,
+      "delay": {
+       "count": 234403,
+       "p50": 1474.559,
+       "p95": 14155.775,
+       "p99": 17301.503,
+       "p999": 20722.32,
+       "max": 20722.32
+      }
+     },
+     "chat": {
+      "expected": 17257,
+      "arrived": 14756,
+      "share": 85.50733035869503,
+      "delay": {
+       "count": 14756,
+       "p50": 1671.167,
+       "p95": 10747.903,
+       "p99": 26801.687,
+       "p999": 26801.687,
+       "max": 26801.687
+      }
+     },
+     "near_age": {
+      "count": 186450,
+      "p50": 1867.775,
+      "p95": 3932.159,
+      "p99": 6029.311,
+      "p999": 13369.343,
+      "max": 15980.896
+     },
+     "poses": [
+      {
+       "rate": 3.7254620985769344,
+       "promised": 17.1267746482221
+      },
+      {
+       "rate": 3.067017233284775,
+       "promised": 9.280080428448397
+      },
+      {
+       "rate": 2.0274390383302383,
+       "promised": 3.913717238661206
+      },
+      {
+       "rate": 1.1999998081400778,
+       "promised": 1.5346465466212513
+      }
+     ],
+     "login": {
+      "count": 7,
+      "p50": 3211.263,
+      "p95": 6462.002,
+      "p99": 6462.002,
+      "p999": 6462.002,
+      "max": 6462.002
+     },
+     "complete": {
+      "count": 7,
+      "p50": 3211.263,
+      "p95": 6464.063,
+      "p99": 6464.063,
+      "p999": 6464.063,
+      "max": 6464.063
+     },
+     "everybody_in": null,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.6674527599965071,
+      "threads": 8,
+      "turn_p99": 2.559,
+      "turn_max": 10.282,
+      "others": 0.46563535203243633
+     },
+     "remote": null
+    }
+   },
+   {
+    "rust": {
+     "scenario": "event",
+     "players": 250,
+     "seconds": 30.001281000000002,
+     "start_seconds": 0.1407792,
+     "cores": 1.0057348803754769,
+     "memory_mb": 32.65855823863637,
+     "memory_peak_mb": 33.75390625,
+     "kbit_per_player": 452.16259025739595,
+     "packets_per_player": 219.05637962592328,
+     "voice": {
+      "expected": 1736490,
+      "arrived": 568702,
+      "share": 32.75008782083398,
+      "delay": {
+       "count": 568702,
+       "p50": 1474.559,
+       "p95": 1835.007,
+       "p99": 1900.543,
+       "p999": 1900.543,
+       "max": 1906.008
+      }
+     },
+     "objects": {
+      "expected": 444477,
+      "arrived": 174098,
+      "share": 39.16918085750219,
+      "delay": {
+       "count": 174098,
+       "p50": 1474.559,
+       "p95": 12582.911,
+       "p99": 22544.383,
+       "p999": 26461.623,
+       "max": 26461.623
+      }
+     },
+     "chat": {
+      "expected": 16548,
+      "arrived": 14285,
+      "share": 86.3246313753928,
+      "delay": {
+       "count": 14285,
+       "p50": 4325.375,
+       "p95": 14417.919,
+       "p99": 20529.697,
+       "p999": 20529.697,
+       "max": 20529.697
+      }
+     },
+     "near_age": {
+      "count": 156127,
+      "p50": 1835.007,
+      "p95": 3735.551,
+      "p99": 5505.023,
+      "p999": 13369.343,
+      "max": 16245.866
+     },
+     "poses": [
+      {
+       "rate": 3.932441599932185,
+       "promised": 17.32843015400052
+      },
+      {
+       "rate": 3.361334234468489,
+       "promised": 9.491295915515723
+      },
+      {
+       "rate": 2.168195762876831,
+       "promised": 3.8521786671085496
+      },
+      {
+       "rate": 1.233733240111871,
+       "promised": 1.4837532737196895
+      }
+     ],
+     "login": {
+      "count": 6,
+      "p50": 3342.335,
+      "p95": 4530.738,
+      "p99": 4530.738,
+      "p999": 4530.738,
+      "max": 4530.738
+     },
+     "complete": {
+      "count": 6,
+      "p50": 3342.335,
+      "p95": 4534.743,
+      "p99": 4534.743,
+      "p999": 4534.743,
+      "max": 4534.743
+     },
+     "everybody_in": null,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.6497019983044353,
+      "threads": 8,
+      "turn_p99": 2.559,
+      "turn_max": 11.683,
+      "others": 0.49967943118698965
+     },
+     "remote": null
+    },
+    "official": {
+     "scenario": "event",
+     "players": 250,
+     "seconds": 30.001513,
+     "start_seconds": 0.7582023,
+     "cores": 0.5712382120540517,
+     "memory_mb": 161.6945749562937,
+     "memory_peak_mb": 167.65625,
+     "kbit_per_player": 970.4817679028388,
+     "packets_per_player": 185.3885169057974,
+     "voice": {
+      "expected": 1754326,
+      "arrived": 1754326,
+      "share": 100,
+      "delay": {
+       "count": 1754326,
+       "p50": 7.935,
+       "p95": 10.495,
+       "p99": 12.031,
+       "p999": 13.567,
+       "max": 16.375
+      }
+     },
+     "objects": {
+      "expected": 445799,
+      "arrived": 445799,
+      "share": 100,
+      "delay": {
+       "count": 445799,
+       "p50": 8.063,
+       "p95": 10.495,
+       "p99": 12.031,
+       "p999": 12.799,
+       "max": 14.403
+      }
+     },
+     "chat": {
+      "expected": 16843,
+      "arrived": 16843,
+      "share": 100,
+      "delay": {
+       "count": 16843,
+       "p50": 8.191,
+       "p95": 10.751,
+       "p99": 16.869,
+       "p999": 16.869,
+       "max": 16.869
+      }
+     },
+     "near_age": {
+      "count": 156557,
+      "p50": 67.583,
+      "p95": 110.591,
+      "p99": 129.023,
+      "p999": 176.127,
+      "max": 3164.193
+     },
+     "poses": [
+      {
+       "rate": 15.44332118918262,
+       "promised": 17.329619397231887
+      },
+      {
+       "rate": 8.946206638659643,
+       "promised": 9.491355996218182
+      },
+      {
+       "rate": 3.7511070332165506,
+       "promised": 3.852097082900227
+      },
+      {
+       "rate": 1.471103886366462,
+       "promised": 1.4838901802103754
+      }
+     ],
+     "login": {
+      "count": 6,
+      "p50": 8.703,
+      "p95": 10.034,
+      "p99": 10.034,
+      "p999": 10.034,
+      "max": 10.034
+     },
+     "complete": {
+      "count": 6,
+      "p50": 11.007,
+      "p95": 14.095,
+      "p99": 14.095,
+      "p999": 14.095,
+      "max": 14.095
+     },
+     "everybody_in": null,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.7238578795388397,
+      "threads": 8,
+      "turn_p99": 2.559,
+      "turn_max": 7.142,
+      "others": 0.5397072064941085
+     },
+     "remote": null
+    }
+   }
+  ],
+  "rush": [
+   {
+    "rust": {
+     "scenario": "rush",
+     "players": 250,
+     "seconds": 4.401481,
+     "start_seconds": 0.1363143,
+     "cores": 0.9598103716573286,
+     "memory_mb": 26.721837197580644,
+     "memory_peak_mb": 41.6875,
+     "kbit_per_player": 1639.2550198444567,
+     "packets_per_player": 620.3075737462003,
+     "voice": null,
+     "objects": null,
+     "chat": null,
+     "near_age": null,
+     "poses": [
+      null,
+      null,
+      null,
+      null
+     ],
+     "login": {
+      "count": 250,
+      "p50": 1376.255,
+      "p95": 3932.159,
+      "p99": 4027.467,
+      "p999": 4027.467,
+      "max": 4027.467
+     },
+     "complete": {
+      "count": 250,
+      "p50": 4194.303,
+      "p95": 4306.454,
+      "p99": 4306.454,
+      "p999": 4306.454,
+      "max": 4306.454
+     },
+     "everybody_in": 4.306454,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.8228785081231581,
+      "threads": 8,
+      "turn_p99": 2.623,
+      "turn_max": 132.603,
+      "others": 0.5212231443768366
+     },
+     "remote": null
+    },
+    "official": {
+     "scenario": "rush",
+     "players": 250,
+     "seconds": 0.905488,
+     "start_seconds": 0.7675288,
+     "cores": 1.9254434756627679,
+     "memory_mb": 82.94296875,
+     "memory_peak_mb": 118.16015625,
+     "kbit_per_player": 2371.965472761649,
+     "packets_per_player": 342.24197338893504,
+     "voice": null,
+     "objects": null,
+     "chat": null,
+     "near_age": null,
+     "poses": [
+      null,
+      null,
+      null,
+      null
+     ],
+     "login": {
+      "count": 250,
+      "p50": 622.591,
+      "p95": 770.047,
+      "p99": 776.737,
+      "p999": 776.737,
+      "max": 776.737
+     },
+     "complete": {
+      "count": 250,
+      "p50": 819.199,
+      "p95": 835.583,
+      "p99": 896.765,
+      "p999": 896.765,
+      "max": 896.765
+     },
+     "everybody_in": 0.896765,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.826441078237156,
+      "threads": 8,
+      "turn_p99": 5.375,
+      "turn_max": 90.941,
+      "others": 0.00905761209233713
+     },
+     "remote": null
+    }
+   },
+   {
+    "official": {
+     "scenario": "rush",
+     "players": 250,
+     "seconds": 1.005113,
+     "start_seconds": 0.7678383,
+     "cores": 2.201269540610894,
+     "memory_mb": 86.94566761363636,
+     "memory_peak_mb": 119.53515625,
+     "kbit_per_player": 2684.4932898092056,
+     "packets_per_player": 393.8542233559809,
+     "voice": null,
+     "objects": null,
+     "chat": null,
+     "near_age": null,
+     "poses": [
+      null,
+      null,
+      null,
+      null
+     ],
+     "login": {
+      "count": 250,
+      "p50": 622.591,
+      "p95": 770.047,
+      "p99": 789.63,
+      "p999": 789.63,
+      "max": 789.63
+     },
+     "complete": {
+      "count": 250,
+      "p50": 819.199,
+      "p95": 835.583,
+      "p99": 899.978,
+      "p999": 899.978,
+      "max": 899.978
+     },
+     "everybody_in": 0.899978,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.8862002385573037,
+      "threads": 8,
+      "turn_p99": 6.015,
+      "turn_max": 87.303,
+      "others": 0.006087860619567564
+     },
+     "remote": null
+    },
+    "rust": {
+     "scenario": "rush",
+     "players": 250,
+     "seconds": 4.497565,
+     "start_seconds": 0.1306194,
+     "cores": 0.9647978358370178,
+     "memory_mb": 28.328323622881356,
+     "memory_peak_mb": 41.546875,
+     "kbit_per_player": 1737.2117116706486,
+     "packets_per_player": 632.1580677544405,
+     "voice": null,
+     "objects": null,
+     "chat": null,
+     "near_age": null,
+     "poses": [
+      null,
+      null,
+      null,
+      null
+     ],
+     "login": {
+      "count": 250,
+      "p50": 1671.167,
+      "p95": 3997.695,
+      "p99": 4053.421,
+      "p999": 4053.421,
+      "max": 4053.421
+     },
+     "complete": {
+      "count": 250,
+      "p50": 4194.303,
+      "p95": 4283.458,
+      "p99": 4283.458,
+      "p999": 4283.458,
+      "max": 4283.458
+     },
+     "everybody_in": 4.283458,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.8064048929189329,
+      "threads": 8,
+      "turn_p99": 2.559,
+      "turn_max": 126.089,
+      "others": 0.6050831059123644
+     },
+     "remote": null
+    }
+   },
+   {
+    "rust": {
+     "scenario": "rush",
+     "players": 250,
+     "seconds": 7.9007570000000005,
+     "start_seconds": 0.1314143,
+     "cores": 0.9839329238954443,
+     "memory_mb": 30.559151785714285,
+     "memory_peak_mb": 41.06640625,
+     "kbit_per_player": 1271.1505634206949,
+     "packets_per_player": 519.5405959201124,
+     "voice": null,
+     "objects": null,
+     "chat": null,
+     "near_age": null,
+     "poses": [
+      null,
+      null,
+      null,
+      null
+     ],
+     "login": {
+      "count": 250,
+      "p50": 2490.367,
+      "p95": 4194.303,
+      "p99": 7471.103,
+      "p999": 7667.035,
+      "max": 7667.035
+     },
+     "complete": {
+      "count": 250,
+      "p50": 7733.247,
+      "p95": 7733.247,
+      "p99": 7799.178,
+      "p999": 7799.178,
+      "max": 7799.178
+     },
+     "everybody_in": 7.799178,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.7569449755682807,
+      "threads": 8,
+      "turn_p99": 2.559,
+      "turn_max": 135.365,
+      "others": 0.35544021283867855
+     },
+     "remote": null
+    },
+    "official": {
+     "scenario": "rush",
+     "players": 250,
+     "seconds": 1.003831,
+     "start_seconds": 0.7589106,
+     "cores": 2.14248348550247,
+     "memory_mb": 86.40802556818181,
+     "memory_peak_mb": 119.7265625,
+     "kbit_per_player": 2716.248802836334,
+     "packets_per_player": 397.16645530970857,
+     "voice": null,
+     "objects": null,
+     "chat": null,
+     "near_age": null,
+     "poses": [
+      null,
+      null,
+      null,
+      null
+     ],
+     "login": {
+      "count": 250,
+      "p50": 638.975,
+      "p95": 770.047,
+      "p99": 786.431,
+      "p999": 789.438,
+      "max": 789.438
+     },
+     "complete": {
+      "count": 250,
+      "p50": 835.583,
+      "p95": 851.967,
+      "p99": 911.348,
+      "p999": 911.348,
+      "max": 911.348
+     },
+     "everybody_in": 0.911348,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.8842867296844968,
+      "threads": 8,
+      "turn_p99": 5.631,
+      "turn_max": 95.226,
+      "others": 0.36648024231036125
+     },
+     "remote": null
+    }
+   },
+   {
+    "official": {
+     "scenario": "rush",
+     "players": 250,
+     "seconds": 1.005368,
+     "start_seconds": 0.7504478,
+     "cores": 2.193695013713499,
+     "memory_mb": 95.031640625,
+     "memory_peak_mb": 130.1328125,
+     "kbit_per_player": 2883.297849145785,
+     "packets_per_player": 422.84218316079284,
+     "voice": null,
+     "objects": null,
+     "chat": null,
+     "near_age": null,
+     "poses": [
+      null,
+      null,
+      null,
+      null
+     ],
+     "login": {
+      "count": 250,
+      "p50": 622.591,
+      "p95": 753.663,
+      "p99": 781.679,
+      "p999": 781.679,
+      "max": 781.679
+     },
+     "complete": {
+      "count": 250,
+      "p50": 819.199,
+      "p95": 851.967,
+      "p99": 922.975,
+      "p999": 922.975,
+      "max": 922.975
+     },
+     "everybody_in": 0.922975,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.8832364292708068,
+      "threads": 8,
+      "turn_p99": 6.527,
+      "turn_max": 95.511,
+      "others": 0.8861696304534799
+     },
+     "remote": null
+    },
+    "rust": {
+     "scenario": "rush",
+     "players": 250,
+     "seconds": 4.297852,
+     "start_seconds": 0.1379897,
+     "cores": 0.9637386117176299,
+     "memory_mb": 26.844024122807017,
+     "memory_peak_mb": 39.6953125,
+     "kbit_per_player": 1845.8924095106113,
+     "packets_per_player": 635.2857194710288,
+     "voice": null,
+     "objects": null,
+     "chat": null,
+     "near_age": null,
+     "poses": [
+      null,
+      null,
+      null,
+      null
+     ],
+     "login": {
+      "count": 250,
+      "p50": 1114.111,
+      "p95": 3997.695,
+      "p99": 4091.188,
+      "p999": 4091.188,
+      "max": 4091.188
+     },
+     "complete": {
+      "count": 250,
+      "p50": 4128.767,
+      "p95": 4128.767,
+      "p99": 4212.717,
+      "p999": 4212.717,
+      "max": 4212.717
+     },
+     "everybody_in": 4.212717,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.8289207848736344,
+      "threads": 8,
+      "turn_p99": 2.559,
+      "turn_max": 130.562,
+      "others": 0.5268132143781226
+     },
+     "remote": null
+    }
+   },
+   {
+    "rust": {
+     "scenario": "rush",
+     "players": 250,
+     "seconds": 4.402454,
+     "start_seconds": 0.1322954,
+     "cores": 0.9660679607670908,
+     "memory_mb": 28.53078654661017,
+     "memory_peak_mb": 41.91015625,
+     "kbit_per_player": 1773.3371796729734,
+     "packets_per_player": 635.7290729216024,
+     "voice": null,
+     "objects": null,
+     "chat": null,
+     "near_age": null,
+     "poses": [
+      null,
+      null,
+      null,
+      null
+     ],
+     "login": {
+      "count": 250,
+      "p50": 1409.023,
+      "p95": 3997.695,
+      "p99": 4033.38,
+      "p999": 4033.38,
+      "max": 4033.38
+     },
+     "complete": {
+      "count": 250,
+      "p50": 4128.767,
+      "p95": 4194.303,
+      "p99": 4194.303,
+      "p999": 4235.001,
+      "max": 4235.001
+     },
+     "everybody_in": 4.235001,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.7974265455673745,
+      "threads": 8,
+      "turn_p99": 2.559,
+      "turn_max": 125.508,
+      "others": 0.39794204700601266
+     },
+     "remote": null
+    },
+    "official": {
+     "scenario": "rush",
+     "players": 250,
+     "seconds": 0.998692,
+     "start_seconds": 0.7560577,
+     "cores": 2.1990656509314794,
+     "memory_mb": 85.73394097222223,
+     "memory_peak_mb": 129.0234375,
+     "kbit_per_player": 2892.821858991561,
+     "packets_per_player": 419.83314174940824,
+     "voice": null,
+     "objects": null,
+     "chat": null,
+     "near_age": null,
+     "poses": [
+      null,
+      null,
+      null,
+      null
+     ],
+     "login": {
+      "count": 250,
+      "p50": 622.591,
+      "p95": 753.663,
+      "p99": 790.43,
+      "p999": 790.43,
+      "max": 790.43
+     },
+     "complete": {
+      "count": 250,
+      "p50": 835.583,
+      "p95": 851.967,
+      "p99": 912.313,
+      "p999": 912.313,
+      "max": 912.313
+     },
+     "everybody_in": 0.912313,
+     "waiting": 0,
+     "failed_logins": 0,
+     "lost": 0,
+     "wrong": {},
+     "crowd": {
+      "cores": 0.8758966057501747,
+      "threads": 8,
+      "turn_p99": 6.015,
+      "turn_max": 96.038,
+      "others": 0.44526720345220117
+     },
+     "remote": null
+    }
+   }
+  ]
+ },
+ "capacity": {
+  "rust": {
+   "players": 150,
+   "next": 160,
+   "limit": null,
+   "runs": {
+    "50": [
+     {
+      "scenario": "crowd-50",
+      "players": 50,
+      "seconds": 30.000320999999996,
+      "start_seconds": 0.1359919,
+      "cores": 0.19975048642777776,
+      "memory_mb": 16.427332861498257,
+      "memory_peak_mb": 16.48828125,
+      "kbit_per_player": 440.28432895768026,
+      "packets_per_player": 203.3111579039438,
+      "voice": {
+       "expected": 183483,
+       "arrived": 183483,
+       "share": 100,
+       "delay": {
+        "count": 183483,
+        "p50": 6.015,
+        "p95": 7.551,
+        "p99": 8.191,
+        "p999": 9.215,
+        "max": 9.476
+       }
+      },
+      "objects": null,
+      "chat": {
+       "expected": 727,
+       "arrived": 727,
+       "share": 100,
+       "delay": {
+        "count": 727,
+        "p50": 6.015,
+        "p95": 6.587,
+        "p99": 6.587,
+        "p999": 6.587,
+        "max": 6.587
+       }
+      },
+      "near_age": {
+       "count": 65004,
+       "p50": 62.463,
+       "p95": 104.447,
+       "p99": 120.831,
+       "p999": 147.455,
+       "max": 292.165
+      },
+      "poses": [
+       {
+        "rate": 16.322790810954956,
+        "promised": 18.0495335578187
+       },
+       {
+        "rate": 8.720706629814703,
+        "promised": 9.294475722559316
+       },
+       {
+        "rate": 4.685310684812956,
+        "promised": 4.850203410561279
+       },
+       null
+      ],
+      "login": {
+       "count": 2,
+       "p50": 6.015,
+       "p95": 7.052,
+       "p99": 7.052,
+       "p999": 7.052,
+       "max": 7.052
+      },
+      "complete": {
+       "count": 2,
+       "p50": 6.015,
+       "p95": 7.046,
+       "p99": 7.046,
+       "p999": 7.046,
+       "max": 7.046
+      },
+      "everybody_in": null,
+      "waiting": 0,
+      "failed_logins": 0,
+      "lost": 0,
+      "wrong": {},
+      "crowd": {
+       "cores": 0.20403913961204279,
+       "threads": 8,
+       "turn_p99": 2.559,
+       "turn_max": 6.511,
+       "others": 1.5211897766805709
+      },
+      "remote": null
+     },
+     {
+      "scenario": "crowd-50",
+      "players": 50,
+      "seconds": 29.996319,
+      "start_seconds": 0.142986,
+      "cores": 0.21672786693720558,
+      "memory_mb": 16.597588196864113,
+      "memory_peak_mb": 16.76171875,
+      "kbit_per_player": 607.7251652111047,
+      "packets_per_player": 293.0892953898777,
+      "voice": {
+       "expected": 255977,
+       "arrived": 255977,
+       "share": 100,
+       "delay": {
+        "count": 255977,
+        "p50": 6.015,
+        "p95": 6.783,
+        "p99": 8.063,
+        "p999": 8.703,
+        "max": 10.063
+       }
+      },
+      "objects": {
+       "expected": 58320,
+       "arrived": 58320,
+       "share": 100,
+       "delay": {
+        "count": 58320,
+        "p50": 6.015,
+        "p95": 7.167,
+        "p99": 8.703,
+        "p999": 8.703,
+        "max": 10.054
+       }
+      },
+      "chat": {
+       "expected": 486,
+       "arrived": 486,
+       "share": 100,
+       "delay": {
+        "count": 486,
+        "p50": 6.143,
+        "p95": 6.655,
+        "p99": 6.755,
+        "p999": 6.755,
+        "max": 6.755
+       }
+      },
+      "near_age": {
+       "count": 103135,
+       "p50": 64.511,
+       "p95": 106.495,
+       "p99": 122.879,
+       "p999": 151.551,
+       "max": 2020.276
+      },
+      "poses": [
+       {
+        "rate": 15.710588570205942,
+        "promised": 17.284111128108
+       },
+       {
+        "rate": 9.021954097927539,
+        "promised": 9.624589365457462
+       },
+       {
+        "rate": 5.057357236688952,
+        "promised": 5.240590395059944
+       },
+       null
+      ],
+      "login": {
+       "count": 2,
+       "p50": 6.015,
+       "p95": 8.54,
+       "p99": 8.54,
+       "p999": 8.54,
+       "max": 8.54
+      },
+      "complete": {
+       "count": 2,
+       "p50": 6.015,
+       "p95": 8.536,
+       "p99": 8.536,
+       "p999": 8.536,
+       "max": 8.536
+      },
+      "everybody_in": null,
+      "waiting": 0,
+      "failed_logins": 0,
+      "lost": 0,
+      "wrong": {},
+      "crowd": {
+       "cores": 0.23464938632672294,
+       "threads": 8,
+       "turn_p99": 2.559,
+       "turn_max": 6.501,
+       "others": 0.6346935076184318
+      },
+      "remote": null
+     }
+    ],
+    "100": [
+     {
+      "scenario": "crowd-100",
+      "players": 100,
+      "seconds": 29.999862,
+      "start_seconds": 0.1329904,
+      "cores": 0.5109245887779642,
+      "memory_mb": 18.32370334201389,
+      "memory_peak_mb": 18.5703125,
+      "kbit_per_player": 680.8720200112921,
+      "packets_per_player": 280.5726239674036,
+      "voice": {
+       "expected": 511808,
+       "arrived": 511808,
+       "share": 100,
+       "delay": {
+        "count": 511808,
+        "p50": 6.143,
+        "p95": 10.239,
+        "p99": 11.263,
+        "p999": 12.287,
+        "max": 14.151
+       }
+      },
+      "objects": {
+       "expected": 59037,
+       "arrived": 59037,
+       "share": 100,
+       "delay": {
+        "count": 59037,
+        "p50": 6.143,
+        "p95": 10.239,
+        "p99": 11.263,
+        "p999": 12.287,
+        "max": 12.944
+       }
+      },
+      "chat": {
+       "expected": 2265,
+       "arrived": 2265,
+       "share": 100,
+       "delay": {
+        "count": 2265,
+        "p50": 6.143,
+        "p95": 8.191,
+        "p99": 8.191,
+        "p999": 10.263,
+        "max": 10.263
+       }
+      },
+      "near_age": {
+       "count": 150624,
+       "p50": 67.583,
+       "p95": 110.591,
+       "p99": 126.975,
+       "p999": 159.743,
+       "max": 307.89
+      },
+      "poses": [
+       {
+        "rate": 15.493636266800578,
+        "promised": 17.119034468640045
+       },
+       {
+        "rate": 8.93882051591354,
+        "promised": 9.541328885776453
+       },
+       {
+        "rate": 4.09044742591312,
+        "promised": 4.214959673344756
+       },
+       {
+        "rate": 1.9494973175975085,
+        "promised": 1.9770626369135604
+       }
+      ],
+      "login": {
+       "count": 3,
+       "p50": 6.527,
+       "p95": 10.009,
+       "p99": 10.009,
+       "p999": 10.009,
+       "max": 10.009
+      },
+      "complete": {
+       "count": 3,
+       "p50": 6.527,
+       "p95": 10.004,
+       "p99": 10.004,
+       "p999": 10.004,
+       "max": 10.004
+      },
+      "everybody_in": null,
+      "waiting": 0,
+      "failed_logins": 0,
+      "lost": 0,
+      "wrong": {},
+      "crowd": {
+       "cores": 0.3995831811325314,
+       "threads": 8,
+       "turn_p99": 2.559,
+       "turn_max": 4.518,
+       "others": 0.3176228794904915
+      },
+      "remote": null
+     },
+     {
+      "scenario": "crowd-100",
+      "players": 100,
+      "seconds": 29.999861000000003,
+      "start_seconds": 0.1308873,
+      "cores": 0.5376266359646216,
+      "memory_mb": 18.298862151567945,
+      "memory_peak_mb": 18.83203125,
+      "kbit_per_player": 732.7759018616786,
+      "packets_per_player": 335.41622076182284,
+      "voice": {
+       "expected": 618367,
+       "arrived": 618367,
+       "share": 100,
+       "delay": {
+        "count": 618367,
+        "p50": 6.143,
+        "p95": 10.239,
+        "p99": 12.031,
+        "p999": 12.799,
+        "max": 14.601
+       }
+      },
+      "objects": {
+       "expected": 118078,
+       "arrived": 118078,
+       "share": 100,
+       "delay": {
+        "count": 118078,
+        "p50": 6.143,
+        "p95": 10.239,
+        "p99": 11.263,
+        "p999": 12.287,
+        "max": 12.668
+       }
+      },
+      "chat": {
+       "expected": 2163,
+       "arrived": 2163,
+       "share": 100,
+       "delay": {
+        "count": 2163,
+        "p50": 6.143,
+        "p95": 10.239,
+        "p99": 10.239,
+        "p999": 10.354,
+        "max": 10.354
+       }
+      },
+      "near_age": {
+       "count": 162549,
+       "p50": 67.583,
+       "p95": 110.591,
+       "p99": 126.975,
+       "p999": 159.743,
+       "max": 2236.836
+      },
+      "poses": [
+       {
+        "rate": 15.499993878237456,
+        "promised": 17.156989181385736
+       },
+       {
+        "rate": 8.986839253854582,
+        "promised": 9.59670200664857
+       },
+       {
+        "rate": 4.281452231888589,
+        "promised": 4.423368714785532
+       },
+       {
+        "rate": 1.8153213524747576,
+        "promised": 1.8403078070350027
+       }
+      ],
+      "login": {
+       "count": 3,
+       "p50": 10.239,
+       "p95": 10.516,
+       "p99": 10.516,
+       "p999": 10.516,
+       "max": 10.516
+      },
+      "complete": {
+       "count": 3,
+       "p50": 10.239,
+       "p95": 10.507,
+       "p99": 10.507,
+       "p999": 10.507,
+       "max": 10.507
+      },
+      "everybody_in": null,
+      "waiting": 0,
+      "failed_logins": 0,
+      "lost": 0,
+      "wrong": {},
+      "crowd": {
+       "cores": 0.4184120516193981,
+       "threads": 8,
+       "turn_p99": 2.559,
+       "turn_max": 5.016,
+       "others": 0.5345932190104807
+      },
+      "remote": null
+     }
+    ],
+    "200": [
+     {
+      "scenario": "crowd-200",
+      "players": 200,
+      "seconds": 29.996553,
+      "start_seconds": 0.1380468,
+      "cores": 1.010272161586909,
+      "memory_mb": 25.38236019736842,
+      "memory_peak_mb": 26.0234375,
+      "kbit_per_player": 707.5827332560511,
+      "packets_per_player": 304.8545277852425,
+      "voice": {
+       "expected": 1445874,
+       "arrived": 963933,
+       "share": 66.66784242610352,
+       "delay": {
+        "count": 963933,
+        "p50": 1114.111,
+        "p95": 1376.255,
+        "p99": 1472.327,
+        "p999": 1472.327,
+        "max": 1472.327
+       }
+      },
+      "objects": {
+       "expected": 326373,
+       "arrived": 232938,
+       "share": 71.3717127335901,
+       "delay": {
+        "count": 232938,
+        "p50": 1146.879,
+        "p95": 3801.087,
+        "p99": 6291.455,
+        "p999": 8650.751,
+        "max": 9035.748
+       }
+      },
+      "chat": {
+       "expected": 9076,
+       "arrived": 8474,
+       "share": 93.36712208021154,
+       "delay": {
+        "count": 8474,
+        "p50": 1245.183,
+        "p95": 4456.447,
+        "p99": 10119.806,
+        "p999": 10119.806,
+        "max": 10119.806
+       }
+      },
+      "near_age": {
+       "count": 186859,
+       "p50": 1245.183,
+       "p95": 1998.847,
+       "p99": 2686.975,
+       "p999": 7733.247,
+       "max": 10289.466
+      },
+      "poses": [
+       {
+        "rate": 9.385128671245823,
+        "promised": 16.830568695277442
+       },
+       {
+        "rate": 6.582812375738725,
+        "promised": 9.310267576349482
+       },
+       {
+        "rate": 3.362696431114449,
+        "promised": 3.978630347771605
+       },
+       {
+        "rate": 1.6047256194998751,
+        "promised": 1.6534028988261775
+       }
+      ],
+      "login": {
+       "count": 6,
+       "p50": 2424.831,
+       "p95": 2944.291,
+       "p99": 2944.291,
+       "p999": 2944.291,
+       "max": 2944.291
+      },
+      "complete": {
+       "count": 6,
+       "p50": 2424.831,
+       "p95": 2946.276,
+       "p99": 2946.276,
+       "p999": 2946.276,
+       "max": 2946.276
+      },
+      "everybody_in": null,
+      "waiting": 0,
+      "failed_logins": 0,
+      "lost": 0,
+      "wrong": {},
+      "crowd": {
+       "cores": 0.6384850617737698,
+       "threads": 8,
+       "turn_p99": 2.559,
+       "turn_max": 7.028,
+       "others": 0.6400474269603096
+      },
+      "remote": null
+     },
+     {
+      "scenario": "crowd-200",
+      "players": 200,
+      "seconds": 29.996536000000003,
+      "start_seconds": 0.1369643,
+      "cores": 1.0090022500050537,
+      "memory_mb": 25.751055372807016,
+      "memory_peak_mb": 26.28125,
+      "kbit_per_player": 702.2650162005373,
+      "packets_per_player": 299.5659232119335,
+      "voice": {
+       "expected": 1221365,
+       "arrived": 815924,
+       "share": 66.80427226914149,
+       "delay": {
+        "count": 815924,
+        "p50": 1114.111,
+        "p95": 1343.487,
+        "p99": 1409.023,
+        "p999": 1434.775,
+        "max": 1434.775
+       }
+      },
+      "objects": {
+       "expected": 473471,
+       "arrived": 348262,
+       "share": 73.5550857391477,
+       "delay": {
+        "count": 348262,
+        "p50": 1146.879,
+        "p95": 3670.015,
+        "p99": 6946.815,
+        "p999": 13369.343,
+        "max": 13835.411
+       }
+      },
+      "chat": {
+       "expected": 9668,
+       "arrived": 9069,
+       "share": 93.80430285477865,
+       "delay": {
+        "count": 9069,
+        "p50": 1212.415,
+        "p95": 6291.455,
+        "p99": 6654.083,
+        "p999": 6654.083,
+        "max": 6654.083
+       }
+      },
+      "near_age": {
+       "count": 222641,
+       "p50": 1245.183,
+       "p95": 1966.079,
+       "p99": 2424.831,
+       "p999": 4718.591,
+       "max": 9766.187
+      },
+      "poses": [
+       {
+        "rate": 9.522587658506449,
+        "promised": 17.48418362398339
+       },
+       {
+        "rate": 6.634516346919853,
+        "promised": 9.519760049694515
+       },
+       {
+        "rate": 3.304858020402063,
+        "promised": 3.9355117245955604
+       },
+       {
+        "rate": 1.4875108541072297,
+        "promised": 1.5299701047049366
+       }
+      ],
+      "login": {
+       "count": 6,
+       "p50": 2818.047,
+       "p95": 3161.443,
+       "p99": 3161.443,
+       "p999": 3161.443,
+       "max": 3161.443
+      },
+      "complete": {
+       "count": 6,
+       "p50": 2818.047,
+       "p95": 7763.607,
+       "p99": 7763.607,
+       "p999": 7763.607,
+       "max": 7763.607
+      },
+      "everybody_in": null,
+      "waiting": 0,
+      "failed_logins": 0,
+      "lost": 0,
+      "wrong": {},
+      "crowd": {
+       "cores": 0.6283975183854484,
+       "threads": 8,
+       "turn_p99": 2.559,
+       "turn_max": 6.999,
+       "others": 0.5581662462986605
+      },
+      "remote": null
+     }
+    ],
+    "150": [
+     {
+      "scenario": "crowd-150",
+      "players": 150,
+      "seconds": 29.996019999999998,
+      "start_seconds": 0.1235418,
+      "cores": 0.8876475802771474,
+      "memory_mb": 20.73701103583916,
+      "memory_peak_mb": 20.9296875,
+      "kbit_per_player": 854.9846066244789,
+      "packets_per_player": 398.2821721014989,
+      "voice": {
+       "expected": 1001498,
+       "arrived": 1001498,
+       "share": 100,
+       "delay": {
+        "count": 1001498,
+        "p50": 9.983,
+        "p95": 15.615,
+        "p99": 18.431,
+        "p999": 22.527,
+        "max": 26.201
+       }
+      },
+      "objects": {
+       "expected": 355410,
+       "arrived": 355410,
+       "share": 100,
+       "delay": {
+        "count": 355410,
+        "p50": 9.983,
+        "p95": 15.615,
+        "p99": 18.943,
+        "p999": 22.527,
+        "max": 24.261
+       }
+      },
+      "chat": {
+       "expected": 6667,
+       "arrived": 6667,
+       "share": 100,
+       "delay": {
+        "count": 6667,
+        "p50": 11.775,
+        "p95": 15.103,
+        "p99": 18.144,
+        "p999": 18.144,
+        "max": 18.144
+       }
+      },
+      "near_age": {
+       "count": 135574,
+       "p50": 71.679,
+       "p95": 114.687,
+       "p99": 135.167,
+       "p999": 3342.335,
+       "max": 6010.359
+      },
+      "poses": [
+       {
+        "rate": 15.221217706421196,
+        "promised": 16.983263066892928
+       },
+       {
+        "rate": 8.760386967743383,
+        "promised": 9.336880851020092
+       },
+       {
+        "rate": 3.9060607897033672,
+        "promised": 4.022985329152933
+       },
+       {
+        "rate": 1.706125031509354,
+        "promised": 1.734202461686309
+       }
+      ],
+      "login": {
+       "count": 5,
+       "p50": 16.127,
+       "p95": 18.513,
+       "p99": 18.513,
+       "p999": 18.513,
+       "max": 18.513
+      },
+      "complete": {
+       "count": 5,
+       "p50": 18.431,
+       "p95": 20.67,
+       "p99": 20.67,
+       "p999": 20.67,
+       "max": 20.67
+      },
+      "everybody_in": null,
+      "waiting": 0,
+      "failed_logins": 0,
+      "lost": 0,
+      "wrong": {},
+      "crowd": {
+       "cores": 0.540238845274871,
+       "threads": 8,
+       "turn_p99": 2.559,
+       "turn_max": 7.55,
+       "others": 0.43225618670120725
+      },
+      "remote": null
+     },
+     {
+      "scenario": "crowd-150",
+      "players": 150,
+      "seconds": 30.000493000000002,
+      "start_seconds": 0.1355858,
+      "cores": 0.915701288456932,
+      "memory_mb": 21.310992324561404,
+      "memory_peak_mb": 21.76171875,
+      "kbit_per_player": 915.2605503294008,
+      "packets_per_player": 396.929699344163,
+      "voice": {
+       "expected": 1058394,
+       "arrived": 1058394,
+       "share": 100,
+       "delay": {
+        "count": 1058394,
+        "p50": 11.007,
+        "p95": 26.111,
+        "p99": 50.175,
+        "p999": 56.319,
+        "max": 60.152
+       }
+      },
+      "objects": {
+       "expected": 266556,
+       "arrived": 266556,
+       "share": 100,
+       "delay": {
+        "count": 266556,
+        "p50": 10.239,
+        "p95": 20.479,
+        "p99": 48.127,
+        "p999": 56.319,
+        "max": 58.291
+       }
+      },
+      "chat": {
+       "expected": 4741,
+       "arrived": 4741,
+       "share": 100,
+       "delay": {
+        "count": 4741,
+        "p50": 9.727,
+        "p95": 16.127,
+        "p99": 16.895,
+        "p999": 16.895,
+        "max": 18.328
+       }
+      },
+      "near_age": {
+       "count": 191007,
+       "p50": 73.727,
+       "p95": 116.735,
+       "p99": 139.263,
+       "p999": 2686.975,
+       "max": 4246.004
+      },
+      "poses": [
+       {
+        "rate": 15.398588505956171,
+        "promised": 17.292972100421395
+       },
+       {
+        "rate": 8.970748007989505,
+        "promised": 9.59894465071293
+       },
+       {
+        "rate": 4.010454557071552,
+        "promised": 4.136696921732411
+       },
+       {
+        "rate": 1.8181870159663591,
+        "promised": 1.8434046652017901
+       }
+      ],
+      "login": {
+       "count": 5,
+       "p50": 19.455,
+       "p95": 23.999,
+       "p99": 23.999,
+       "p999": 23.999,
+       "max": 23.999
+      },
+      "complete": {
+       "count": 5,
+       "p50": 21.503,
+       "p95": 26.066,
+       "p99": 26.066,
+       "p999": 26.066,
+       "max": 26.066
+      },
+      "everybody_in": null,
+      "waiting": 0,
+      "failed_logins": 0,
+      "lost": 0,
+      "wrong": {},
+      "crowd": {
+       "cores": 0.5363685772365567,
+       "threads": 8,
+       "turn_p99": 2.559,
+       "turn_max": 8.047,
+       "others": 1.4859026869575627
+      },
+      "remote": null
+     }
+    ],
+    "175": [
+     {
+      "scenario": "crowd-175",
+      "players": 175,
+      "seconds": 29.997747,
+      "start_seconds": 0.140264,
+      "cores": 1.0053625887759166,
+      "memory_mb": 22.921957236842104,
+      "memory_peak_mb": 23.55078125,
+      "kbit_per_player": 844.3023099606208,
+      "packets_per_player": 380.3565647780148,
+      "voice": {
+       "expected": 1150170,
+       "arrived": 1077899,
+       "share": 93.71649408348331,
+       "delay": {
+        "count": 1077899,
+        "p50": 720.895,
+        "p95": 1032.191,
+        "p99": 1081.343,
+        "p999": 1174.122,
+        "max": 1174.122
+       }
+      },
+      "objects": {
+       "expected": 414510,
+       "arrived": 394981,
+       "share": 95.28865407348435,
+       "delay": {
+        "count": 394981,
+        "p50": 671.743,
+        "p95": 1032.191,
+        "p99": 1179.647,
+        "p999": 2621.439,
+        "max": 2784.39
+       }
+      },
+      "chat": {
+       "expected": 7772,
+       "arrived": 7600,
+       "share": 97.78692743180649,
+       "delay": {
+        "count": 7600,
+        "p50": 688.127,
+        "p95": 1081.343,
+        "p99": 1989.23,
+        "p999": 1989.23,
+        "max": 1989.23
+       }
+      },
+      "near_age": {
+       "count": 151903,
+       "p50": 753.663,
+       "p95": 1179.647,
+       "p99": 1507.327,
+       "p999": 5505.023,
+       "max": 8472.693
+      },
+      "poses": [
+       {
+        "rate": 14.082267200837299,
+        "promised": 16.882063931519124
+       },
+       {
+        "rate": 8.53873698028417,
+        "promised": 9.361379261038577
+       },
+       {
+        "rate": 3.7939730827397966,
+        "promised": 3.9641829374110897
+       },
+       {
+        "rate": 1.6344096816712368,
+        "promised": 1.6549646778875797
+       }
+      ],
+      "login": {
+       "count": 5,
+       "p50": 1441.791,
+       "p95": 2565.966,
+       "p99": 2565.966,
+       "p999": 2565.966,
+       "max": 2565.966
+      },
+      "complete": {
+       "count": 5,
+       "p50": 1441.791,
+       "p95": 2568.005,
+       "p99": 2568.005,
+       "p999": 2568.005,
+       "max": 2568.005
+      },
+      "everybody_in": null,
+      "waiting": 0,
+      "failed_logins": 0,
+      "lost": 0,
+      "wrong": {},
+      "crowd": {
+       "cores": 0.6198509095069075,
+       "threads": 8,
+       "turn_p99": 2.559,
+       "turn_max": 7.879,
+       "others": 0.5785978412821107
+      },
+      "remote": null
+     },
+     {
+      "scenario": "crowd-175",
+      "players": 175,
+      "seconds": 29.996406000000004,
+      "start_seconds": 0.1427267,
+      "cores": 1.0064405306145792,
+      "memory_mb": 23.637253289473684,
+      "memory_peak_mb": 24.1328125,
+      "kbit_per_player": 875.331075710489,
+      "packets_per_player": 355.6957552086168,
+      "voice": {
+       "expected": 1196725,
+       "arrived": 1041484,
+       "share": 87.02784683197895,
+       "delay": {
+        "count": 1041484,
+        "p50": 950.271,
+        "p95": 1245.183,
+        "p99": 1277.951,
+        "p999": 1301.244,
+        "max": 1301.244
+       }
+      },
+      "objects": {
+       "expected": 310705,
+       "arrived": 279615,
+       "share": 89.99372395037093,
+       "delay": {
+        "count": 279615,
+        "p50": 917.503,
+        "p95": 1245.183,
+        "p99": 2490.367,
+        "p999": 3211.263,
+        "max": 3274.012
+       }
+      },
+      "chat": {
+       "expected": 7593,
+       "arrived": 7418,
+       "share": 97.69524562096667,
+       "delay": {
+        "count": 7418,
+        "p50": 933.887,
+        "p95": 2883.583,
+        "p99": 3210.43,
+        "p999": 3210.43,
+        "max": 3210.43
+       }
+      },
+      "near_age": {
+       "count": 228948,
+       "p50": 999.423,
+       "p95": 1376.255,
+       "p99": 1835.007,
+       "p999": 2621.439,
+       "max": 4766.752
+      },
+      "poses": [
+       {
+        "rate": 13.580676633305767,
+        "promised": 17.463931645161296
+       },
+       {
+        "rate": 8.369460557175316,
+        "promised": 9.57007292983002
+       },
+       {
+        "rate": 3.7749176271807214,
+        "promised": 4.014422514714049
+       },
+       {
+        "rate": 1.5942001593776454,
+        "promised": 1.6134541851132431
+       }
+      ],
+      "login": {
+       "count": 5,
+       "p50": 2097.151,
+       "p95": 3122.335,
+       "p99": 3122.335,
+       "p999": 3122.335,
+       "max": 3122.335
+      },
+      "complete": {
+       "count": 5,
+       "p50": 2097.151,
+       "p95": 3124.308,
+       "p99": 3124.308,
+       "p999": 3124.308,
+       "max": 3124.308
+      },
+      "everybody_in": null,
+      "waiting": 0,
+      "failed_logins": 0,
+      "lost": 0,
+      "wrong": {},
+      "crowd": {
+       "cores": 0.594258706058639,
+       "threads": 8,
+       "turn_p99": 2.559,
+       "turn_max": 8.157,
+       "others": 0.9037674651043213
+      },
+      "remote": null
+     }
+    ],
+    "160": [
+     {
+      "scenario": "crowd-160",
+      "players": 160,
+      "seconds": 29.997367999999998,
+      "start_seconds": 0.1338471,
+      "cores": 0.9713562715290933,
+      "memory_mb": 21.563651315789475,
+      "memory_peak_mb": 21.96484375,
+      "kbit_per_player": 895.5993972537857,
+      "packets_per_player": 421.29300310613917,
+      "voice": {
+       "expected": 1054653,
+       "arrived": 1054653,
+       "share": 100,
+       "delay": {
+        "count": 1054653,
+        "p50": 27.135,
+        "p95": 249.855,
+        "p99": 262.143,
+        "p999": 270.331,
+        "max": 270.331
+       }
+      },
+      "objects": {
+       "expected": 474078,
+       "arrived": 474078,
+       "share": 100,
+       "delay": {
+        "count": 474078,
+        "p50": 18.943,
+        "p95": 245.759,
+        "p99": 262.143,
+        "p999": 270.274,
+        "max": 270.274
+       }
+      },
+      "chat": {
+       "expected": 6795,
+       "arrived": 6795,
+       "share": 100,
+       "delay": {
+        "count": 6795,
+        "p50": 22.527,
+        "p95": 241.663,
+        "p99": 254.678,
+        "p999": 254.678,
+        "max": 254.678
+       }
+      },
+      "near_age": {
+       "count": 154526,
+       "p50": 92.159,
+       "p95": 311.295,
+       "p99": 344.063,
+       "p999": 376.831,
+       "max": 5578.497
+      },
+      "poses": [
+       {
+        "rate": 15.215363827371409,
+        "promised": 17.12999123160358
+       },
+       {
+        "rate": 8.867999658445042,
+        "promised": 9.451396107947902
+       },
+       {
+        "rate": 3.887028497672791,
+        "promised": 4.008873478567115
+       },
+       {
+        "rate": 1.6963643743762389,
+        "promised": 1.7170803351516633
+       }
+      ],
+      "login": {
+       "count": 5,
+       "p50": 40.959,
+       "p95": 276.483,
+       "p99": 276.483,
+       "p999": 276.483,
+       "max": 276.483
+      },
+      "complete": {
+       "count": 5,
+       "p50": 43.007,
+       "p95": 278.486,
+       "p99": 278.486,
+       "p999": 278.486,
+       "max": 278.486
+      },
+      "everybody_in": null,
+      "waiting": 0,
+      "failed_logins": 0,
+      "lost": 0,
+      "wrong": {},
+      "crowd": {
+       "cores": 0.5914258655922798,
+       "threads": 8,
+       "turn_p99": 2.559,
+       "turn_max": 6.577,
+       "others": 0.5103164093911079
+      },
+      "remote": null
+     },
+     {
+      "scenario": "crowd-160",
+      "players": 160,
+      "seconds": 29.996522,
+      "start_seconds": 0.1332884,
+      "cores": 0.9463903006412616,
+      "memory_mb": 22.367843094405593,
+      "memory_peak_mb": 22.63671875,
+      "kbit_per_player": 882.4465266339879,
+      "packets_per_player": 372.1008472248883,
+      "voice": {
+       "expected": 1011070,
+       "arrived": 1011070,
+       "share": 100,
+       "delay": {
+        "count": 1011070,
+        "p50": 13.311,
+        "p95": 49.151,
+        "p99": 86.015,
+        "p999": 92.159,
+        "max": 94.649
+       }
+      },
+      "objects": {
+       "expected": 284465,
+       "arrived": 284465,
+       "share": 100,
+       "delay": {
+        "count": 284465,
+        "p50": 12.799,
+        "p95": 43.007,
+        "p99": 81.919,
+        "p999": 88.063,
+        "max": 90.219
+       }
+      },
+      "chat": {
+       "expected": 6162,
+       "arrived": 6162,
+       "share": 100,
+       "delay": {
+        "count": 6162,
+        "p50": 11.775,
+        "p95": 26.111,
+        "p99": 29.076,
+        "p999": 29.076,
+        "max": 29.076
+       }
+      },
+      "near_age": {
+       "count": 180215,
+       "p50": 75.775,
+       "p95": 124.927,
+       "p99": 159.743,
+       "p999": 229.375,
+       "max": 5229.885
+      },
+      "poses": [
+       {
+        "rate": 15.424760259466037,
+        "promised": 17.399712508283727
+       },
+       {
+        "rate": 8.960263961070375,
+        "promised": 9.590492485965012
+       },
+       {
+        "rate": 3.771671181339751,
+        "promised": 3.885830411511656
+       },
+       {
+        "rate": 1.6800499347199396,
+        "promised": 1.7033194840729013
+       }
+      ],
+      "login": {
+       "count": 5,
+       "p50": 22.015,
+       "p95": 32.586,
+       "p99": 32.586,
+       "p999": 32.586,
+       "max": 32.586
+      },
+      "complete": {
+       "count": 5,
+       "p50": 24.063,
+       "p95": 32.582,
+       "p99": 32.582,
+       "p999": 32.582,
+       "max": 32.582
+      },
+      "everybody_in": null,
+      "waiting": 0,
+      "failed_logins": 0,
+      "lost": 0,
+      "wrong": {},
+      "crowd": {
+       "cores": 0.5621465372749267,
+       "threads": 8,
+       "turn_p99": 2.559,
+       "turn_max": 7.022,
+       "others": 0.4453355143518515
+      },
+      "remote": null
+     },
+     {
+      "scenario": "crowd-160",
+      "players": 160,
+      "seconds": 30.000563000000003,
+      "start_seconds": 0.1341866,
+      "cores": 0.977983169187524,
+      "memory_mb": 21.661781577797203,
+      "memory_peak_mb": 22.2734375,
+      "kbit_per_player": 892.0655005707724,
+      "packets_per_player": 439.86174526124717,
+      "voice": {
+       "expected": 1075348,
+       "arrived": 1075348,
+       "share": 100,
+       "delay": {
+        "count": 1075348,
+        "p50": 14.847,
+        "p95": 417.791,
+        "p99": 491.519,
+        "p999": 523.454,
+        "max": 523.454
+       }
+      },
+      "objects": {
+       "expected": 569657,
+       "arrived": 569657,
+       "share": 100,
+       "delay": {
+        "count": 569657,
+        "p50": 14.079,
+        "p95": 360.447,
+        "p99": 483.327,
+        "p999": 518.361,
+        "max": 518.361
+       }
+      },
+      "chat": {
+       "expected": 7593,
+       "arrived": 7593,
+       "share": 100,
+       "delay": {
+        "count": 7593,
+        "p50": 12.799,
+        "p95": 40.959,
+        "p99": 379.041,
+        "p999": 379.041,
+        "max": 379.041
+       }
+      },
+      "near_age": {
+       "count": 160468,
+       "p50": 81.919,
+       "p95": 401.407,
+       "p99": 516.095,
+       "p999": 573.439,
+       "max": 641.661
+      },
+      "poses": [
+       {
+        "rate": 15.18951929865703,
+        "promised": 17.209886857846918
+       },
+       {
+        "rate": 8.840678399071496,
+        "promised": 9.438568670986642
+       },
+       {
+        "rate": 3.9255670917767254,
+        "promised": 4.052499435027721
+       },
+       {
+        "rate": 1.6966465671256554,
+        "promised": 1.7169909479046803
+       }
+      ],
+      "login": {
+       "count": 4,
+       "p50": 28.159,
+       "p95": 37.995,
+       "p99": 37.995,
+       "p999": 37.995,
+       "max": 37.995
+      },
+      "complete": {
+       "count": 4,
+       "p50": 28.159,
+       "p95": 40.628,
+       "p99": 40.628,
+       "p999": 40.628,
+       "max": 40.628
+      },
+      "everybody_in": null,
+      "waiting": 0,
+      "failed_logins": 0,
+      "lost": 0,
+      "wrong": {},
+      "crowd": {
+       "cores": 0.5835824992756901,
+       "threads": 8,
+       "turn_p99": 2.559,
+       "turn_max": 7.01,
+       "others": 1.0211983616651539
+      },
+      "remote": null
+     }
+    ]
+   }
+  },
+  "official": {
+   "players": 1000,
+   "next": null,
+   "limit": "not tried with more",
+   "runs": {
+    "50": [
+     {
+      "scenario": "crowd-50",
+      "players": 50,
+      "seconds": 30.001773999999997,
+      "start_seconds": 0.7660517,
+      "cores": 0.13727645562750998,
+      "memory_mb": 104.2888175087108,
+      "memory_peak_mb": 106.8515625,
+      "kbit_per_player": 418.97040355013684,
+      "packets_per_player": 126.95515938490838,
+      "voice": {
+       "expected": 183635,
+       "arrived": 183635,
+       "share": 100,
+       "delay": {
+        "count": 183635,
+        "p50": 8.063,
+        "p95": 10.751,
+        "p99": 12.031,
+        "p999": 12.799,
+        "max": 16.28
+       }
+      },
+      "objects": null,
+      "chat": {
+       "expected": 727,
+       "arrived": 727,
+       "share": 100,
+       "delay": {
+        "count": 727,
+        "p50": 9.215,
+        "p95": 16.663,
+        "p99": 16.663,
+        "p999": 16.663,
+        "max": 16.663
+       }
+      },
+      "near_age": {
+       "count": 65077,
+       "p50": 67.583,
+       "p95": 108.543,
+       "p99": 122.879,
+       "p999": 151.551,
+       "max": 221.555
+      },
+      "poses": [
+       {
+        "rate": 15.823614506635211,
+        "promised": 18.048438793632343
+       },
+       {
+        "rate": 8.758492160215297,
+        "promised": 9.294953791654246
+       },
+       {
+        "rate": 4.699699771976777,
+        "promised": 4.85010585121395
+       },
+       null
+      ],
+      "login": {
+       "count": 2,
+       "p50": 9.727,
+       "p95": 10.049,
+       "p99": 10.049,
+       "p999": 10.049,
+       "max": 10.049
+      },
+      "complete": {
+       "count": 2,
+       "p50": 9.727,
+       "p95": 14.11,
+       "p99": 14.11,
+       "p999": 14.11,
+       "max": 14.11
+      },
+      "everybody_in": null,
+      "waiting": 0,
+      "failed_logins": 0,
+      "lost": 0,
+      "wrong": {},
+      "crowd": {
+       "cores": 0.1949635166267486,
+       "threads": 8,
+       "turn_p99": 2.559,
+       "turn_max": 3.573,
+       "others": 0.9057076571092585
+      },
+      "remote": null
+     },
+     {
+      "scenario": "crowd-50",
+      "players": 50,
+      "seconds": 29.996711,
+      "start_seconds": 0.7634288,
+      "cores": 0.15102406959931342,
+      "memory_mb": 104.35335800438597,
+      "memory_peak_mb": 106.66796875,
+      "kbit_per_player": 577.1279604620653,
+      "packets_per_player": 149.90510126260176,
+      "voice": {
+       "expected": 256126,
+       "arrived": 256126,
+       "share": 100,
+       "delay": {
+        "count": 256126,
+        "p50": 8.063,
+        "p95": 10.751,
+        "p99": 12.031,
+        "p999": 13.055,
+        "max": 18.198
+       }
+      },
+      "objects": {
+       "expected": 58319,
+       "arrived": 58319,
+       "share": 100,
+       "delay": {
+        "count": 58319,
+        "p50": 8.063,
+        "p95": 10.751,
+        "p99": 11.775,
+        "p999": 12.739,
+        "max": 12.739
+       }
+      },
+      "chat": {
+       "expected": 486,
+       "arrived": 486,
+       "share": 100,
+       "delay": {
+        "count": 486,
+        "p50": 9.983,
+        "p95": 18.193,
+        "p99": 18.193,
+        "p999": 18.193,
+        "max": 18.193
+       }
+      },
+      "near_age": {
+       "count": 103220,
+       "p50": 67.583,
+       "p95": 108.543,
+       "p99": 124.927,
+       "p999": 151.551,
+       "max": 2020.397
+      },
+      "poses": [
+       {
+        "rate": 15.420099630679823,
+        "promised": 17.284922943143776
+       },
+       {
+        "rate": 9.079139450551795,
+        "promised": 9.624502286651701
+       },
+       {
+        "rate": 5.0429250103360905,
+        "promised": 5.24043435704404
+       },
+       null
+      ],
+      "login": {
+       "count": 2,
+       "p50": 10.239,
+       "p95": 12.518,
+       "p99": 12.518,
+       "p999": 12.518,
+       "max": 12.518
+      },
+      "complete": {
+       "count": 2,
+       "p50": 12.287,
+       "p95": 12.513,
+       "p99": 12.513,
+       "p999": 12.513,
+       "max": 12.513
+      },
+      "everybody_in": null,
+      "waiting": 0,
+      "failed_logins": 0,
+      "lost": 0,
+      "wrong": {},
+      "crowd": {
+       "cores": 0.22108965533359468,
+       "threads": 8,
+       "turn_p99": 2.559,
+       "turn_max": 3.333,
+       "others": 1.3723483595936254
+      },
+      "remote": null
+     }
+    ],
+    "100": [
+     {
+      "scenario": "crowd-100",
+      "players": 100,
+      "seconds": 29.996719000000002,
+      "start_seconds": 0.7498546,
+      "cores": 0.23460199004301066,
+      "memory_mb": 116.13846700174825,
+      "memory_peak_mb": 118.953125,
+      "kbit_per_player": 650.3925125944608,
+      "packets_per_player": 147.631479296119,
+      "voice": {
+       "expected": 511310,
+       "arrived": 511310,
+       "share": 100,
+       "delay": {
+        "count": 511310,
+        "p50": 8.063,
+        "p95": 10.751,
+        "p99": 12.031,
+        "p999": 12.799,
+        "max": 18.7
+       }
+      },
+      "objects": {
+       "expected": 59039,
+       "arrived": 59039,
+       "share": 100,
+       "delay": {
+        "count": 59039,
+        "p50": 8.191,
+        "p95": 10.751,
+        "p99": 12.543,
+        "p999": 12.799,
+        "max": 12.834
+       }
+      },
+      "chat": {
+       "expected": 2265,
+       "arrived": 2265,
+       "share": 100,
+       "delay": {
+        "count": 2265,
+        "p50": 8.063,
+        "p95": 10.239,
+        "p99": 11.263,
+        "p999": 11.358,
+        "max": 11.358
+       }
+      },
+      "near_age": {
+       "count": 150626,
+       "p50": 67.583,
+       "p95": 110.591,
+       "p99": 126.975,
+       "p999": 163.839,
+       "max": 246.999
+      },
+      "poses": [
+       {
+        "rate": 15.20040745606833,
+        "promised": 17.118996639854895
+       },
+       {
+        "rate": 8.944032280143931,
+        "promised": 9.54143925117385
+       },
+       {
+        "rate": 4.0931528799125045,
+        "promised": 4.215300162392854
+       },
+       {
+        "rate": 1.9571039950328528,
+        "promised": 1.9770479615058234
+       }
+      ],
+      "login": {
+       "count": 3,
+       "p50": 10.239,
+       "p95": 11.045,
+       "p99": 11.045,
+       "p999": 11.045,
+       "max": 11.045
+      },
+      "complete": {
+       "count": 3,
+       "p50": 10.239,
+       "p95": 13.044,
+       "p99": 13.044,
+       "p999": 13.044,
+       "max": 13.044
+      },
+      "everybody_in": null,
+      "waiting": 0,
+      "failed_logins": 0,
+      "lost": 0,
+      "wrong": {},
+      "crowd": {
+       "cores": 0.3755843911631211,
+       "threads": 8,
+       "turn_p99": 2.559,
+       "turn_max": 12.526,
+       "others": 0.5753599447103791
+      },
+      "remote": null
+     },
+     {
+      "scenario": "crowd-100",
+      "players": 100,
+      "seconds": 29.998627000000003,
+      "start_seconds": 0.7502848,
+      "cores": 0.24386454881558323,
+      "memory_mb": 116.73109702797203,
+      "memory_peak_mb": 119.140625,
+      "kbit_per_player": 694.4776879288509,
+      "packets_per_player": 160.88102965512388,
+      "voice": {
+       "expected": 618810,
+       "arrived": 618810,
+       "share": 100,
+       "delay": {
+        "count": 618810,
+        "p50": 8.063,
+        "p95": 10.751,
+        "p99": 12.031,
+        "p999": 12.543,
+        "max": 12.95
+       }
+      },
+      "objects": {
+       "expected": 118080,
+       "arrived": 118080,
+       "share": 100,
+       "delay": {
+        "count": 118080,
+        "p50": 8.063,
+        "p95": 10.495,
+        "p99": 11.775,
+        "p999": 12.543,
+        "max": 12.635
+       }
+      },
+      "chat": {
+       "expected": 2163,
+       "arrived": 2163,
+       "share": 100,
+       "delay": {
+        "count": 2163,
+        "p50": 8.191,
+        "p95": 10.751,
+        "p99": 11.139,
+        "p999": 11.139,
+        "max": 11.139
+       }
+      },
+      "near_age": {
+       "count": 162649,
+       "p50": 67.583,
+       "p95": 110.591,
+       "p99": 126.975,
+       "p999": 159.743,
+       "max": 2222.329
+      },
+      "poses": [
+       {
+        "rate": 15.239421023427308,
+        "promised": 17.156155788104442
+       },
+       {
+        "rate": 9.008416884627634,
+        "promised": 9.596195067636302
+       },
+       {
+        "rate": 4.292595537725836,
+        "promised": 4.423306606452386
+       },
+       {
+        "rate": 1.8181889134023401,
+        "promised": 1.8402103490321426
+       }
+      ],
+      "login": {
+       "count": 3,
+       "p50": 10.751,
+       "p95": 12.484,
+       "p99": 12.484,
+       "p999": 12.484,
+       "max": 12.484
+      },
+      "complete": {
+       "count": 3,
+       "p50": 11.263,
+       "p95": 12.479,
+       "p99": 12.479,
+       "p999": 12.479,
+       "max": 12.479
+      },
+      "everybody_in": null,
+      "waiting": 0,
+      "failed_logins": 0,
+      "lost": 0,
+      "wrong": {},
+      "crowd": {
+       "cores": 0.3800779760686163,
+       "threads": 8,
+       "turn_p99": 2.559,
+       "turn_max": 4.996,
+       "others": 0.5011089649723193
+      },
+      "remote": null
+     }
+    ],
+    "200": [
+     {
+      "scenario": "crowd-200",
+      "players": 200,
+      "seconds": 30.001833,
+      "start_seconds": 0.7399532,
+      "cores": 0.4609140292824972,
+      "memory_mb": 129.558088395979,
+      "memory_peak_mb": 134.44921875,
+      "kbit_per_player": 917.2675469528812,
+      "packets_per_player": 182.46035167251281,
+      "voice": {
+       "expected": 1450996,
+       "arrived": 1450996,
+       "share": 100,
+       "delay": {
+        "count": 1450996,
+        "p50": 8.063,
+        "p95": 10.495,
+        "p99": 12.031,
+        "p999": 13.311,
+        "max": 16.941
+       }
+      },
+      "objects": {
+       "expected": 336454,
+       "arrived": 336454,
+       "share": 100,
+       "delay": {
+        "count": 336454,
+        "p50": 8.063,
+        "p95": 10.495,
+        "p99": 12.031,
+        "p999": 12.543,
+        "max": 14.18
+       }
+      },
+      "chat": {
+       "expected": 9101,
+       "arrived": 9101,
+       "share": 100,
+       "delay": {
+        "count": 9101,
+        "p50": 8.703,
+        "p95": 12.287,
+        "p99": 16.641,
+        "p999": 16.641,
+        "max": 16.641
+       }
+      },
+      "near_age": {
+       "count": 188222,
+       "p50": 67.583,
+       "p95": 112.639,
+       "p99": 135.167,
+       "p999": 180.223,
+       "max": 3220.142
+      },
+      "poses": [
+       {
+        "rate": 14.901176653890477,
+        "promised": 16.83230621131176
+       },
+       {
+        "rate": 8.765695057852689,
+        "promised": 9.309713410285728
+       },
+       {
+        "rate": 3.8790723567889307,
+        "promised": 3.978223290466597
+       },
+       {
+        "rate": 1.6374740845232503,
+        "promised": 1.6533541063668273
+       }
+      ],
+      "login": {
+       "count": 6,
+       "p50": 9.727,
+       "p95": 10.604,
+       "p99": 10.604,
+       "p999": 10.604,
+       "max": 10.604
+      },
+      "complete": {
+       "count": 6,
+       "p50": 10.495,
+       "p95": 12.698,
+       "p99": 12.698,
+       "p999": 12.698,
+       "max": 12.698
+      },
+      "everybody_in": null,
+      "waiting": 0,
+      "failed_logins": 0,
+      "lost": 0,
+      "wrong": {},
+      "crowd": {
+       "cores": 0.6476367424965768,
+       "threads": 8,
+       "turn_p99": 2.559,
+       "turn_max": 7.008,
+       "others": 0.5439524269421507
+      },
+      "remote": null
+     },
+     {
+      "scenario": "crowd-200",
+      "players": 200,
+      "seconds": 29.998078000000003,
+      "start_seconds": 0.7587872,
+      "cores": 0.4580519410339312,
+      "memory_mb": 129.19092653508773,
+      "memory_peak_mb": 134.8515625,
+      "kbit_per_player": 916.4880083317337,
+      "packets_per_player": 181.5307967397111,
+      "voice": {
+       "expected": 1229343,
+       "arrived": 1229343,
+       "share": 100,
+       "delay": {
+        "count": 1229343,
+        "p50": 7.935,
+        "p95": 10.495,
+        "p99": 12.031,
+        "p999": 13.055,
+        "max": 16.016
+       }
+      },
+      "objects": {
+       "expected": 474708,
+       "arrived": 474708,
+       "share": 100,
+       "delay": {
+        "count": 474708,
+        "p50": 8.063,
+        "p95": 10.495,
+        "p99": 12.031,
+        "p999": 13.055,
+        "max": 18.113
+       }
+      },
+      "chat": {
+       "expected": 9691,
+       "arrived": 9691,
+       "share": 100,
+       "delay": {
+        "count": 9691,
+        "p50": 8.063,
+        "p95": 12.031,
+        "p99": 16.127,
+        "p999": 16.127,
+        "max": 16.139
+       }
+      },
+      "near_age": {
+       "count": 224147,
+       "p50": 67.583,
+       "p95": 110.591,
+       "p99": 129.023,
+       "p999": 2064.383,
+       "max": 5162.566
+      },
+      "poses": [
+       {
+        "rate": 15.434597000768258,
+        "promised": 17.480005874395893
+       },
+       {
+        "rate": 8.905423400113694,
+        "promised": 9.520133046763558
+       },
+       {
+        "rate": 3.831470432324272,
+        "promised": 3.934723539228538
+       },
+       {
+        "rate": 1.5167028715992958,
+        "promised": 1.5312092964482784
+       }
+      ],
+      "login": {
+       "count": 6,
+       "p50": 9.983,
+       "p95": 11.352,
+       "p99": 11.352,
+       "p999": 11.352,
+       "max": 11.352
+      },
+      "complete": {
+       "count": 6,
+       "p50": 12.031,
+       "p95": 13.371,
+       "p99": 13.371,
+       "p999": 13.371,
+       "max": 13.371
+      },
+      "everybody_in": null,
+      "waiting": 0,
+      "failed_logins": 0,
+      "lost": 0,
+      "wrong": {},
+      "crowd": {
+       "cores": 0.6452888145232148,
+       "threads": 8,
+       "turn_p99": 2.559,
+       "turn_max": 6.998,
+       "others": 0.4113396182988055
+      },
+      "remote": null
+     }
+    ],
+    "400": [
+     {
+      "scenario": "crowd-400",
+      "players": 400,
+      "seconds": 29.996579,
+      "start_seconds": 0.7542168,
+      "cores": 1.0174382033319243,
+      "memory_mb": 186.76090148492906,
+      "memory_peak_mb": 187.07421875,
+      "kbit_per_player": 1342.977972921512,
+      "packets_per_player": 229.60684950107142,
+      "voice": {
+       "expected": 3880144,
+       "arrived": 3880144,
+       "share": 100,
+       "delay": {
+        "count": 3880144,
+        "p50": 7.423,
+        "p95": 10.495,
+        "p99": 12.287,
+        "p999": 16.127,
+        "max": 19.172
+       }
+      },
+      "objects": {
+       "expected": 2379569,
+       "arrived": 2379569,
+       "share": 100,
+       "delay": {
+        "count": 2379569,
+        "p50": 7.679,
+        "p95": 10.495,
+        "p99": 12.287,
+        "p999": 16.895,
+        "max": 19.471
+       }
+      },
+      "chat": {
+       "expected": 35297,
+       "arrived": 35297,
+       "share": 100,
+       "delay": {
+        "count": 35297,
+        "p50": 8.063,
+        "p95": 10.495,
+        "p99": 12.031,
+        "p999": 12.799,
+        "max": 13.915
+       }
+      },
+      "near_age": {
+       "count": 197903,
+       "p50": 67.583,
+       "p95": 112.639,
+       "p99": 135.167,
+       "p999": 200.703,
+       "max": 4542.929
+      },
+      "poses": [
+       {
+        "rate": 15.058575823482833,
+        "promised": 16.923647784779455
+       },
+       {
+        "rate": 8.778335763264039,
+        "promised": 9.335725889480956
+       },
+       {
+        "rate": 3.7199982382415158,
+        "promised": 3.824672639643983
+       },
+       {
+        "rate": 1.400297419607258,
+        "promised": 1.412798315975187
+       }
+      ],
+      "login": {
+       "count": 12,
+       "p50": 8.703,
+       "p95": 11.074,
+       "p99": 11.074,
+       "p999": 11.074,
+       "max": 11.074
+      },
+      "complete": {
+       "count": 12,
+       "p50": 10.751,
+       "p95": 18.957,
+       "p99": 18.957,
+       "p999": 18.957,
+       "max": 18.957
+      },
+      "everybody_in": null,
+      "waiting": 0,
+      "failed_logins": 0,
+      "lost": 0,
+      "wrong": {},
+      "crowd": {
+       "cores": 1.146846428186728,
+       "threads": 8,
+       "turn_p99": 2.559,
+       "turn_max": 10.637,
+       "others": 0.5058115151119349
+      },
+      "remote": null
+     },
+     {
+      "scenario": "crowd-400",
+      "players": 400,
+      "seconds": 30.002459,
+      "start_seconds": 0.7532991,
+      "cores": 0.9977849775767123,
+      "memory_mb": 182.65511414007094,
+      "memory_peak_mb": 182.90625,
+      "kbit_per_player": 1170.38538141157,
+      "packets_per_player": 209.91812704418658,
+      "voice": {
+       "expected": 2860192,
+       "arrived": 2860192,
+       "share": 100,
+       "delay": {
+        "count": 2860192,
+        "p50": 7.679,
+        "p95": 10.495,
+        "p99": 12.287,
+        "p999": 16.127,
+        "max": 20.027
+       }
+      },
+      "objects": {
+       "expected": 1903656,
+       "arrived": 1903656,
+       "share": 100,
+       "delay": {
+        "count": 1903656,
+        "p50": 7.807,
+        "p95": 10.495,
+        "p99": 12.287,
+        "p999": 15.871,
+        "max": 19.317
+       }
+      },
+      "chat": {
+       "expected": 36487,
+       "arrived": 36487,
+       "share": 100,
+       "delay": {
+        "count": 36487,
+        "p50": 8.063,
+        "p95": 10.751,
+        "p99": 11.519,
+        "p999": 17.407,
+        "max": 18.813
+       }
+      },
+      "near_age": {
+       "count": 185004,
+       "p50": 67.583,
+       "p95": 112.639,
+       "p99": 135.167,
+       "p999": 2490.367,
+       "max": 5734.49
+      },
+      "poses": [
+       {
+        "rate": 15.126835130404437,
+        "promised": 17.00931392981485
+       },
+       {
+        "rate": 8.673861003873709,
+        "promised": 9.242023845547152
+       },
+       {
+        "rate": 3.741131901170545,
+        "promised": 3.855246842785344
+       },
+       {
+        "rate": 1.3499812579978259,
+        "promised": 1.3642501591476168
+       }
+      ],
+      "login": {
+       "count": 12,
+       "p50": 9.727,
+       "p95": 12.045,
+       "p99": 12.045,
+       "p999": 12.045,
+       "max": 12.045
+      },
+      "complete": {
+       "count": 12,
+       "p50": 12.031,
+       "p95": 14.55,
+       "p99": 14.55,
+       "p999": 14.55,
+       "max": 14.55
+      },
+      "everybody_in": null,
+      "waiting": 0,
+      "failed_logins": 0,
+      "lost": 0,
+      "wrong": {},
+      "crowd": {
+       "cores": 1.066090253388736,
+       "threads": 8,
+       "turn_p99": 2.559,
+       "turn_max": 10.45,
+       "others": 1.6009285439518006
+      },
+      "remote": null
+     }
+    ],
+    "800": [
+     {
+      "scenario": "crowd-800",
+      "players": 800,
+      "seconds": 30.003704,
+      "start_seconds": 0.7725109,
+      "cores": 2.4885898975206686,
+      "memory_mb": 233.6217237903226,
+      "memory_peak_mb": 256.63671875,
+      "kbit_per_player": 1852.835995849046,
+      "packets_per_player": 279.3607165968575,
+      "voice": {
+       "expected": 7831735,
+       "arrived": 7831735,
+       "share": 100,
+       "delay": {
+        "count": 7831735,
+        "p50": 7.295,
+        "p95": 11.263,
+        "p99": 18.431,
+        "p999": 22.527,
+        "max": 29.173
+       }
+      },
+      "objects": {
+       "expected": 11286215,
+       "arrived": 11286215,
+       "share": 100,
+       "delay": {
+        "count": 11286215,
+        "p50": 7.679,
+        "p95": 11.519,
+        "p99": 18.431,
+        "p999": 22.527,
+        "max": 29.044
+       }
+      },
+      "chat": {
+       "expected": 146117,
+       "arrived": 146117,
+       "share": 100,
+       "delay": {
+        "count": 146117,
+        "p50": 8.063,
+        "p95": 12.031,
+        "p99": 17.919,
+        "p999": 20.479,
+        "max": 23.527
+       }
+      },
+      "near_age": {
+       "count": 222689,
+       "p50": 69.631,
+       "p95": 114.687,
+       "p99": 139.263,
+       "p999": 204.799,
+       "max": 5820.853
+      },
+      "poses": [
+       {
+        "rate": 14.940456627940097,
+        "promised": 16.81992434385981
+       },
+       {
+        "rate": 8.69729237330446,
+        "promised": 9.275577048055824
+       },
+       {
+        "rate": 3.643461068979158,
+        "promised": 3.749970824465041
+       },
+       {
+        "rate": 1.2463487954286219,
+        "promised": 1.2583702978604898
+       }
+      ],
+      "login": {
+       "count": 24,
+       "p50": 9.983,
+       "p95": 13.055,
+       "p99": 16.286,
+       "p999": 16.286,
+       "max": 16.286
+      },
+      "complete": {
+       "count": 24,
+       "p50": 12.543,
+       "p95": 17.407,
+       "p99": 22.735,
+       "p999": 22.735,
+       "max": 22.735
+      },
+      "everybody_in": null,
+      "waiting": 0,
+      "failed_logins": 0,
+      "lost": 0,
+      "wrong": {},
+      "crowd": {
+       "cores": 1.96421347004393,
+       "threads": 8,
+       "turn_p99": 3.775,
+       "turn_max": 18.05,
+       "others": 0.5679309057771196
+      },
+      "remote": null
+     },
+     {
+      "scenario": "crowd-800",
+      "players": 800,
+      "seconds": 30.00023000000001,
+      "start_seconds": 0.7546133,
+      "cores": 2.216878383395789,
+      "memory_mb": 224.19443359375,
+      "memory_peak_mb": 247.94140625,
+      "kbit_per_player": 1580.9453607522337,
+      "packets_per_player": 249.7949182389601,
+      "voice": {
+       "expected": 6538215,
+       "arrived": 6538215,
+       "share": 100,
+       "delay": {
+        "count": 6538215,
+        "p50": 7.423,
+        "p95": 11.263,
+        "p99": 17.407,
+        "p999": 21.503,
+        "max": 27.416
+       }
+      },
+      "objects": {
+       "expected": 4287118,
+       "arrived": 4287118,
+       "share": 100,
+       "delay": {
+        "count": 4287118,
+        "p50": 7.807,
+        "p95": 11.519,
+        "p99": 17.919,
+        "p999": 21.503,
+        "max": 28.526
+       }
+      },
+      "chat": {
+       "expected": 149243,
+       "arrived": 149243,
+       "share": 100,
+       "delay": {
+        "count": 149243,
+        "p50": 8.191,
+        "p95": 11.775,
+        "p99": 17.919,
+        "p999": 20.991,
+        "max": 23.337
+       }
+      },
+      "near_age": {
+       "count": 203447,
+       "p50": 69.631,
+       "p95": 114.687,
+       "p99": 135.167,
+       "p999": 192.511,
+       "max": 5017.086
+      },
+      "poses": [
+       {
+        "rate": 14.88936365585771,
+        "promised": 16.746147430872284
+       },
+       {
+        "rate": 8.711487870350114,
+        "promised": 9.280164777912084
+       },
+       {
+        "rate": 3.680448999366219,
+        "promised": 3.7792142891796034
+       },
+       {
+        "rate": 1.2111997209012668,
+        "promised": 1.2211617335970715
+       }
+      ],
+      "login": {
+       "count": 23,
+       "p50": 9.727,
+       "p95": 15.103,
+       "p99": 5520.916,
+       "p999": 5520.916,
+       "max": 5520.916
+      },
+      "complete": {
+       "count": 23,
+       "p50": 12.799,
+       "p95": 17.407,
+       "p99": 5525.11,
+       "p999": 5525.11,
+       "max": 5525.11
+      },
+      "everybody_in": null,
+      "waiting": 0,
+      "failed_logins": 2,
+      "lost": 0,
+      "wrong": {},
+      "crowd": {
+       "cores": 1.7809037282571236,
+       "threads": 8,
+       "turn_p99": 3.519,
+       "turn_max": 15.018,
+       "others": 0.6204116488615887
+      },
+      "remote": null
+     },
+     {
+      "scenario": "crowd-800",
+      "players": 800,
+      "seconds": 30.001872,
+      "start_seconds": 0.7633795,
+      "cores": 2.3435042297267006,
+      "memory_mb": 241.81934988839285,
+      "memory_peak_mb": 303.63671875,
+      "kbit_per_player": 1672.120019044145,
+      "packets_per_player": 259.27673779822805,
+      "voice": {
+       "expected": 6999956,
+       "arrived": 6999956,
+       "share": 100,
+       "delay": {
+        "count": 6999956,
+        "p50": 7.423,
+        "p95": 11.263,
+        "p99": 19.455,
+        "p999": 24.063,
+        "max": 30.034
+       }
+      },
+      "objects": {
+       "expected": 8579428,
+       "arrived": 8579428,
+       "share": 100,
+       "delay": {
+        "count": 8579428,
+        "p50": 7.807,
+        "p95": 11.519,
+        "p99": 20.479,
+        "p999": 25.087,
+        "max": 30.279
+       }
+      },
+      "chat": {
+       "expected": 177155,
+       "arrived": 177155,
+       "share": 100,
+       "delay": {
+        "count": 177155,
+        "p50": 8.063,
+        "p95": 11.775,
+        "p99": 22.527,
+        "p999": 28.159,
+        "max": 29.546
+       }
+      },
+      "near_age": {
+       "count": 214023,
+       "p50": 69.631,
+       "p95": 116.735,
+       "p99": 139.263,
+       "p999": 2228.223,
+       "max": 6222.796
+      },
+      "poses": [
+       {
+        "rate": 14.792462588284225,
+        "promised": 16.701202381593102
+       },
+       {
+        "rate": 8.769889842927535,
+        "promised": 9.35944400663872
+       },
+       {
+        "rate": 3.6174320130464532,
+        "promised": 3.720244446675284
+       },
+       {
+        "rate": 1.2446843465250959,
+        "promised": 1.254720065364422
+       }
+      ],
+      "login": {
+       "count": 23,
+       "p50": 9.215,
+       "p95": 11.519,
+       "p99": 12.741,
+       "p999": 12.741,
+       "max": 12.741
+      },
+      "complete": {
+       "count": 23,
+       "p50": 13.055,
+       "p95": 17.919,
+       "p99": 24.79,
+       "p999": 24.79,
+       "max": 24.79
+      },
+      "everybody_in": null,
+      "waiting": 0,
+      "failed_logins": 0,
+      "lost": 0,
+      "wrong": {},
+      "crowd": {
+       "cores": 1.884572413371013,
+       "threads": 8,
+       "turn_p99": 3.519,
+       "turn_max": 19.818,
+       "others": 0.8669179292409726
+      },
+      "remote": null
+     }
+    ],
+    "1000": [
+     {
+      "scenario": "crowd-1000",
+      "players": 1000,
+      "seconds": 29.99702200000001,
+      "start_seconds": 0.7610207,
+      "cores": 3.235690787667519,
+      "memory_mb": 310.3657423305861,
+      "memory_peak_mb": 331.96875,
+      "kbit_per_player": 1994.71682489015,
+      "packets_per_player": 279.627224329135,
+      "voice": {
+       "expected": 9888328,
+       "arrived": 9888328,
+       "share": 100,
+       "delay": {
+        "count": 9888328,
+        "p50": 7.807,
+        "p95": 13.311,
+        "p99": 26.111,
+        "p999": 31.231,
+        "max": 41.432
+       }
+      },
+      "objects": {
+       "expected": 13584935,
+       "arrived": 13584935,
+       "share": 100,
+       "delay": {
+        "count": 13584935,
+        "p50": 8.447,
+        "p95": 16.127,
+        "p99": 27.647,
+        "p999": 32.255,
+        "max": 42.031
+       }
+      },
+      "chat": {
+       "expected": 245269,
+       "arrived": 245269,
+       "share": 100,
+       "delay": {
+        "count": 245269,
+        "p50": 8.447,
+        "p95": 13.567,
+        "p99": 28.671,
+        "p999": 33.791,
+        "max": 35.466
+       }
+      },
+      "near_age": {
+       "count": 245557,
+       "p50": 71.679,
+       "p95": 118.783,
+       "p99": 143.359,
+       "p999": 208.895,
+       "max": 6324.623
+      },
+      "poses": [
+       {
+        "rate": 14.86475001779154,
+        "promised": 16.80628738058195
+       },
+       {
+        "rate": 8.692574781167146,
+        "promised": 9.296299209653814
+       },
+       {
+        "rate": 3.6376056119262183,
+        "promised": 3.7418587317136747
+       },
+       {
+        "rate": 1.2548468915264261,
+        "promised": 1.2653213674512516
+       }
+      ],
+      "login": {
+       "count": 30,
+       "p50": 9.983,
+       "p95": 14.591,
+       "p99": 19.066,
+       "p999": 19.066,
+       "max": 19.066
+      },
+      "complete": {
+       "count": 30,
+       "p50": 13.567,
+       "p95": 21.503,
+       "p99": 25.303,
+       "p999": 25.303,
+       "max": 25.303
+      },
+      "everybody_in": null,
+      "waiting": 0,
+      "failed_logins": 0,
+      "lost": 0,
+      "wrong": {},
+      "crowd": {
+       "cores": 2.338332859062239,
+       "threads": 8,
+       "turn_p99": 14.079,
+       "turn_max": 26.711,
+       "others": 0.6239874425043652
+      },
+      "remote": null
+     },
+     {
+      "scenario": "crowd-1000",
+      "players": 1000,
+      "seconds": 30.000594,
+      "start_seconds": 0.7659198,
+      "cores": 3.1297790116888726,
+      "memory_mb": 304.6833106884058,
+      "memory_peak_mb": 326.640625,
+      "kbit_per_player": 1835.615968670487,
+      "packets_per_player": 265.62524062023573,
+      "voice": {
+       "expected": 8489439,
+       "arrived": 8489439,
+       "share": 100,
+       "delay": {
+        "count": 8489439,
+        "p50": 7.807,
+        "p95": 12.543,
+        "p99": 26.623,
+        "p999": 31.743,
+        "max": 43.703
+       }
+      },
+      "objects": {
+       "expected": 11915789,
+       "arrived": 11915789,
+       "share": 100,
+       "delay": {
+        "count": 11915789,
+        "p50": 8.191,
+        "p95": 13.567,
+        "p99": 27.135,
+        "p999": 32.767,
+        "max": 42.718
+       }
+      },
+      "chat": {
+       "expected": 263140,
+       "arrived": 263140,
+       "share": 100,
+       "delay": {
+        "count": 263140,
+        "p50": 8.447,
+        "p95": 15.103,
+        "p99": 26.111,
+        "p999": 30.719,
+        "max": 39.212
+       }
+      },
+      "near_age": {
+       "count": 212248,
+       "p50": 71.679,
+       "p95": 118.783,
+       "p99": 143.359,
+       "p999": 2621.439,
+       "max": 6484.564
+      },
+      "poses": [
+       {
+        "rate": 14.748991338425993,
+        "promised": 16.652244942155953
+       },
+       {
+        "rate": 8.67249264415076,
+        "promised": 9.272418803747858
+       },
+       {
+        "rate": 3.6312275418134026,
+        "promised": 3.7324433739012783
+       },
+       {
+        "rate": 1.2193381369249312,
+        "promised": 1.2278321861000838
+       }
+      ],
+      "login": {
+       "count": 30,
+       "p50": 10.751,
+       "p95": 17.407,
+       "p99": 25.105,
+       "p999": 25.105,
+       "max": 25.105
+      },
+      "complete": {
+       "count": 30,
+       "p50": 13.311,
+       "p95": 26.623,
+       "p99": 35.745,
+       "p999": 35.745,
+       "max": 35.745
+      },
+      "everybody_in": null,
+      "waiting": 0,
+      "failed_logins": 0,
+      "lost": 0,
+      "wrong": {},
+      "crowd": {
+       "cores": 2.3697206193914826,
+       "threads": 8,
+       "turn_p99": 7.295,
+       "turn_max": 28.421,
+       "others": 1.7071285110157643
+      },
+      "remote": null
+     }
+    ]
+   }
+  }
+ },
+ "disturbed": 0
+}

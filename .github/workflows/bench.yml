@@ -1,0 +1,53 @@
+name: Benchmark
+
+# Only shows that the benchmark works. Runners are shared and differ from each other, so figures
+# from here mean nothing.
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - .github/workflows/bench.yml
+      - .github/actions/comparison/**
+      - bench/**
+      - parity/run.py
+      - parity/upstream.txt
+      - "!**.md"
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+concurrency:
+  group: bench-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  works:
+    name: The benchmark works
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Prepare
+        uses: ./.github/actions/comparison
+
+      - name: Check the instruments
+        run: python3 bench/run.py --check
+
+      - name: Measure briefly
+        run: python3 bench/run.py --quick --name=quick
+
+      - name: Keep the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench
+          path: bench/results/quick.*
