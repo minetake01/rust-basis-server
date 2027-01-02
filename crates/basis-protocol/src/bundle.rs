@@ -33,7 +33,7 @@ pub struct Zstd {
 
 /// Builds a bundle from channel-grouped payloads. Returns `None` when a group is empty,
 /// a payload exceeds u16, or the raw body would exceed u16.
-pub fn build_groups(groups: &[(u8, Vec<Vec<u8>>)], zstd: Zstd) -> Option<Vec<u8>> {
+pub fn build_groups<C: AsRef<[u8]>>(groups: &[(u8, Vec<C>)], zstd: Zstd) -> Option<Vec<u8>> {
     let mut raw = Vec::new();
     for (channel, payloads) in groups {
         if payloads.is_empty() {
@@ -44,29 +44,22 @@ pub fn build_groups(groups: &[(u8, Vec<Vec<u8>>)], zstd: Zstd) -> Option<Vec<u8>
             let count = (payloads.len() - index).min(255);
             raw.push(*channel);
             raw.push(count as u8);
-            for payload in &payloads[index..index + count] {
-                if payload.len() > u16::MAX as usize {
-                    return None;
-                }
-                raw.extend_from_slice(&(payload.len() as u16).to_le_bytes());
+            let part = payloads[index..index + count].iter().map(AsRef::as_ref);
+            for payload in part.clone() {
+                let length = u16::try_from(payload.len()).ok()?;
+                raw.extend_from_slice(&length.to_le_bytes());
             }
             if *channel == 30 {
-                let max_len = payloads[index..index + count]
-                    .iter()
-                    .map(Vec::len)
-                    .max()
-                    .unwrap_or(0);
+                let max_len = part.clone().map(<[u8]>::len).max().unwrap_or(0);
                 for offset in 0..max_len {
-                    for payload in &payloads[index..index + count] {
+                    for payload in part.clone() {
                         if let Some(byte) = payload.get(offset) {
                             raw.push(*byte);
                         }
                     }
                 }
             } else {
-                for payload in &payloads[index..index + count] {
-                    raw.extend_from_slice(payload);
-                }
+                part.for_each(|payload| raw.extend_from_slice(payload));
             }
             index += count;
         }

@@ -2,7 +2,7 @@
 //! a keyframe and holds, for each channel of those fields, either its new value or its difference
 //! to the keyframe, whichever is shorter for the field.
 
-use crate::repack::{payload_bytes, rotation_bytes, rotation_channels, POSITION_BYTES};
+use crate::repack::{payload_bytes, read_bits, rotation_bytes, rotation_channels, POSITION_BYTES};
 use basis_protocol::AvatarQuality;
 use std::sync::OnceLock;
 
@@ -85,8 +85,15 @@ impl Bits<'_> {
         Some(u32::from(bit))
     }
 
+    /// Up to 32 bits.
     fn value(&mut self, width: usize) -> Option<u32> {
-        (0..width).try_fold(0, |value, bit| Some(value | self.bit()? << bit))
+        let end = self.at + width;
+        if end > self.data.len() * 8 {
+            return None;
+        }
+        let value = read_bits(self.data, self.at, width);
+        self.at = end;
+        Some(value as u32)
     }
 
     /// A zigzag-coded number in Exp-Golomb form.
@@ -135,13 +142,13 @@ pub fn apply(keyframe: &[u8], delta: &[u8], quality: AvatarQuality) -> Option<(V
                 let known = read(keyframe, channel)?;
                 known.wrapping_add_signed(bits.difference()?)
             };
-            for bit in 0..channel.width {
-                let at = channel.offset + bit;
-                let flag = 1 << (at % 8);
-                pose[at / 8] &= !flag;
-                if value >> bit & 1 == 1 {
-                    pose[at / 8] |= flag;
-                }
+            let shift = channel.offset % 8;
+            let mask = ((1u64 << channel.width) - 1) << shift;
+            let bits = u64::from(value) << shift & mask;
+            let (mask, bits) = (mask.to_le_bytes(), bits.to_le_bytes());
+            let place = pose[channel.offset / 8..].iter_mut();
+            for (byte, (mask, bits)) in place.zip(mask.into_iter().zip(bits)) {
+                *byte = *byte & !mask | bits;
             }
         }
     }
@@ -155,13 +162,15 @@ struct BitWriter {
 }
 
 impl BitWriter {
+    /// The lowest `width` bits, up to 32.
     fn put(&mut self, value: u32, width: usize) {
-        for bit in 0..width {
-            if self.at.is_multiple_of(8) {
-                self.data.push(0);
-            }
-            self.data[self.at / 8] |= ((value >> bit & 1) as u8) << (self.at % 8);
-            self.at += 1;
+        let value = u64::from(value) & ((1 << width) - 1);
+        let (first, shift) = (self.at / 8, self.at % 8);
+        self.at += width;
+        self.data.resize(self.at.div_ceil(8), 0);
+        let bits = (value << shift).to_le_bytes();
+        for (byte, bits) in self.data[first..].iter_mut().zip(bits) {
+            *byte |= bits;
         }
     }
 }
@@ -174,13 +183,12 @@ pub fn build(keyframe: &[u8], current: &[u8], quality: AvatarQuality) -> Option<
     }
     let mut mask = [0u8; MASK_BYTES];
     let mut body = BitWriter::default();
+    let mut values: Vec<(&Channel, u32, u32)> = Vec::new();
     for (index, field) in fields(quality).iter().enumerate() {
-        let values: Vec<(&Channel, u32, u32)> = field
-            .iter()
-            .filter_map(|channel| {
-                Some((channel, read(current, channel)?, read(keyframe, channel)?))
-            })
-            .collect();
+        values.clear();
+        values.extend(field.iter().filter_map(|channel| {
+            Some((channel, read(current, channel)?, read(keyframe, channel)?))
+        }));
         if values.iter().all(|(_, now, before)| now == before) {
             continue;
         }
@@ -200,7 +208,7 @@ pub fn build(keyframe: &[u8], current: &[u8], quality: AvatarQuality) -> Option<
         let plain: usize = field.iter().map(|channel| channel.width).sum();
         let whole = plain < values.iter().map(length).sum();
         body.put(u32::from(whole), 1);
-        for (channel, now, before) in values {
+        for &(channel, now, before) in &values {
             if whole || channel.raw {
                 body.put(now, channel.width);
                 continue;

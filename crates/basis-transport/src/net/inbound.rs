@@ -30,8 +30,21 @@ pub struct Inbound {
     steps: u32,
 }
 
+/// Windows wakes threads that wait for a time only every 15 ms, unless it is asked to do better.
+#[cfg(windows)]
+fn wake_on_time() {
+    // SAFETY: it takes a number and nothing else. It ends with the process.
+    unsafe {
+        windows_sys::Win32::Media::timeBeginPeriod(1);
+    }
+}
+
+#[cfg(not(windows))]
+fn wake_on_time() {}
+
 impl Inbound {
     pub fn start(sockets: Vec<UdpSocket>) -> io::Result<Self> {
+        wake_on_time();
         let (sender, datagrams) = sync_channel(READ_AHEAD);
         let mut inbound = Self {
             datagrams: Some(datagrams),

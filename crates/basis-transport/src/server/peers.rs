@@ -226,6 +226,8 @@ impl Server {
             );
             return;
         }
+        // Who came after them knows them from the list they got.
+        self.announce_arrivals();
         info!("Peer removed: {id}");
         let signals = self.p2p.remove_peer(id);
         self.send_signals(signals);

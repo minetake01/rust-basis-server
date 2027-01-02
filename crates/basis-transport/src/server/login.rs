@@ -368,7 +368,6 @@ impl Server {
     fn announce_arrival(&mut self, id: u16) {
         let newcomer = &self.peers[&id];
         let introduction = self.introduction(newcomer, newcomer.position);
-        let batch = build_ready_batch(&[(newcomer.id, introduction)]);
         let viewer = newcomer.position;
         let mut lists: Vec<Vec<(u16, Vec<u8>)>> = vec![Vec::new()];
         let mut bytes = 0;
@@ -386,10 +385,46 @@ impl Server {
                 list.push((other, introduction));
             }
         }
-        self.broadcast_except(id, CREATE_REMOTE_PLAYERS_FOR_NEW_PEER_CHANNEL, &batch);
+        self.arrivals.push((newcomer.admitted, id, introduction));
         for list in lists.iter().filter(|list| !list.is_empty()) {
             let batch = build_ready_batch(list);
             self.send_reliable(id, CREATE_REMOTE_PLAYERS_FOR_NEW_PEER_CHANNEL, &batch);
+        }
+    }
+
+    /// C# `JoinBroadcast`: tells everybody who has come in lately. One message for all of them, as
+    /// otherwise a crowd that comes in at once costs a message for each pair of players.
+    pub(super) fn announce_arrivals(&mut self) {
+        let arrivals = std::mem::take(&mut self.arrivals);
+        let mut rest = &arrivals[..];
+        while let Some((first, _, _)) = rest.first() {
+            let mut bytes = 0;
+            let fits = |(_, _, introduction): &&(u64, u16, Vec<u8>)| {
+                bytes += introduction.len() + 2;
+                bytes <= READY_BATCH_BYTES
+            };
+            let count = rest.iter().take_while(fits).count().max(1);
+            let batch = &rest[..count];
+            let records = |from: usize| {
+                let records = batch[from..].iter();
+                let records = records.map(|(_, id, introduction)| (*id, introduction.clone()));
+                build_ready_batch(&records.collect::<Vec<_>>())
+            };
+            let everybody = records(0);
+            for id in self.players() {
+                // Who came before is on the list they got on arrival.
+                let admitted = self.peers[&id].admitted;
+                if admitted < *first {
+                    self.send_reliable(id, CREATE_REMOTE_PLAYERS_FOR_NEW_PEER_CHANNEL, &everybody);
+                    continue;
+                }
+                let later = batch.partition_point(|(other, _, _)| *other <= admitted);
+                if later < count {
+                    let news = records(later);
+                    self.send_reliable(id, CREATE_REMOTE_PLAYERS_FOR_NEW_PEER_CHANNEL, &news);
+                }
+            }
+            rest = &rest[count..];
         }
     }
 
@@ -406,7 +441,7 @@ impl Server {
         let quality = if self.full_quality.contains(&peer.id) {
             AvatarQuality::High
         } else {
-            self.quality_at(meters)
+            avatars::quality_at(meters, &self.config)
         };
         let (payload, additional) = match self.avatars.movements.get(&peer.id) {
             Some(movement) => movement.snapshot(quality, &self.config),

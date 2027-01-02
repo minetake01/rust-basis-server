@@ -38,7 +38,7 @@ const CURL_BITS: [usize; 4] = [5, 6, 7, 8];
 const SPLAY_BITS: [usize; 4] = [3, 4, 5, 6];
 
 #[inline]
-fn q_index(q: AvatarQuality) -> usize {
+const fn q_index(q: AvatarQuality) -> usize {
     match q {
         AvatarQuality::VeryLow => 0,
         AvatarQuality::Low => 1,
@@ -47,9 +47,7 @@ fn q_index(q: AvatarQuality) -> usize {
     }
 }
 
-#[inline]
-fn field_width(q: AvatarQuality, slot: usize) -> usize {
-    let qi = q_index(q);
+const fn field_width(qi: usize, slot: usize) -> usize {
     match BONE_DOF[slot] {
         3 => 2 + 3 * BPC[qi][slot] as usize,
         2 => HINGE_BITS[qi] + TWIST_BITS[qi],
@@ -57,25 +55,34 @@ fn field_width(q: AvatarQuality, slot: usize) -> usize {
     }
 }
 
-fn field_offsets(q: AvatarQuality) -> ([usize; FIELD_COUNT], usize) {
+/// Where each field begins, in bits, and where the last one ends.
+type Layout = ([usize; FIELD_COUNT], usize);
+
+const fn layout(qi: usize) -> Layout {
     let mut offsets = [0usize; FIELD_COUNT];
-    let mut pos = 0usize;
-    for (slot, offset) in offsets.iter_mut().take(BONE_SLOTS).enumerate() {
-        *offset = pos;
-        pos += field_width(q, slot);
-    }
-    let finger_width = CURL_BITS[q_index(q)] + SPLAY_BITS[q_index(q)];
-    for offset in offsets.iter_mut().skip(BONE_SLOTS) {
-        *offset = pos;
-        pos += finger_width;
+    let (mut field, mut pos) = (0, 0);
+    while field < FIELD_COUNT {
+        offsets[field] = pos;
+        pos += if field < BONE_SLOTS {
+            field_width(qi, field)
+        } else {
+            CURL_BITS[qi] + SPLAY_BITS[qi]
+        };
+        field += 1;
     }
     (offsets, pos)
+}
+
+const LAYOUTS: [Layout; 4] = [layout(0), layout(1), layout(2), layout(3)];
+
+fn field_offsets(q: AvatarQuality) -> &'static Layout {
+    &LAYOUTS[q_index(q)]
 }
 
 /// The channels of each rotation field; the padding belongs to the last field.
 pub(crate) fn rotation_channels(q: AvatarQuality) -> Vec<Vec<Channel>> {
     let qi = q_index(q);
-    let (offsets, used) = field_offsets(q);
+    let (offsets, used) = *field_offsets(q);
     let base = POSITION_BYTES * 8;
     let widths = |field: usize| match BONE_DOF.get(field) {
         Some(3) => {
@@ -108,27 +115,30 @@ pub fn payload_bytes(q: AvatarQuality) -> usize {
     POSITION_BYTES + rotation_bytes(q) + TAIL_BYTES + if q == AvatarQuality::High { 35 } else { 0 }
 }
 
-fn read_bits(src: &[u8], bit_pos: usize, count: usize) -> u64 {
-    debug_assert!(count <= 64);
-    let mut out = 0u64;
-    for i in 0..count {
-        let bit = (src[(bit_pos + i) >> 3] >> ((bit_pos + i) & 7)) & 1;
-        out |= (bit as u64) << i;
-    }
-    out
+/// Most bits that can be read or written at once, wherever in a byte they begin.
+const MOST_BITS: usize = 57;
+
+/// The `count` bits from `bit_pos` on, which have to be there.
+pub(crate) fn read_bits(src: &[u8], bit_pos: usize, count: usize) -> u64 {
+    debug_assert!(count <= MOST_BITS);
+    let rest = &src[bit_pos / 8..];
+    let word = match rest.first_chunk() {
+        Some(word) => u64::from_le_bytes(*word),
+        None => {
+            let mut word = [0; 8];
+            word[..rest.len()].copy_from_slice(rest);
+            u64::from_le_bytes(word)
+        }
+    };
+    word >> (bit_pos % 8) & ((1 << count) - 1)
 }
 
+/// Sets bits that are still zero. At least eight bytes have to follow the first one.
 fn write_bits(dst: &mut [u8], bit_pos: usize, value: u64, count: usize) {
-    debug_assert!(count <= 64);
-    for i in 0..count {
-        let bit = ((value >> i) & 1) as u8;
-        let byte = &mut dst[(bit_pos + i) >> 3];
-        let mask = 1u8 << ((bit_pos + i) & 7);
-        if bit == 0 {
-            *byte &= !mask;
-        } else {
-            *byte |= mask;
-        }
+    debug_assert!(count <= MOST_BITS && value >> count == 0);
+    let word = &mut dst[bit_pos / 8..][..8];
+    for (byte, bits) in word.iter_mut().zip((value << (bit_pos % 8)).to_le_bytes()) {
+        *byte |= bits;
     }
 }
 
@@ -154,7 +164,7 @@ pub fn repack_high(high: &[u8], target: AvatarQuality) -> Option<Vec<u8>> {
         return Some(high[..HIGH_PAYLOAD_BYTES].to_vec());
     }
 
-    let source_offsets = field_offsets(AvatarQuality::High).0;
+    let (source_offsets, _) = field_offsets(AvatarQuality::High);
     let (target_offsets, target_bits) = field_offsets(target);
     let target_rotation_bytes = target_bits.div_ceil(8);
     let mut out = vec![0u8; payload_bytes(target)];

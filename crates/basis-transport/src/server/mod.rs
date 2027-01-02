@@ -115,6 +115,8 @@ pub struct Server {
     net: Transport,
     peers: HashMap<u16, Peer>,
     admissions: u64,
+    /// Players the others have not been told of yet: admission, id and introduction.
+    arrivals: Vec<(u64, u16, Vec<u8>)>,
     // Rights and moderation.
     permissions: basis_permissions::PermissionStore,
     access: Access,
@@ -219,6 +221,7 @@ impl Server {
             peers: HashMap::new(),
             net,
             admissions: 0,
+            arrivals: Vec::new(),
             permissions,
             access: Access {
                 allowlist: files.allowlist(),
@@ -293,6 +296,7 @@ impl Server {
             }
             if iteration >= self.next_update {
                 self.next_update = iteration + UPDATE_INTERVAL;
+                self.announce_arrivals();
                 self.update_connections(iteration);
                 self.update_cameras(iteration);
                 self.expire_spheres(iteration);
@@ -304,12 +308,19 @@ impl Server {
                 self.update_clips(iteration);
                 self.flush_hosting();
                 self.update_storage(iteration);
+                self.reap_auth_timeouts();
             }
             self.update_avatars(iteration);
-            self.reap_auth_timeouts();
             self.carry_out_requests();
             let before_receive = Instant::now();
-            let received = inbound.next(UPDATE_INTERVAL);
+            let mut until = self.next_update;
+            if !self.avatars.movements.is_empty() {
+                until = until.min(self.avatars.next_poses);
+            }
+            if let Some(flush) = self.net.flush(before_receive) {
+                until = until.min(flush);
+            }
+            let received = inbound.next(until.duration_since(before_receive));
             let after_receive = Instant::now();
             if let Some((mut datagram, addr)) = received? {
                 self.status
@@ -354,7 +365,7 @@ impl Server {
     fn report_telemetry(&mut self) {
         let online = self.players().len();
         let reliable_queue = self.net.unacknowledged();
-        let sent = std::mem::take(&mut self.avatars.queue.totals);
+        let sent = std::mem::take(&mut self.avatars.totals);
         self.telemetry.record_bundles(
             sent.bundles,
             sent.bundled_messages,
@@ -512,11 +523,6 @@ impl Server {
 
     // ---- sending
 
-    /// Without a look at whether it gets through.
-    fn send_unreliable(&mut self, to: u16, channel: u8, payload: &[u8]) {
-        self.net.send_unreliable(to, channel, payload);
-    }
-
     fn send_reliable(&mut self, to: u16, channel: u8, payload: &[u8]) {
         self.net.send(to, channel, payload, RELIABLE_ORDERED);
     }
@@ -655,6 +661,7 @@ mod tests {
             health_port: 0,
             control_socket: false,
             has_file_support: false,
+            merge_hold_ms: 0.0,
             config_path: "does-not-exist/config.xml".into(),
             ..ServerConfig::default()
         })

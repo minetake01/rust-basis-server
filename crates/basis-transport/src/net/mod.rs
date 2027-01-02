@@ -2,6 +2,7 @@
 
 pub mod connect_guard;
 pub mod inbound;
+mod merge;
 pub mod packet;
 pub mod path_mtu;
 pub mod peer_ids;

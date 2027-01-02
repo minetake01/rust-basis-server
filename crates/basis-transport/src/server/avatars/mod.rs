@@ -5,13 +5,15 @@ pub(super) mod bundles;
 
 use super::*;
 use basis_avatar::delta;
-use bundles::{BundleQueue, Bundling};
+use bundles::{pack, Bundling, Message, Totals};
+use rayon::iter::{IndexedParallelIterator, IntoParallelRefMutIterator, ParallelIterator};
 
 /// The poses of everybody.
 pub(super) struct Avatars {
     pub movements: HashMap<u16, Movement>,
-    next_poses: Instant,
-    pub queue: BundleQueue,
+    pub next_poses: Instant,
+    started: Instant,
+    pub totals: Totals,
 }
 
 impl Default for Avatars {
@@ -19,7 +21,8 @@ impl Default for Avatars {
         Self {
             movements: HashMap::new(),
             next_poses: Instant::now(),
-            queue: BundleQueue::default(),
+            started: Instant::now(),
+            totals: Totals::default(),
         }
     }
 }
@@ -31,14 +34,18 @@ const NACK_INTERVAL: Duration = Duration::from_secs(1);
 /// How often poses go out.
 const TICK: Duration = Duration::from_millis(12);
 
+/// How many pairs of players to look at it takes to be worth waking another thread.
+const PAIRS_PER_THREAD: usize = 4000;
+
 /// What one receiver has got of a player's poses.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Delivery {
     /// Whether the distance to the player counts yet. C# measures distances now and then, so what
     /// a receiver gets first is always the smallest version.
     measured: bool,
     seen: u64,
-    sent: Option<Instant>,
+    /// In microseconds, see [`Round::now`]; zero for never.
+    sent: u64,
     /// The keyframe deltas for this receiver can build on: its generation and quality.
     keyframe: Option<(u64, AvatarQuality)>,
 }
@@ -56,10 +63,11 @@ pub(super) struct Movement {
     keyframe_at: Instant,
     small_deltas: u32,
     stretch: u32,
-    /// Encoded messages of the current keyframe and pose, by quality.
-    keyframe_messages: [Option<Vec<u8>>; 4],
-    delta_messages: [Option<Vec<u8>>; 4],
-    deliveries: HashMap<u16, Delivery>,
+    /// Channels and encoded messages of the current keyframe and pose, by quality.
+    keyframe_messages: [Option<(u8, Vec<u8>)>; 4],
+    delta_messages: [Option<(u8, Vec<u8>)>; 4],
+    /// By the id of the receiver. Ids are given out from zero on.
+    deliveries: Vec<Delivery>,
     /// When a receiver is due for the current pose; `None` if everyone has it.
     due: Option<Instant>,
     /// The client's last full pose with its sequence, which its deltas refer to.
@@ -83,7 +91,7 @@ impl Movement {
             stretch: 0,
             keyframe_messages: Default::default(),
             delta_messages: Default::default(),
-            deliveries: HashMap::new(),
+            deliveries: Vec::new(),
             due: Some(now),
             uplink: None,
             last_nack: None,
@@ -148,37 +156,122 @@ impl Movement {
         reduce(&self.pose, quality, c)
     }
 
-    /// The message with the current pose for a receiver, and the generation it brings it to.
-    fn message(
+    /// Prepares the current pose for a receiver. Says whether as a delta, and which generation that
+    /// brings it to.
+    fn encode(
         &mut self,
         sender: u16,
         quality: AvatarQuality,
         known: Option<(u64, AvatarQuality)>,
         c: &ServerConfig,
-    ) -> (u8, Vec<u8>, u64) {
+    ) -> (bool, u64) {
         let index = quality as usize;
         if self.generation != self.keyframe_generation
             && known == Some((self.keyframe_generation, quality))
         {
-            let message = self.delta_messages[index].get_or_insert_with(|| {
+            self.delta_messages[index].get_or_insert_with(|| {
                 let (before, _) = reduce(&self.keyframe, quality, c);
                 let (after, additional) = reduce(&self.pose, quality, c);
                 let change = delta::build(&before, &after, quality).unwrap_or_default();
                 let sequences = (self.sequence, self.keyframe_sequence);
-                build_delta_relay(sender, quality, sequences, &change, &additional)
+                let message = build_delta_relay(sender, quality, sequences, &change, &additional);
+                (DELTA_AVATAR_CHANNEL, message)
             });
-            return (DELTA_AVATAR_CHANNEL, message.clone(), self.generation);
+            return (true, self.generation);
         }
-        let (payload, additional) = reduce(&self.keyframe, quality, c);
-        let channel = avatar_channel(quality, !additional.is_empty(), sender);
-        let sequence = self.keyframe_sequence;
-        let message = self.keyframe_messages[index]
-            .get_or_insert_with(|| build_avatar_relay(sender, sequence, &payload, &additional));
-        (channel, message.clone(), self.keyframe_generation)
+        self.keyframe_messages[index].get_or_insert_with(|| {
+            let (payload, additional) = reduce(&self.keyframe, quality, c);
+            let channel = avatar_channel(quality, !additional.is_empty(), sender);
+            let sequence = self.keyframe_sequence;
+            let message = build_avatar_relay(sender, sequence, &payload, &additional);
+            (channel, message)
+        });
+        (false, self.keyframe_generation)
+    }
+
+    /// What [`Self::encode`] has prepared.
+    fn message(&self, delta: bool, quality: AvatarQuality) -> Option<&(u8, Vec<u8>)> {
+        let messages = if delta {
+            &self.delta_messages
+        } else {
+            &self.keyframe_messages
+        };
+        messages[quality as usize].as_ref()
+    }
+
+    /// Who is due for a pose of this player now. Looks at every pair of players many times a second.
+    fn share(&mut self, sender: u16, origin: Option<[f32; 3]>, round: &Round<'_>) -> Vec<Pending> {
+        let (now, c) = (round.now, round.config);
+        let full = round.full_quality.contains(&sender);
+        let generation = self.generation;
+        let shortest = interval_at(0.0, c);
+        let shortest = microseconds(shortest, c);
+        let (mut out, mut due) = (Vec::new(), u64::MAX);
+        for (index, &(receiver, position)) in round.receivers.iter().enumerate() {
+            let delivery = self.delivery(receiver);
+            if delivery.seen >= generation || receiver == sender {
+                continue;
+            }
+            let at_once = full || !delivery.measured || delivery.sent == 0;
+            if !at_once && delivery.sent + shortest > now {
+                due = due.min(delivery.sent + shortest);
+                continue;
+            }
+            if round.p2p.is_offloaded(sender, receiver) {
+                continue;
+            }
+            let (quality, interval, wait) = if full {
+                (AvatarQuality::High, 0, 0)
+            } else if !delivery.measured {
+                (AvatarQuality::VeryLow, 0, 0)
+            } else {
+                let meters = match (origin, position) {
+                    (Some(a), Some(b)) => distance(a, b),
+                    _ => 0.0,
+                };
+                let interval = interval_at(meters, c);
+                let wait = microseconds(interval, c);
+                if delivery.sent > 0 && delivery.sent + wait > now {
+                    due = due.min(delivery.sent + wait);
+                    continue;
+                }
+                (quality_at(meters, c), interval, wait)
+            };
+            let known = delivery.keyframe.filter(|_| !full);
+            let (delta, seen) = self.encode(sender, quality, known, c);
+            *self.delivery(receiver) = Delivery {
+                measured: true,
+                seen,
+                sent: now,
+                keyframe: Some((self.keyframe_generation, quality)),
+            };
+            if seen < generation {
+                due = due.min(now + wait);
+            }
+            out.push(Pending {
+                receiver: index,
+                delta,
+                quality,
+                interval,
+            });
+        }
+        let after = |due: u64| round.at + Duration::from_micros(due - now);
+        self.due = (due < u64::MAX).then(|| after(due));
+        out
+    }
+
+    fn delivery(&mut self, receiver: u16) -> &mut Delivery {
+        let index = usize::from(receiver);
+        if index >= self.deliveries.len() {
+            self.deliveries.resize(index + 1, Delivery::default());
+        }
+        &mut self.deliveries[index]
     }
 
     pub(super) fn forget(&mut self, receiver: u16) {
-        self.deliveries.remove(&receiver);
+        if let Some(delivery) = self.deliveries.get_mut(usize::from(receiver)) {
+            *delivery = Delivery::default();
+        }
     }
 
     /// Somebody new needs the pose even if the player stands still.
@@ -187,8 +280,44 @@ impl Movement {
     }
 }
 
+/// A pose somebody is due for.
+struct Pending {
+    /// Index in [`Round::receivers`].
+    receiver: usize,
+    delta: bool,
+    quality: AvatarQuality,
+    /// Goes into the message, which is otherwise the same for everybody.
+    interval: u8,
+}
+
+/// What it takes to tell who is due.
+struct Round<'a> {
+    at: Instant,
+    /// The same in microseconds, as comparing those is quick.
+    now: u64,
+    /// Everybody, and where they are.
+    receivers: Vec<(u16, Option<[f32; 3]>)>,
+    full_quality: &'a HashSet<u16>,
+    p2p: &'a basis_p2p::Broker,
+    config: &'a ServerConfig,
+}
+
 /// C# `BundleMtuHeadroom`: what a bundle leaves free of a packet.
 const BUNDLE_HEADROOM: usize = 32;
+
+/// How to bundle, if at all. The largest size depends on the receiver.
+fn bundling(c: &ServerConfig) -> Option<Bundling> {
+    c.bundle_compression.then(|| Bundling {
+        min_messages: c.bundle_min_messages.max(1) as usize,
+        min_bytes: c.bundle_min_bytes.max(0) as usize,
+        max_bytes: 0,
+        zstd: bundle::Zstd {
+            enabled: c.bundle_zstd && c.bundle_zstd_max_shed >= 0,
+            deltas: c.bundle_zstd_deltas,
+            level: c.bundle_zstd_level,
+        },
+    })
+}
 
 /// A pose in `quality`, and what comes with it from avatar scripts.
 fn reduce(pose: &Pose, quality: AvatarQuality, c: &ServerConfig) -> (Vec<u8>, Vec<u8>) {
@@ -202,28 +331,31 @@ fn reduce(pose: &Pose, quality: AvatarQuality, c: &ServerConfig) -> (Vec<u8>, Ve
     (payload, additional)
 }
 
+pub(super) fn quality_at(meters: f32, c: &ServerConfig) -> AvatarQuality {
+    if !c.avatar_reduction || meters <= c.high_quality_distance {
+        AvatarQuality::High
+    } else if meters <= c.medium_quality_distance {
+        AvatarQuality::Medium
+    } else if meters <= c.low_quality_distance {
+        AvatarQuality::Low
+    } else {
+        AvatarQuality::VeryLow
+    }
+}
+
+/// Milliseconds between updates over this distance, as the byte sent to clients.
+fn interval_at(meters: f32, c: &ServerConfig) -> u8 {
+    let scale = c.reduction_base as f32 + meters * meters * c.reduction_rate;
+    let interval = c.reduction_interval as f32 * scale;
+    encode_avatar_interval(interval as i32, c.reduction_interval)
+}
+
+/// How many microseconds this byte stands for.
+fn microseconds(interval: u8, c: &ServerConfig) -> u64 {
+    decode_avatar_interval(interval, c.reduction_interval).max(0) as u64 * 1000
+}
+
 impl Server {
-    pub(super) fn quality_at(&self, meters: f32) -> AvatarQuality {
-        let c = &self.config;
-        if !c.avatar_reduction || meters <= c.high_quality_distance {
-            AvatarQuality::High
-        } else if meters <= c.medium_quality_distance {
-            AvatarQuality::Medium
-        } else if meters <= c.low_quality_distance {
-            AvatarQuality::Low
-        } else {
-            AvatarQuality::VeryLow
-        }
-    }
-
-    /// Milliseconds between updates over this distance, as the byte sent to clients.
-    fn interval_at(&self, meters: f32) -> u8 {
-        let c = &self.config;
-        let scale = c.reduction_base as f32 + meters * meters * c.reduction_rate;
-        let interval = c.reduction_interval as f32 * scale;
-        encode_avatar_interval(interval as i32, c.reduction_interval)
-    }
-
     /// A full pose from a client: `[sequence][pose][additional?]`.
     pub(super) fn handle_pose(&mut self, from: u16, payload: &[u8], additional: bool) {
         let mut r = Reader::new(payload);
@@ -246,13 +378,11 @@ impl Server {
             if header == DELTA_KEYFRAME_REQUEST {
                 if let Ok(sender) = r.get_u16() {
                     if let Some(movement) = self.avatars.movements.get_mut(&sender) {
-                        if let Some(delivery) = movement.deliveries.get_mut(&from) {
-                            let measured = delivery.measured;
-                            *delivery = Delivery {
-                                measured,
-                                ..Default::default()
-                            };
-                        }
+                        let delivery = movement.delivery(from);
+                        *delivery = Delivery {
+                            measured: delivery.measured,
+                            ..Default::default()
+                        };
                         movement.due = Some(Instant::now());
                     }
                 }
@@ -324,90 +454,79 @@ impl Server {
             return;
         }
         self.avatars.next_poses = now + TICK;
-        let receivers: Vec<(u16, Option<[f32; 3]>)> = self
-            .peers
-            .values()
-            .filter(|peer| peer.authenticated)
-            .map(|peer| (peer.id, peer.position))
+        let here = self.peers.values().filter(|peer| peer.authenticated);
+        let since = now.duration_since(self.avatars.started);
+        let round = Round {
+            at: now,
+            now: since.as_micros() as u64 + 1,
+            receivers: here.map(|peer| (peer.id, peer.position)).collect(),
+            full_quality: &self.full_quality,
+            p2p: &self.p2p,
+            config: &self.config,
+        };
+        let peers = &self.peers;
+        let movements = self.avatars.movements.iter_mut();
+        let mut due: Vec<(u16, &mut Movement, Option<[f32; 3]>)> = movements
+            .filter(|(_, movement)| movement.due.is_some_and(|due| due <= now))
+            .filter_map(|(id, movement)| {
+                let peer = peers.get(id).filter(|peer| peer.authenticated)?;
+                Some((*id, movement, peer.position))
+            })
             .collect();
-        let mut movements = std::mem::take(&mut self.avatars.movements);
-        for (sender, origin) in &receivers {
-            let Some(movement) = movements.get_mut(sender) else {
-                continue;
-            };
-            if movement.due.is_none_or(|due| due > now) {
-                continue;
-            }
-            movement.due = None;
-            let full = self.full_quality.contains(sender);
-            for (receiver, position) in &receivers {
-                if receiver == sender || self.p2p.is_offloaded(*sender, *receiver) {
-                    continue;
-                }
-                let delivery = movement.deliveries.entry(*receiver).or_default();
-                if delivery.seen >= movement.generation {
-                    continue;
-                }
-                let meters = match (origin, position) {
-                    (Some(a), Some(b)) => distance(*a, *b),
-                    _ => 0.0,
-                };
-                let (quality, interval, wait) = if full {
-                    (AvatarQuality::High, 0, 0)
-                } else if !delivery.measured {
-                    (AvatarQuality::VeryLow, 0, 0)
-                } else {
-                    let interval = self.interval_at(meters);
-                    let base = self.config.reduction_interval;
-                    let wait = decode_avatar_interval(interval, base);
-                    (self.quality_at(meters), interval, wait.max(0) as u64)
-                };
-                let wait = Duration::from_millis(wait);
-                let next = |at: Instant, due: Option<Instant>| Some(due.map_or(at, |d| d.min(at)));
-                if let Some(at) = delivery.sent.map(|sent| sent + wait).filter(|at| *at > now) {
-                    movement.due = next(at, movement.due);
-                    continue;
-                }
-                let known = delivery.keyframe.filter(|_| !full);
-                let (channel, mut message, seen) =
-                    movement.message(*sender, quality, known, &self.config);
-                message[interval_offset(channel, *sender)] = interval;
-                let delivery = movement.deliveries.entry(*receiver).or_default();
-                delivery.measured = true;
-                delivery.keyframe = Some((movement.keyframe_generation, quality));
-                delivery.sent = Some(now);
-                delivery.seen = seen;
-                if seen < movement.generation {
-                    movement.due = next(now + wait, movement.due);
-                }
-                self.avatars.queue.push(*receiver, channel, message);
+        if due.is_empty() {
+            return;
+        }
+        let share = |(id, movement, origin): &mut (u16, &mut Movement, Option<[f32; 3]>)| {
+            movement.share(*id, *origin, &round)
+        };
+        let shared: Vec<Vec<Pending>> = if due.len() * round.receivers.len() < 2 * PAIRS_PER_THREAD
+        {
+            due.iter_mut().map(share).collect()
+        } else {
+            let due = due.par_iter_mut();
+            let each = PAIRS_PER_THREAD / round.receivers.len() + 1;
+            due.with_min_len(each).map(share).collect()
+        };
+        // From here on by receiver: who sent it, and what.
+        let mut inboxes: Vec<Vec<(usize, Pending)>> = Vec::new();
+        inboxes.resize_with(round.receivers.len(), Vec::new);
+        for (sender, shared) in shared.into_iter().enumerate() {
+            for pending in shared {
+                inboxes[pending.receiver].push((sender, pending));
             }
         }
-        self.avatars.movements = movements;
-        self.flush_poses();
-    }
-
-    fn flush_poses(&mut self) {
-        let c = &self.config;
-        let zstd = bundle::Zstd {
-            enabled: c.bundle_zstd && c.bundle_zstd_max_shed >= 0,
-            deltas: c.bundle_zstd_deltas,
-            level: c.bundle_zstd_level,
-        };
-        let mut bundling = c.bundle_compression.then(|| Bundling {
-            min_messages: c.bundle_min_messages.max(1) as usize,
-            min_bytes: c.bundle_min_bytes.max(0) as usize,
-            max_bytes: 0,
-            zstd,
-        });
-        for target in self.avatars.queue.targets() {
-            if let (Some(b), Some(largest)) = (&mut bundling, self.net.largest_packet(target)) {
+        let receivers = round.receivers.iter().map(|(id, _)| *id);
+        let work = receivers
+            .zip(inboxes)
+            .filter(|(_, inbox)| !inbox.is_empty());
+        let bundling = bundling(&self.config);
+        let sent = self.net.serve(work.collect(), |inbox, outlet| {
+            let mut text = Vec::new();
+            let mut places = Vec::with_capacity(inbox.len());
+            for (sender, pending) in &inbox {
+                let (sender, movement, _) = &due[*sender];
+                if let Some((channel, message)) = movement.message(pending.delta, pending.quality) {
+                    let start = text.len();
+                    text.extend_from_slice(message);
+                    text[start + interval_offset(*channel, *sender)] = pending.interval;
+                    places.push((*channel, start..text.len()));
+                }
+            }
+            let messages = places.into_iter();
+            let mut messages: Vec<Message<'_>> = messages
+                .map(|(channel, place)| (channel, &text[place]))
+                .collect();
+            let bundling = bundling.as_ref().map(|bundling| Bundling {
                 // An unreliable packet cannot be split.
-                b.max_bytes = largest - BUNDLE_HEADROOM;
-            }
-            for (channel, message) in self.avatars.queue.take(target, bundling.as_ref()) {
-                self.send_unreliable(target, channel, &message);
-            }
+                max_bytes: outlet.largest_packet() - BUNDLE_HEADROOM,
+                ..*bundling
+            });
+            pack(&mut messages, bundling.as_ref(), |channel, message| {
+                outlet.send_unreliable(channel, message);
+            })
+        });
+        for totals in sent {
+            self.avatars.totals += totals;
         }
     }
 
@@ -483,7 +602,7 @@ mod tests {
         let (mut server, alice, bob) = strangers();
         for movement in server.avatars.movements.values_mut() {
             for other in [2, 3] {
-                movement.deliveries.entry(other).or_default().measured = true;
+                movement.delivery(other).measured = true;
             }
         }
         (server, alice, bob)

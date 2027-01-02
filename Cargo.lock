@@ -233,6 +233,7 @@ dependencies = [
  "libc",
  "pbkdf2",
  "rand",
+ "rayon",
  "serde_json",
  "sha1",
  "sha2",
