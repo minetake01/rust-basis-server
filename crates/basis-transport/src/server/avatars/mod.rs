@@ -14,6 +14,8 @@ pub(super) struct Avatars {
     pub next_poses: Instant,
     started: Instant,
     sharing: Crew,
+    /// How small bundles have got lately, see [`Bundling`].
+    ratio: f32,
     pub totals: Totals,
 }
 
@@ -24,6 +26,7 @@ impl Default for Avatars {
             next_poses: Instant::now(),
             started: Instant::now(),
             sharing: Crew::default(),
+            ratio: 0.6,
             totals: Totals::default(),
         }
     }
@@ -369,11 +372,12 @@ struct Round<'a> {
 const BUNDLE_HEADROOM: usize = 32;
 
 /// How to bundle, if at all. The largest size depends on the receiver.
-fn bundling(c: &ServerConfig) -> Option<Bundling> {
+fn bundling(c: &ServerConfig, ratio: f32) -> Option<Bundling> {
     c.bundle_compression.then(|| Bundling {
         min_messages: c.bundle_min_messages.max(1) as usize,
         min_bytes: c.bundle_min_bytes.max(0) as usize,
         max_bytes: 0,
+        ratio,
         zstd: bundle::Zstd {
             enabled: c.bundle_zstd && c.bundle_zstd_max_shed >= 0,
             deltas: c.bundle_zstd_deltas,
@@ -562,7 +566,7 @@ impl Server {
         let work = receivers
             .zip(inboxes)
             .filter(|(_, inbox)| !inbox.is_empty());
-        let bundling = bundling(&self.config);
+        let bundling = bundling(&self.config, self.avatars.ratio);
         let sent = self.net.serve(work.collect(), |inbox, outlet| {
             let mut text = Vec::new();
             let mut places = Vec::with_capacity(inbox.len());
@@ -588,9 +592,16 @@ impl Server {
                 outlet.send_unreliable(channel, message);
             })
         });
+        let mut round = Totals::default();
         for totals in sent {
-            self.avatars.totals += totals;
+            round += totals;
         }
+        if round.raw_bytes > 0 {
+            // Some bundles get a little larger than others.
+            let ratio = round.wire_bytes as f32 / round.raw_bytes as f32 * 1.08;
+            self.avatars.ratio += (ratio - self.avatars.ratio) * 0.1;
+        }
+        self.avatars.totals += round;
     }
 
     /// C# `SendAvatarMessageToClients`: another avatar, or new proportions for the current one.

@@ -14,6 +14,8 @@ pub struct Bundling {
     pub min_bytes: usize,
     /// Largest finished bundle.
     pub max_bytes: usize,
+    /// How small messages are expected to get. A bundle that turns out too large was for nothing.
+    pub ratio: f32,
     pub zstd: Zstd,
 }
 
@@ -52,23 +54,21 @@ fn bundle(messages: &[Message<'_>], zstd: Zstd) -> Option<Vec<u8>> {
     build_groups(&groups, zstd)
 }
 
-/// Sends messages to one receiver, as bundles where that pays off.
+/// Sends messages to one receiver, as bundles where that pays off. Without Zstd it does not: LZ4 is
+/// only used to store them, and the transport merges what is sent singly.
 pub fn pack(
     messages: &mut [Message<'_>],
     bundling: Option<&Bundling>,
     mut send: impl FnMut(u8, &[u8]),
 ) -> Totals {
     let mut totals = Totals::default();
-    let mut rest = &*messages;
-    if let Some(b) = bundling {
-        messages.sort_by_key(|(channel, _)| *channel);
-        rest = messages;
-        // A first guess at how well messages compress. Without Zstd they do not.
-        let plain = |(channel, _): &Message<'_>| *channel == DELTA_AVATAR_CHANNEL && !b.zstd.deltas;
-        let mut ratio = match rest.first() {
-            Some(first) if !b.zstd.enabled || plain(first) => 1.02,
-            _ => 0.6,
-        };
+    let mut alone = &*messages;
+    if let Some(b) = bundling.filter(|b| b.zstd.enabled) {
+        let plain = |channel: u8| channel == DELTA_AVATAR_CHANNEL && !b.zstd.deltas;
+        messages.sort_by_key(|(channel, _)| (plain(*channel), *channel));
+        let count = messages.partition_point(|(channel, _)| !plain(*channel));
+        let (mut rest, others) = messages.split_at(count);
+        let mut ratio = b.ratio;
         while rest.len() >= b.min_messages {
             let mut size = 0;
             let fits = |message: &&Message<'_>| {
@@ -82,7 +82,7 @@ pub fn pack(
             }
             match bundle(&rest[..count], b.zstd) {
                 Some(done) if done.len() <= b.max_bytes => {
-                    ratio = done.len() as f32 / raw as f32;
+                    ratio = ratio.max(done.len() as f32 / raw as f32);
                     totals.bundles += 1;
                     totals.bundled_messages += count as u64;
                     totals.raw_bytes += raw as u64;
@@ -100,9 +100,14 @@ pub fn pack(
                 }
             }
         }
+        for (channel, content) in rest {
+            send(*channel, content);
+        }
+        totals.single_messages += rest.len() as u64;
+        alone = others;
     }
-    totals.single_messages += rest.len() as u64;
-    for (channel, content) in rest {
+    totals.single_messages += alone.len() as u64;
+    for (channel, content) in alone {
         send(*channel, content);
     }
     totals
@@ -116,6 +121,7 @@ mod tests {
         min_messages: 2,
         min_bytes: 16,
         max_bytes: 200,
+        ratio: 0.6,
         zstd: Zstd {
             enabled: true,
             deltas: false,
@@ -169,7 +175,7 @@ mod tests {
                 expected.push((channel, content));
             }
             let sent = sent(&expected);
-            expected.sort_by_key(|(channel, _)| *channel);
+            expected.sort_by_key(|(channel, _)| (*channel == DELTA_AVATAR_CHANNEL, *channel));
             assert_eq!(received(sent), expected);
         }
     }
