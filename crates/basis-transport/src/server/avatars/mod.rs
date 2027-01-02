@@ -19,6 +19,8 @@ pub(super) struct Avatars {
     views: Vec<View>,
     pub next_poses: Instant,
     started: Instant,
+    /// When to call [`View::catch_up`] again.
+    next_catch_up: Instant,
     /// How small bundles have got lately, see [`Bundling`].
     ratio: f32,
     pub totals: Totals,
@@ -31,6 +33,7 @@ impl Default for Avatars {
             views: Vec::new(),
             next_poses: Instant::now(),
             started: Instant::now(),
+            next_catch_up: Instant::now(),
             ratio: 0.6,
             totals: Totals::default(),
         }
@@ -61,12 +64,18 @@ impl Avatars {
 const SMALL_DELTA_BYTES: usize = 40;
 const SMALL_DELTAS_TO_STRETCH: u32 = 4;
 const NACK_INTERVAL: Duration = Duration::from_secs(1);
+/// How long deltas of a client may refer to a keyframe. Clients send one every half second. Their
+/// sequences come round after 256 poses, or 12.8 seconds, so an older one may be another one.
+const UPLINK_KEYFRAME_LASTS: Duration = Duration::from_secs(6);
 /// How often poses go out.
 const TICK: Duration = Duration::from_millis(12);
 
 /// For how long the distance between two players is taken to stay the same, in the units of
 /// [`Round::now`]. C# only measures it every 125 ticks, which is more than a second.
 const DISTANCE_HOLDS: u32 = 2500;
+
+/// Far less than the clock in [`Round::now`] takes to start over.
+const CATCH_UP_INTERVAL: Duration = Duration::from_secs(3600);
 
 /// What a receiver can build on, and how far its distance to the player counts.
 #[derive(Clone, Copy, Default)]
@@ -88,8 +97,8 @@ struct View {
     seen: Vec<u32>,
     /// When, see [`Round::now`].
     sent: Vec<u32>,
-    /// How long after `sent` to look again, at the earliest. Zero: at once.
-    rest: Vec<u16>,
+    /// When to look again, at the earliest. Until something was sent it does not count.
+    next: Vec<u32>,
     known: Vec<Known>,
 }
 
@@ -99,7 +108,7 @@ impl View {
         if count > self.seen.len() {
             self.seen.resize(count, 0);
             self.sent.resize(count, 0);
-            self.rest.resize(count, 0);
+            self.next.resize(count, 0);
             self.known.resize(count, Known::default());
         }
     }
@@ -108,30 +117,39 @@ impl View {
     fn reset(&mut self, player: u16, measured: bool) {
         let index = usize::from(player);
         self.reach(index + 1);
-        (self.seen[index], self.sent[index], self.rest[index]) = (0, 0, 0);
+        (self.seen[index], self.sent[index], self.next[index]) = (0, 0, 0);
         self.known[index] = Known {
             measured,
             ..Known::default()
         };
     }
 
+    /// Keeps times that are long over from looking like the future once the clock starts over.
+    fn catch_up(&mut self, now: u32) {
+        for next in &mut self.next {
+            if now.wrapping_sub(*next) as i32 > 0 {
+                *next = now;
+            }
+        }
+    }
+
     /// Finds every player of whom there is something newer and who need not wait.
     fn look(&self, generations: &[u32], now: u32, found: &mut Vec<u16>) {
         const BLOCK: usize = 64;
-        let lists = self.seen.chunks(BLOCK).zip(self.sent.chunks(BLOCK));
-        let lists = lists.zip(self.rest.chunks(BLOCK));
+        let lists = self.seen.chunks(BLOCK).zip(self.next.chunks(BLOCK));
         for (block, (lists, generations)) in lists.zip(generations.chunks(BLOCK)).enumerate() {
-            let ((seen, sent), rest) = lists;
-            let mut hits = [false; BLOCK];
-            let mut any = false;
-            let entries = seen.iter().zip(sent).zip(rest).zip(generations);
-            for (hit, (((seen, sent), rest), generation)) in hits.iter_mut().zip(entries) {
-                let rested = now.wrapping_sub(*sent) >= u32::from(*rest);
-                *hit = (seen < generation) & rested;
+            let (seen, next) = lists;
+            let mut hits = [0u32; BLOCK];
+            let mut any = 0;
+            let entries = seen.iter().zip(next).zip(generations);
+            for (hit, ((seen, next), generation)) in hits.iter_mut().zip(entries) {
+                // Time starts over, so what counts is which way the difference goes.
+                let rested = now.wrapping_sub(*next) as i32 >= 0;
+                *hit = u32::from((seen < generation) & (rested | (*seen == 0)));
                 any |= *hit;
             }
-            if any {
-                let hits = hits.iter().enumerate().filter(|(_, hit)| **hit);
+            if any != 0 {
+                let hits = hits.iter().enumerate().filter(|(_, hit)| **hit != 0);
                 found.extend(hits.map(|(index, _)| (block * BLOCK + index) as u16));
             }
         }
@@ -159,6 +177,7 @@ pub(super) struct Movement {
     delta_messages: [OnceLock<(u8, Vec<u8>)>; 4],
     /// The client's last full pose with its sequence, which its deltas refer to.
     uplink: Option<(u8, Vec<u8>)>,
+    uplink_at: Instant,
     last_nack: Option<Instant>,
 }
 
@@ -180,6 +199,7 @@ impl Movement {
             keyframe_messages: Default::default(),
             delta_messages: Default::default(),
             uplink: None,
+            uplink_at: now,
             last_nack: None,
         }
     }
@@ -336,7 +356,7 @@ impl Round<'_> {
         // Nobody gets their own pose.
         view.seen[usize::from(receiver)] = u32::MAX;
         for sender in &self.full {
-            view.rest[usize::from(*sender)] = 0;
+            view.next[usize::from(*sender)] = self.now;
         }
         scratch.due.clear();
         view.look(&self.generations, self.now, &mut scratch.due);
@@ -372,8 +392,9 @@ impl Round<'_> {
             };
             let passed = self.now.wrapping_sub(view.sent[index]);
             // Zero: it has not got any yet, or asked for another one.
-            if view.rest[index] > 0 && passed < wait {
-                view.rest[index] = wait.min(passed + DISTANCE_HOLDS) as u16;
+            if view.seen[index] > 0 && passed < wait {
+                let left = (wait - passed).min(DISTANCE_HOLDS);
+                view.next[index] = self.now.wrapping_add(left);
                 continue;
             }
             let base = known.quality.filter(|_| !full);
@@ -381,7 +402,7 @@ impl Round<'_> {
             let ((channel, message), seen) = movement.message(sender, quality, base, c);
             view.seen[index] = seen;
             view.sent[index] = self.now;
-            view.rest[index] = wait.clamp(1, DISTANCE_HOLDS) as u16;
+            view.next[index] = self.now.wrapping_add(wait.min(DISTANCE_HOLDS));
             view.known[index] = Known {
                 keyframe: movement.keyframe_generation,
                 quality: Some(quality),
@@ -492,6 +513,7 @@ impl Server {
         };
         if let Some(movement) = self.avatars.movements.get_mut(&from) {
             movement.uplink = Some((sequence, pose.payload.clone()));
+            movement.uplink_at = Instant::now();
         }
         self.move_player(from, sequence, pose);
     }
@@ -525,7 +547,8 @@ impl Server {
         if header & 3 != AvatarQuality::High as u8 {
             return Ok(());
         }
-        let known = movement.uplink.as_ref();
+        let fresh = movement.uplink_at.elapsed() < UPLINK_KEYFRAME_LASTS;
+        let known = movement.uplink.as_ref().filter(|_| fresh);
         let Some((_, before)) = known.filter(|(sequence, _)| *sequence == keyframe) else {
             let now = Instant::now();
             let recent = |at: Instant| now.duration_since(at) < NACK_INTERVAL;
@@ -590,6 +613,7 @@ impl Server {
             movements,
             views,
             started,
+            next_catch_up,
             ratio,
             ..
         } = &mut self.avatars;
@@ -613,6 +637,10 @@ impl Server {
             config: &self.config,
             bundling: bundling(&self.config, *ratio),
         };
+        if now >= *next_catch_up {
+            *next_catch_up = now + CATCH_UP_INTERVAL;
+            views.iter_mut().for_each(|view| view.catch_up(round.now));
+        }
         let mut views: Vec<Option<&mut View>> = views.iter_mut().map(Some).collect();
         let work = |id: u16| {
             round.players.get(usize::from(id))?.as_ref()?;
@@ -804,6 +832,35 @@ mod tests {
         server.handle_delta(bob, &request).unwrap();
         let again = poses(&mut server, bob, start + TICK);
         assert_eq!(again[0].0, PLAYER_AVATAR_HIGH_CHANNEL);
+    }
+
+    #[test]
+    fn a_delta_to_a_lost_keyframe_is_not_applied_to_the_one_256_poses_before() {
+        let (mut server, alice, _) = crowd();
+        server.handle_pose(alice, &pose(1, 1.0), false);
+        // Sequences have come round, and the new keyframe with the same one was lost.
+        server.avatars.movements.get_mut(&2).unwrap().uplink_at -= Duration::from_secs(13);
+        drain_outbox(&server);
+        let change = delta::build(&at(50.0), &at(51.0), AvatarQuality::High).unwrap();
+        let message = [&[3, 2, 1][..], &change].concat();
+        server.handle_delta(alice, &message).unwrap();
+        assert_eq!(server.peers[&alice].position, Some([1.0, 0.0, 0.0]));
+        let asked = sent_on(&server, alice, DELTA_AVATAR_CHANNEL);
+        assert_eq!(asked, [[DELTA_UPLINK_KEYFRAME_REQUEST]]);
+    }
+
+    #[test]
+    fn poses_arrive_after_days_without_any() {
+        let (mut server, alice, bob) = crowd();
+        let mut now = Instant::now();
+        poses(&mut server, bob, now);
+        // Longer than half of what the clock for poses can hold.
+        for _ in 0..3 * 24 {
+            now += Duration::from_secs(3600);
+            assert!(poses(&mut server, bob, now).is_empty());
+        }
+        server.handle_pose(alice, &pose(1, 1.0), false);
+        assert_eq!(poses(&mut server, bob, now + TICK).len(), 1);
     }
 
     #[test]
