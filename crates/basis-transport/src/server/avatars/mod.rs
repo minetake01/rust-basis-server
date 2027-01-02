@@ -37,17 +37,81 @@ const TICK: Duration = Duration::from_millis(12);
 /// How many pairs of players to look at it takes to be worth waking another thread.
 const PAIRS_PER_THREAD: usize = 4000;
 
-/// What one receiver has got of a player's poses.
-#[derive(Clone, Default)]
-struct Delivery {
+/// For how long the distance between two players is taken to stay the same, as in [`Round::now`].
+const DISTANCE_HOLDS: u32 = 500;
+
+/// What a receiver can build on, and how far its distance to the player counts.
+#[derive(Clone, Copy, Default)]
+struct Known {
+    /// The keyframe it got last: its generation and quality.
+    keyframe: u32,
+    quality: Option<AvatarQuality>,
     /// Whether the distance to the player counts yet. C# measures distances now and then, so what
     /// a receiver gets first is always the smallest version.
     measured: bool,
-    seen: u64,
-    /// In microseconds, see [`Round::now`]; zero for never.
-    sent: u64,
-    /// The keyframe deltas for this receiver can build on: its generation and quality.
-    keyframe: Option<(u64, AvatarQuality)>,
+}
+
+/// What each receiver has got of a player's poses, by its id; ids are given out from zero on. There
+/// is an entry for each pair of players, and all are looked at many times a second. What that takes
+/// lies in lists of its own, which the processor can go through many at a time.
+#[derive(Default)]
+struct Deliveries {
+    /// The latest generation it has got.
+    seen: Vec<u32>,
+    /// When, see [`Round::now`].
+    sent: Vec<u32>,
+    /// How long after `sent` to look again, at the earliest. Zero: at once.
+    rest: Vec<u16>,
+    known: Vec<Known>,
+}
+
+impl Deliveries {
+    /// Makes room for ids below `count`.
+    fn reach(&mut self, count: usize) {
+        if count > self.seen.len() {
+            self.seen.resize(count, 0);
+            self.sent.resize(count, 0);
+            self.rest.resize(count, 0);
+            self.known.resize(count, Known::default());
+        }
+    }
+
+    /// As if this receiver had got nothing yet.
+    fn reset(&mut self, receiver: u16, measured: bool) {
+        let index = usize::from(receiver);
+        self.reach(index + 1);
+        (self.seen[index], self.sent[index], self.rest[index]) = (0, 0, 0);
+        self.known[index] = Known {
+            measured,
+            ..Known::default()
+        };
+    }
+
+    /// Gives `found` everybody who lacks this generation and need not wait. Says whether somebody
+    /// else lacks it.
+    fn look(&self, generation: u32, now: u32, mut found: impl FnMut(usize)) -> bool {
+        const BLOCK: usize = 64;
+        let mut others = false;
+        let lists = self.seen.chunks(BLOCK).zip(self.sent.chunks(BLOCK));
+        for (block, ((seen, sent), rest)) in lists.zip(self.rest.chunks(BLOCK)).enumerate() {
+            let mut hits = [false; BLOCK];
+            let (mut any, mut waiting) = (false, false);
+            let entries = seen.iter().zip(sent).zip(rest);
+            for (hit, ((seen, sent), rest)) in hits.iter_mut().zip(entries) {
+                let lacks = *seen < generation;
+                let rested = now.wrapping_sub(*sent) >= u32::from(*rest);
+                *hit = lacks & rested;
+                any |= lacks & rested;
+                waiting |= lacks & !rested;
+            }
+            others |= waiting;
+            if any {
+                let hits = hits.iter().enumerate().filter(|(_, hit)| **hit);
+                hits.for_each(|(index, _)| found(block * BLOCK + index));
+            }
+        }
+        others
+    }
 }
 
 /// The poses of one player.
@@ -56,19 +120,18 @@ pub(super) struct Movement {
     last_received: u8,
     sequence: u8,
     /// Counts poses, starting at 1.
-    generation: u64,
+    generation: u32,
     keyframe: Pose,
     keyframe_sequence: u8,
-    keyframe_generation: u64,
+    keyframe_generation: u32,
     keyframe_at: Instant,
     small_deltas: u32,
     stretch: u32,
     /// Channels and encoded messages of the current keyframe and pose, by quality.
     keyframe_messages: [Option<(u8, Vec<u8>)>; 4],
     delta_messages: [Option<(u8, Vec<u8>)>; 4],
-    /// By the id of the receiver. Ids are given out from zero on.
-    deliveries: Vec<Delivery>,
-    /// When a receiver is due for the current pose; `None` if everyone has it.
+    deliveries: Deliveries,
+    /// When to look who is due for the current pose; `None` if everyone has it.
     due: Option<Instant>,
     /// The client's last full pose with its sequence, which its deltas refer to.
     uplink: Option<(u8, Vec<u8>)>,
@@ -91,7 +154,7 @@ impl Movement {
             stretch: 0,
             keyframe_messages: Default::default(),
             delta_messages: Default::default(),
-            deliveries: Vec::new(),
+            deliveries: Deliveries::default(),
             due: Some(now),
             uplink: None,
             last_nack: None,
@@ -162,9 +225,9 @@ impl Movement {
         &mut self,
         sender: u16,
         quality: AvatarQuality,
-        known: Option<(u64, AvatarQuality)>,
+        known: Option<(u32, AvatarQuality)>,
         c: &ServerConfig,
-    ) -> (bool, u64) {
+    ) -> (bool, u32) {
         let index = quality as usize;
         if self.generation != self.keyframe_generation
             && known == Some((self.keyframe_generation, quality))
@@ -199,30 +262,36 @@ impl Movement {
         messages[quality as usize].as_ref()
     }
 
-    /// Who is due for a pose of this player now. Looks at every pair of players many times a second.
+    /// Who is due for a pose of this player now.
     fn share(&mut self, sender: u16, origin: Option<[f32; 3]>, round: &Round<'_>) -> Vec<Pending> {
-        let (now, c) = (round.now, round.config);
+        let c = round.config;
         let full = round.full_quality.contains(&sender);
         let generation = self.generation;
-        let shortest = interval_at(0.0, c);
-        let shortest = microseconds(shortest, c);
-        let (mut out, mut due) = (Vec::new(), u64::MAX);
-        for (index, &(receiver, position)) in round.receivers.iter().enumerate() {
-            let delivery = self.delivery(receiver);
-            if delivery.seen >= generation || receiver == sender {
+        self.deliveries.reach(round.places.len());
+        // Nobody gets their own pose.
+        self.deliveries.seen[usize::from(sender)] = u32::MAX;
+        if full {
+            self.deliveries.rest.fill(0);
+        }
+        let mut due = Vec::new();
+        let found = |receiver| due.push(receiver);
+        let mut waiting = self.deliveries.look(generation, round.now, found);
+        let mut out = Vec::with_capacity(due.len());
+        for receiver in due {
+            let place = round.places.get(receiver).copied().flatten();
+            let Some(index) = place.map(|place| place as usize) else {
+                // Nobody has this id now. Whoever gets it starts anew.
+                self.deliveries.seen[receiver] = u32::MAX;
+                continue;
+            };
+            let (id, position) = round.receivers[index];
+            if round.p2p.is_offloaded(sender, id) {
                 continue;
             }
-            let at_once = full || !delivery.measured || delivery.sent == 0;
-            if !at_once && delivery.sent + shortest > now {
-                due = due.min(delivery.sent + shortest);
-                continue;
-            }
-            if round.p2p.is_offloaded(sender, receiver) {
-                continue;
-            }
+            let known = self.deliveries.known[receiver];
             let (quality, interval, wait) = if full {
                 (AvatarQuality::High, 0, 0)
-            } else if !delivery.measured {
+            } else if !known.measured {
                 (AvatarQuality::VeryLow, 0, 0)
             } else {
                 let meters = match (origin, position) {
@@ -230,24 +299,27 @@ impl Movement {
                     _ => 0.0,
                 };
                 let interval = interval_at(meters, c);
-                let wait = microseconds(interval, c);
-                if delivery.sent > 0 && delivery.sent + wait > now {
-                    due = due.min(delivery.sent + wait);
-                    continue;
-                }
-                (quality_at(meters, c), interval, wait)
+                (quality_at(meters, c), interval, duration(interval, c))
             };
-            let known = delivery.keyframe.filter(|_| !full);
-            let (delta, seen) = self.encode(sender, quality, known, c);
-            *self.delivery(receiver) = Delivery {
-                measured: true,
-                seen,
-                sent: now,
-                keyframe: Some((self.keyframe_generation, quality)),
-            };
-            if seen < generation {
-                due = due.min(now + wait);
+            let passed = round.now.wrapping_sub(self.deliveries.sent[receiver]);
+            // Zero: it has not got any yet, or asked for another one.
+            if self.deliveries.rest[receiver] > 0 && passed < wait {
+                self.deliveries.rest[receiver] = wait.min(passed + DISTANCE_HOLDS) as u16;
+                waiting = true;
+                continue;
             }
+            let base = known.quality.filter(|_| !full);
+            let base = base.map(|quality| (known.keyframe, quality));
+            let (delta, seen) = self.encode(sender, quality, base, c);
+            self.deliveries.seen[receiver] = seen;
+            self.deliveries.sent[receiver] = round.now;
+            self.deliveries.rest[receiver] = wait.clamp(1, DISTANCE_HOLDS) as u16;
+            self.deliveries.known[receiver] = Known {
+                keyframe: self.keyframe_generation,
+                quality: Some(quality),
+                measured: true,
+            };
+            waiting |= seen < generation;
             out.push(Pending {
                 receiver: index,
                 delta,
@@ -255,27 +327,17 @@ impl Movement {
                 interval,
             });
         }
-        let after = |due: u64| round.at + Duration::from_micros(due - now);
-        self.due = (due < u64::MAX).then(|| after(due));
+        self.due = waiting.then_some(round.at);
         out
     }
 
-    fn delivery(&mut self, receiver: u16) -> &mut Delivery {
-        let index = usize::from(receiver);
-        if index >= self.deliveries.len() {
-            self.deliveries.resize(index + 1, Delivery::default());
-        }
-        &mut self.deliveries[index]
-    }
-
     pub(super) fn forget(&mut self, receiver: u16) {
-        if let Some(delivery) = self.deliveries.get_mut(usize::from(receiver)) {
-            *delivery = Delivery::default();
-        }
+        self.deliveries.reset(receiver, false);
     }
 
     /// Somebody new needs the pose even if the player stands still.
-    pub(super) fn show_to_newcomer(&mut self) {
+    pub(super) fn show_to_newcomer(&mut self, newcomer: u16) {
+        self.forget(newcomer);
         self.due = Some(Instant::now());
     }
 }
@@ -293,10 +355,12 @@ struct Pending {
 /// What it takes to tell who is due.
 struct Round<'a> {
     at: Instant,
-    /// The same in microseconds, as comparing those is quick.
-    now: u64,
+    /// The same in units of 0.1 ms, which starts over after some days. Only differences count.
+    now: u32,
     /// Everybody, and where they are.
     receivers: Vec<(u16, Option<[f32; 3]>)>,
+    /// Where each id is in `receivers`.
+    places: Vec<Option<u32>>,
     full_quality: &'a HashSet<u16>,
     p2p: &'a basis_p2p::Broker,
     config: &'a ServerConfig,
@@ -350,9 +414,10 @@ fn interval_at(meters: f32, c: &ServerConfig) -> u8 {
     encode_avatar_interval(interval as i32, c.reduction_interval)
 }
 
-/// How many microseconds this byte stands for.
-fn microseconds(interval: u8, c: &ServerConfig) -> u64 {
-    decode_avatar_interval(interval, c.reduction_interval).max(0) as u64 * 1000
+/// How long this byte stands for, in the units of [`Round::now`]. At most some seconds.
+fn duration(interval: u8, c: &ServerConfig) -> u32 {
+    let milliseconds = decode_avatar_interval(interval, c.reduction_interval);
+    milliseconds.clamp(0, i32::from(u16::MAX) / 10) as u32 * 10
 }
 
 impl Server {
@@ -378,11 +443,9 @@ impl Server {
             if header == DELTA_KEYFRAME_REQUEST {
                 if let Ok(sender) = r.get_u16() {
                     if let Some(movement) = self.avatars.movements.get_mut(&sender) {
-                        let delivery = movement.delivery(from);
-                        *delivery = Delivery {
-                            measured: delivery.measured,
-                            ..Default::default()
-                        };
+                        let known = movement.deliveries.known.get(usize::from(from));
+                        let measured = known.is_some_and(|known| known.measured);
+                        movement.deliveries.reset(from, measured);
                         movement.due = Some(Instant::now());
                     }
                 }
@@ -455,11 +518,18 @@ impl Server {
         }
         self.avatars.next_poses = now + TICK;
         let here = self.peers.values().filter(|peer| peer.authenticated);
+        let receivers: Vec<_> = here.map(|peer| (peer.id, peer.position)).collect();
+        let most = receivers.iter().map(|(id, _)| usize::from(*id) + 1).max();
+        let mut places = vec![None; most.unwrap_or(0)];
+        for (index, (id, _)) in receivers.iter().enumerate() {
+            places[usize::from(*id)] = Some(index as u32);
+        }
         let since = now.duration_since(self.avatars.started);
         let round = Round {
             at: now,
-            now: since.as_micros() as u64 + 1,
-            receivers: here.map(|peer| (peer.id, peer.position)).collect(),
+            now: (since.as_micros() / 100) as u32,
+            receivers,
+            places,
             full_quality: &self.full_quality,
             p2p: &self.p2p,
             config: &self.config,
@@ -602,7 +672,7 @@ mod tests {
         let (mut server, alice, bob) = strangers();
         for movement in server.avatars.movements.values_mut() {
             for other in [2, 3] {
-                movement.delivery(other).measured = true;
+                movement.deliveries.reset(other, true);
             }
         }
         (server, alice, bob)
@@ -651,7 +721,7 @@ mod tests {
         assert_eq!(first[0].0, PLAYER_AVATAR_VERY_LOW_CHANNEL);
         let movement = server.avatars.movements.get_mut(&2).unwrap();
         movement.forget(3);
-        movement.show_to_newcomer();
+        movement.show_to_newcomer(3);
         let again = poses(&mut server, bob, start + TICK);
         assert_eq!(again[0].0, PLAYER_AVATAR_VERY_LOW_CHANNEL);
     }

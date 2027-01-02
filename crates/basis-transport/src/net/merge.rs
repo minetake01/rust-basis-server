@@ -22,7 +22,13 @@ impl Merge {
     }
 
     /// Adds a packet of connection `number`. `send` gets what does not fit in `largest` bytes with it.
-    pub fn add(&mut self, part: &Part<'_>, number: u8, largest: usize, send: impl Fn(&[u8])) {
+    pub fn add(
+        &mut self,
+        part: &Part<'_>,
+        number: u8,
+        largest: usize,
+        send: &mut impl FnMut(&[u8]),
+    ) {
         let (tag, content) = match *part {
             Part::Message(channel, content) => (channel, content),
             Part::Packet(packet) => (WHOLE_PACKET, packet),
@@ -38,14 +44,14 @@ impl Merge {
             }
             Part::Packet(packet) if alone => {
                 // It has its place in a sequence, so what came before goes first.
-                self.send(number, &send);
+                self.send(number, send);
                 send(packet);
                 return;
             }
             _ => {}
         }
         if self.data.len() + size > largest {
-            self.send(number, &send);
+            self.send(number, send);
         }
         if self.data.is_empty() {
             self.data.push(packet::head(packet::COMPACT_MERGED, number));
@@ -63,7 +69,7 @@ impl Merge {
     }
 
     /// Sends what there is. A single packet goes out as it is.
-    pub fn send(&mut self, number: u8, send: impl Fn(&[u8])) {
+    pub fn send(&mut self, number: u8, send: &mut impl FnMut(&[u8])) {
         if self.count > 1 {
             send(&self.data);
         } else if self.count == 1 {
@@ -86,24 +92,23 @@ impl Merge {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
 
     /// The packets that go out when these are added.
     fn sent(parts: &[Part<'_>], largest: usize) -> Vec<Vec<u8>> {
-        let out = RefCell::new(Vec::new());
-        let send = |data: &[u8]| {
+        let mut out = Vec::new();
+        let mut send = |data: &[u8]| {
             assert!(data.len() <= largest);
-            out.borrow_mut().push(data.to_vec());
+            out.push(data.to_vec());
         };
         let mut merge = Merge::default();
         for part in parts {
-            merge.add(part, 2, largest, send);
+            merge.add(part, 2, largest, &mut send);
         }
-        assert_eq!(merge.since().is_some(), !merge.data.is_empty());
-        merge.send(2, send);
+        assert_eq!(merge.since().is_none(), merge.data.is_empty());
+        merge.send(2, &mut send);
         assert!(merge.since().is_none());
-        merge.send(2, send);
-        out.into_inner()
+        merge.send(2, &mut send);
+        out
     }
 
     #[test]

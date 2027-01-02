@@ -57,6 +57,8 @@ use peers::{Content, Limit, Peer};
 const RX_BUFFER_BYTES: usize = 65535;
 /// C# `NetworkIntervalPoll`: how often resends, pings and timeouts are looked at.
 const UPDATE_INTERVAL: Duration = Duration::from_millis(15);
+/// For how long to do nothing but handle datagrams.
+const LONGEST_BURST: Duration = Duration::from_millis(1);
 
 fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
     let dx = a[0] - b[0];
@@ -320,9 +322,11 @@ impl Server {
             if let Some(flush) = self.net.flush(before_receive) {
                 until = until.min(flush);
             }
-            let received = inbound.next(until.duration_since(before_receive));
+            let mut received = inbound.next(until.duration_since(before_receive))?;
             let after_receive = Instant::now();
-            if let Some((mut datagram, addr)) = received? {
+            // Nothing above has to be looked at after every single datagram.
+            let until = until.min(after_receive + LONGEST_BURST);
+            while let Some((mut datagram, addr)) = received {
                 self.status
                     .counters
                     .rx_packets
@@ -336,6 +340,10 @@ impl Server {
                         debug!("packet from {addr} rejected: {e}");
                     }
                 }
+                if Instant::now() >= until {
+                    break;
+                }
+                received = inbound.next(Duration::ZERO)?;
             }
             let finished = Instant::now();
             self.telemetry.record_iteration(

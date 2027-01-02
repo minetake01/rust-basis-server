@@ -18,7 +18,7 @@ use basis_crypto::PacketCipher;
 use basis_logging::{debug, info, warn};
 use basis_status::Status;
 use basis_wire::{Reader, WireResult};
-use rayon::iter::{IndexedParallelIterator, IntoParallelIterator, ParallelIterator};
+use rayon::iter::{IntoParallelIterator, ParallelIterator};
 use std::collections::HashMap;
 use std::io;
 use std::net::{SocketAddr, UdpSocket};
@@ -35,7 +35,7 @@ const CLOSING_INTERVAL: Duration = Duration::from_millis(300);
 /// How often to look for packets that have waited long enough.
 const FLUSH_INTERVAL: Duration = Duration::from_millis(1);
 /// How many clients it takes to be worth waking another thread.
-const CLIENTS_PER_THREAD: usize = 32;
+const CLIENTS_PER_THREAD: usize = 64;
 /// LiteNetLib's `SocketBufferSize`. The system may give less.
 const SOCKET_BUFFER_BYTES: usize = 32 * 1024 * 1024;
 
@@ -83,11 +83,9 @@ impl Connection {
 
     /// Sends a packet together with others that come soon. Not for what the transport itself has to
     /// say, as LiteNetLib expects that in packets of its own.
-    fn post(&mut self, part: &Part<'_>, hold: Duration, wire: &Wire) {
-        let (number, largest) = (self.number, self.path.size());
-        let send = |data: &[u8]| {
-            wire.send(data, self.address);
-        };
+    fn post(&mut self, part: &Part<'_>, hold: Duration, out: &mut impl Out) {
+        let (number, largest, to) = (self.number, self.path.size(), self.address);
+        let send = &mut |data: &[u8]| out.put(data, to);
         self.merge.add(part, number, largest, send);
         if hold.is_zero() {
             self.merge.send(number, send);
@@ -95,11 +93,17 @@ impl Connection {
     }
 
     /// What [`Transport::update`] does for one client.
-    fn update(&mut self, now: Instant, interval: Duration, hold: Duration, wire: &Wire) -> u64 {
+    fn update(
+        &mut self,
+        now: Instant,
+        interval: Duration,
+        hold: Duration,
+        out: &mut Batch<'_>,
+    ) -> u64 {
         if let Some(sequence) = self.round_trip.tick(now, interval) {
             let mut ping = vec![packet::head(packet::PING, self.number)];
             ping.extend_from_slice(&sequence.to_le_bytes());
-            wire.send(&ping, self.address);
+            out.put(&ping, self.address);
             self.fragments.drop_stale(now);
         }
         if let Some(size) = self.path.probe(now, self.sealing()) {
@@ -108,7 +112,7 @@ impl Connection {
             let stated = (size as u32).to_le_bytes();
             probe[1..5].copy_from_slice(&stated);
             probe[size - 4..].copy_from_slice(&stated);
-            if !wire.send(&probe, self.address) {
+            if !out.wire.send(&probe, self.address) {
                 self.path.give_up();
             }
         }
@@ -118,15 +122,14 @@ impl Connection {
             .flat_map(|sender| sender.resend(now, delay))
             .collect();
         for packet in &again {
-            self.post(&Part::Packet(packet), hold, wire);
+            self.post(&Part::Packet(packet), hold, out);
         }
         again.len() as u64
     }
 
-    fn flush(&mut self, wire: &Wire) {
-        self.merge.send(self.number, |data| {
-            wire.send(data, self.address);
-        });
+    fn flush(&mut self, out: &mut impl Out) {
+        let to = self.address;
+        self.merge.send(self.number, &mut |data| out.put(data, to));
     }
 
     /// What the client's encryption adds to its answer to a probe.
@@ -214,24 +217,37 @@ pub struct Message {
 }
 
 /// Does this for each client, for many of them at the same time.
-fn for_each<T: Send, R: Send>(jobs: Vec<T>, run: impl Fn(T) -> R + Sync + Send) -> Vec<R> {
+fn for_each<T: Send, R: Send>(
+    mut jobs: Vec<T>,
+    wire: &Wire,
+    run: impl Fn(T, &mut Batch<'_>) -> R + Sync,
+) -> Vec<R> {
+    let some = |jobs: Vec<T>| -> Vec<R> {
+        let mut out = Batch::new(wire);
+        let done = jobs.into_iter().map(|job| run(job, &mut out)).collect();
+        out.send();
+        done
+    };
     if jobs.len() < 2 * CLIENTS_PER_THREAD {
-        return jobs.into_iter().map(run).collect();
+        return some(jobs);
     }
-    let jobs = jobs.into_par_iter().with_min_len(CLIENTS_PER_THREAD);
-    jobs.map(run).collect()
+    let mut parts = Vec::new();
+    while !jobs.is_empty() {
+        parts.push(jobs.split_off(jobs.len().saturating_sub(CLIENTS_PER_THREAD)));
+    }
+    parts.into_par_iter().flat_map_iter(some).collect()
 }
 
 /// The way to one client, see [`Transport::serve`].
-pub struct Outlet<'a> {
+pub struct Outlet<'a, 'b> {
     connection: &'a mut Connection,
-    wire: &'a Wire,
+    out: &'a mut Batch<'b>,
     hold: Duration,
     /// Channel and size of each message, if somebody wants to know.
     sent: Option<Vec<(u8, usize)>>,
 }
 
-impl Outlet<'_> {
+impl Outlet<'_, '_> {
     /// Largest packet that gets through, as far as is known.
     pub fn largest_packet(&self) -> usize {
         self.connection.path.size()
@@ -243,7 +259,65 @@ impl Outlet<'_> {
             sent.push((channel, payload.len()));
         }
         let message = Part::Message(channel, payload);
-        self.connection.post(&message, self.hold, self.wire);
+        self.connection.post(&message, self.hold, self.out);
+    }
+}
+
+/// Takes packets to be sent.
+trait Out {
+    fn put(&mut self, data: &[u8], to: SocketAddr);
+}
+
+/// At once.
+impl Out for &Wire {
+    fn put(&mut self, data: &[u8], to: SocketAddr) {
+        self.send(data, to);
+    }
+}
+
+/// Many packets for the system to send with one call, where it can do that.
+struct Batch<'a> {
+    wire: &'a Wire,
+    data: Vec<u8>,
+    /// Where each packet ends in `data`, and where it goes.
+    packets: Vec<(usize, SocketAddr)>,
+}
+
+impl<'a> Batch<'a> {
+    /// Most packets in one call.
+    const MOST: usize = 64;
+
+    fn new(wire: &'a Wire) -> Self {
+        Self {
+            wire,
+            data: Vec::new(),
+            packets: Vec::new(),
+        }
+    }
+
+    fn send(&mut self) {
+        let mut start = 0;
+        let packets = self.packets.drain(..).map(|(end, to)| {
+            let data = &self.data[start..end];
+            start = end;
+            (data, to)
+        });
+        self.wire.send_all(&packets.collect::<Vec<_>>());
+        self.data.clear();
+    }
+}
+
+impl Out for Batch<'_> {
+    fn put(&mut self, data: &[u8], to: SocketAddr) {
+        if !cfg!(all(target_os = "linux", not(test))) {
+            self.wire.send(data, to);
+            return;
+        }
+        self.data.extend_from_slice(data);
+        self.packets.push((self.data.len(), to));
+        if self.packets.len() == Self::MOST {
+            self.send();
+        }
     }
 }
 
@@ -288,13 +362,71 @@ impl Wire {
         }
         sent.is_ok()
     }
+
+    #[cfg(not(target_os = "linux"))]
+    fn send_all(&self, packets: &[(&[u8], SocketAddr)]) {
+        for (data, to) in packets {
+            self.send(data, *to);
+        }
+    }
+
+    /// At most [`Batch::MOST`] packets.
+    #[cfg(target_os = "linux")]
+    fn send_all(&self, packets: &[(&[u8], SocketAddr)]) {
+        use std::os::fd::AsRawFd;
+        let counters = &self.status.counters;
+        for (socket, v6) in [(Some(&self.socket), false), (self.socket_v6.as_ref(), true)] {
+            let Some(socket) = socket else {
+                continue;
+            };
+            let mine = packets.iter().filter(|(_, to)| to.is_ipv6() == v6);
+            let (mut to, mut parts) = (Vec::new(), Vec::new());
+            for (data, address) in mine {
+                to.push(socket2::SockAddr::from(*address));
+                parts.push(libc::iovec {
+                    iov_base: data.as_ptr().cast_mut().cast(),
+                    iov_len: data.len(),
+                });
+            }
+            let headers = to.iter().zip(&mut parts).map(|(to, part)| {
+                // SAFETY: zeroes are valid, as it is numbers and pointers.
+                let mut header: libc::mmsghdr = unsafe { std::mem::zeroed() };
+                header.msg_hdr.msg_name = to.as_ptr().cast_mut().cast();
+                header.msg_hdr.msg_namelen = to.len();
+                header.msg_hdr.msg_iov = part;
+                header.msg_hdr.msg_iovlen = 1;
+                header
+            });
+            let mut headers: Vec<libc::mmsghdr> = headers.collect();
+            let mut rest = &mut headers[..];
+            while !rest.is_empty() {
+                // SAFETY: each header names an address and a packet that outlive the call, which
+                // only reads them.
+                let sent = unsafe {
+                    let count = rest.len() as libc::c_uint;
+                    libc::sendmmsg(socket.as_raw_fd(), rest.as_mut_ptr(), count, 0)
+                };
+                let mut done = usize::try_from(sent).unwrap_or(0);
+                let bytes = rest[..done].iter().map(|header| u64::from(header.msg_len));
+                counters.tx_bytes.fetch_add(bytes.sum(), Relaxed);
+                counters.tx_packets.fetch_add(done as u64, Relaxed);
+                if done == 0 {
+                    // The first one is what it could not send.
+                    debug!("sending failed: {}", io::Error::last_os_error());
+                    counters.send_failures.fetch_add(1, Relaxed);
+                    done = 1;
+                }
+                rest = &mut rest[done..];
+            }
+        }
+    }
 }
 
 pub struct Transport {
     wire: Wire,
     /// How long a packet may wait for others to the same client.
     hold: Duration,
-    /// When to look again for packets that have waited long enough.
+    /// When to look for packets that have waited long enough.
     next_flush: Instant,
     connections: HashMap<u16, Connection>,
     addresses: HashMap<SocketAddr, u16>,
@@ -483,7 +615,7 @@ impl Transport {
     /// until [`Self::forget`].
     pub fn disconnect(&mut self, id: u16, payload: &[u8], c: &ServerConfig) {
         if let Some(connection) = self.connections.get_mut(&id) {
-            connection.flush(&self.wire);
+            connection.flush(&mut &self.wire);
             let (number, time) = (connection.number, connection.connect_time);
             let address = connection.address;
             self.close(address, number, time, payload, c);
@@ -756,7 +888,7 @@ impl Transport {
                     sender.acknowledge(sequence, &data[CHANNELED_HEADER..]);
                     let next = sender.send_queued(Instant::now());
                     for packet in next {
-                        connection.post(&Part::Packet(&packet), self.hold, &self.wire);
+                        connection.post(&Part::Packet(&packet), self.hold, &mut &self.wire);
                     }
                 }
                 Vec::new()
@@ -786,7 +918,7 @@ impl Transport {
         if let Some((sequence, bits)) = received.ack {
             let head = [packet::head(packet::ACK, connection.number)];
             let ack = [&head[..], &sequence.to_le_bytes(), &[lane], &bits].concat();
-            connection.post(&Part::Packet(&ack), self.hold, &self.wire);
+            connection.post(&Part::Packet(&ack), self.hold, &mut &self.wire);
         }
         messages
     }
@@ -799,8 +931,8 @@ impl Transport {
         let interval = milliseconds(c.ping_interval_ms);
         let (hold, wire) = (self.hold, &self.wire);
         let connections = self.connections.values_mut().collect();
-        let resends = for_each(connections, |connection| {
-            connection.update(now, interval, hold, wire)
+        let resends = for_each(connections, wire, |connection, out| {
+            connection.update(now, interval, hold, out)
         });
         resends.into_iter().sum()
     }
@@ -837,57 +969,57 @@ impl Transport {
     pub fn send_unreliable(&mut self, to: u16, channel: u8, payload: &[u8]) {
         if let Some(connection) = self.connections.get_mut(&to) {
             self.traffic.send(channel, payload.len());
-            connection.post(&Part::Message(channel, payload), self.hold, &self.wire);
+            let message = Part::Message(channel, payload);
+            connection.post(&message, self.hold, &mut &self.wire);
         }
     }
 
-    /// Sends what has waited long enough. Returns when to do so again, if anything is left.
+    /// Sends what has waited long enough. Returns when to look again, if anybody is there.
     pub fn flush(&mut self, now: Instant) -> Option<Instant> {
         if self.hold.is_zero() || self.connections.is_empty() {
             return None;
         }
-        if now < self.next_flush {
-            return Some(self.next_flush);
-        }
-        let (hold, wire, mut next) = (self.hold, &self.wire, None::<Instant>);
-        let mut due = Vec::new();
-        for connection in self.connections.values_mut() {
-            let Some(at) = connection.merge.since().map(|since| since + hold) else {
-                continue;
+        if now >= self.next_flush {
+            let (hold, mut next) = (self.hold, now + self.hold);
+            let waited = |connection: &&mut Connection| {
+                let Some(since) = connection.merge.since() else {
+                    return false;
+                };
+                let over = since + hold <= now;
+                if !over {
+                    next = next.min(since + hold);
+                }
+                over
             };
-            if at <= now {
-                due.push(connection);
-            } else {
-                next = Some(next.map_or(at, |next| next.min(at)));
-            }
+            let due = self.connections.values_mut().filter(waited).collect();
+            for_each(due, &self.wire, |connection, out| connection.flush(out));
+            // A little later more of them can go at once.
+            self.next_flush = next.max(now + FLUSH_INTERVAL);
         }
-        for_each(due, |connection| connection.flush(wire));
-        self.next_flush = now + FLUSH_INTERVAL;
-        // A little later more of them can go at once.
-        next.map(|next| next.max(self.next_flush))
+        Some(self.next_flush)
     }
 
     /// Lets `serve` send to each of these clients, to many of them at the same time.
     pub fn serve<T: Send, R: Send>(
         &mut self,
         mut work: HashMap<u16, T>,
-        serve: impl Fn(T, &mut Outlet<'_>) -> R + Sync,
+        serve: impl Fn(T, &mut Outlet<'_, '_>) -> R + Sync,
     ) -> Vec<R> {
         let (hold, wire, recording) = (self.hold, &self.wire, self.traffic.recording);
         let connections = self.connections.iter_mut();
         let jobs: Vec<(T, &mut Connection)> = connections
             .filter_map(|(id, connection)| Some((work.remove(id)?, connection)))
             .collect();
-        let run = |(work, connection): (T, &mut Connection)| {
+        let run = |(work, connection): (T, &mut Connection), out: &mut Batch<'_>| {
             let mut outlet = Outlet {
                 connection,
-                wire,
+                out,
                 hold,
                 sent: recording.then(Vec::new),
             };
             (serve(work, &mut outlet), outlet.sent)
         };
-        let done = for_each(jobs, run);
+        let done = for_each(jobs, wire, run);
         let count = |(result, sent): (R, Option<Vec<(u8, usize)>>)| {
             for (channel, bytes) in sent.into_iter().flatten() {
                 self.traffic.send(channel, bytes);
@@ -936,7 +1068,7 @@ impl Transport {
             }
         }
         for packet in sender.send_queued(Instant::now()) {
-            connection.post(&Part::Packet(&packet), self.hold, &self.wire);
+            connection.post(&Part::Packet(&packet), self.hold, &mut &self.wire);
         }
         Ok(())
     }

@@ -3,13 +3,11 @@
 //! A read timeout on the socket would be simpler, but Windows throws away the datagram that
 //! arrives while a receive is timing out.
 
+use std::collections::VecDeque;
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
-#[cfg(not(feature = "virtual-time"))]
-use std::sync::mpsc::RecvTimeoutError;
-use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -19,8 +17,76 @@ const MAX_DATAGRAM: usize = 65536;
 
 type Datagram = (Vec<u8>, SocketAddr);
 
+/// What the readers have for the server. It takes all there is at once, and is only woken if it
+/// waits: with many players, to hand over datagrams one by one takes longer than to read them.
+#[derive(Default)]
+struct Queue {
+    state: Mutex<State>,
+    arrived: Condvar,
+    room: Condvar,
+}
+
+#[derive(Default)]
+struct State {
+    datagrams: Vec<Datagram>,
+    failed: Option<io::Error>,
+    /// The server waits for `arrived`.
+    waits: bool,
+    closed: bool,
+}
+
+impl Queue {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// `false` if nobody wants any more.
+    fn push(&self, more: &mut Vec<Datagram>, failed: Option<io::Error>) -> bool {
+        let state = self.lock();
+        let full = |state: &mut State| state.datagrams.len() >= READ_AHEAD && !state.closed;
+        let state = self.room.wait_while(state, full);
+        let mut state = state.unwrap_or_else(|e| e.into_inner());
+        state.datagrams.append(more);
+        let goes_on = failed.is_none() && !state.closed;
+        state.failed = state.failed.take().or(failed);
+        if state.waits {
+            self.arrived.notify_one();
+        }
+        goes_on
+    }
+
+    /// All there is, as soon as there is something. Without a `timeout` it waits as long as it takes.
+    fn take(&self, timeout: Option<Duration>) -> io::Result<Vec<Datagram>> {
+        let mut state = self.lock();
+        let nothing = |state: &mut State| state.datagrams.is_empty() && state.failed.is_none();
+        if nothing(&mut state) && timeout != Some(Duration::ZERO) {
+            state.waits = true;
+            state = match timeout {
+                Some(timeout) => {
+                    let waited = self.arrived.wait_timeout_while(state, timeout, nothing);
+                    waited.unwrap_or_else(|e| e.into_inner()).0
+                }
+                None => {
+                    let waited = self.arrived.wait_while(state, nothing);
+                    waited.unwrap_or_else(|e| e.into_inner())
+                }
+            };
+            state.waits = false;
+        }
+        if state.datagrams.is_empty() {
+            return state.failed.take().map_or(Ok(Vec::new()), Err);
+        }
+        if state.datagrams.len() >= READ_AHEAD {
+            self.room.notify_all();
+        }
+        Ok(std::mem::take(&mut state.datagrams))
+    }
+}
+
 pub struct Inbound {
-    datagrams: Option<Receiver<io::Result<Datagram>>>,
+    queue: Arc<Queue>,
+    /// Taken from the queue, and next to be handled.
+    taken: VecDeque<Datagram>,
     stopping: Arc<AtomicBool>,
     readers: Vec<(UdpSocket, JoinHandle<()>)>,
     #[cfg(feature = "virtual-time")]
@@ -45,9 +111,9 @@ fn wake_on_time() {}
 impl Inbound {
     pub fn start(sockets: Vec<UdpSocket>) -> io::Result<Self> {
         wake_on_time();
-        let (sender, datagrams) = sync_channel(READ_AHEAD);
         let mut inbound = Self {
-            datagrams: Some(datagrams),
+            queue: Arc::default(),
+            taken: VecDeque::new(),
             stopping: Arc::new(AtomicBool::new(false)),
             readers: Vec::new(),
             #[cfg(feature = "virtual-time")]
@@ -56,11 +122,11 @@ impl Inbound {
             steps: 0,
         };
         for socket in sockets {
-            let (source, sender) = (socket.try_clone()?, sender.clone());
+            let (source, queue) = (socket.try_clone()?, Arc::clone(&inbound.queue));
             let stopping = Arc::clone(&inbound.stopping);
             let reader = std::thread::Builder::new()
                 .name("udp-receive".into())
-                .spawn(move || read(&source, &sender, &stopping))?;
+                .spawn(move || read(&source, &queue, &stopping))?;
             inbound.readers.push((socket, reader));
         }
         Ok(inbound)
@@ -69,16 +135,14 @@ impl Inbound {
     /// The next datagram, or `None` if none arrives in time.
     #[cfg(not(feature = "virtual-time"))]
     pub fn next(&mut self, timeout: Duration) -> io::Result<Option<Datagram>> {
-        let Some(datagrams) = &self.datagrams else {
-            return Ok(None);
-        };
-        match datagrams.recv_timeout(timeout) {
-            Ok(received) => received.map(Some),
-            Err(RecvTimeoutError::Timeout) => Ok(None),
-            Err(RecvTimeoutError::Disconnected) => {
-                Err(io::Error::other("the receiving thread stopped"))
-            }
+        self.pull(Some(timeout))
+    }
+
+    fn pull(&mut self, timeout: Option<Duration>) -> io::Result<Option<Datagram>> {
+        if self.taken.is_empty() {
+            self.taken = self.queue.take(timeout)?.into();
         }
+        Ok(self.taken.pop_front())
     }
 }
 
@@ -114,15 +178,9 @@ mod steps {
     impl Inbound {
         /// Like the real one, except that waiting takes no time.
         pub fn next(&mut self, timeout: Duration) -> io::Result<Option<Datagram>> {
-            let stopped = || io::Error::other("the receiving thread stopped");
-            let datagrams = self.datagrams.as_ref().ok_or_else(stopped)?;
             loop {
-                let received = match &self.step {
-                    None => Some(datagrams.recv().map_err(|_| stopped())?),
-                    Some(_) => datagrams.try_recv().ok(),
-                };
-                if let Some(received) = received {
-                    let datagram = received?;
+                let wait = self.step.as_ref().map(|_| Duration::ZERO);
+                if let Some(datagram) = self.pull(wait)? {
                     let Some(step) = Step::read(&datagram) else {
                         return Ok(Some(datagram));
                     };
@@ -153,23 +211,90 @@ mod steps {
     }
 }
 
-fn read(socket: &UdpSocket, sender: &SyncSender<io::Result<Datagram>>, stopping: &AtomicBool) {
-    let mut buffer = vec![0; MAX_DATAGRAM];
+fn read(socket: &UdpSocket, queue: &Queue, stopping: &AtomicBool) {
+    let mut source = Source::new();
+    let mut datagrams = Vec::new();
     loop {
-        let received = socket.recv_from(&mut buffer);
+        let received = source.receive(socket, &mut datagrams);
         if stopping.load(Ordering::Acquire) {
             return;
         }
-        let received = match received {
-            Ok((length, from)) => Ok((buffer[..length].to_vec(), from)),
-            // An address that closed answers with an ICMP error. That peer times out.
-            Err(e) if is_harmless(&e) => continue,
-            Err(e) => Err(e),
-        };
-        let failed = received.is_err();
-        if sender.send(received).is_err() || failed {
+        // An address that closed answers with an ICMP error. That peer times out.
+        let failed = received.err().filter(|e| !is_harmless(e));
+        if (failed.is_some() || !datagrams.is_empty()) && !queue.push(&mut datagrams, failed) {
             return;
         }
+    }
+}
+
+/// Reads one datagram at a time.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+struct Source(Vec<u8>);
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+impl Source {
+    fn new() -> Self {
+        Self(vec![0; MAX_DATAGRAM])
+    }
+
+    /// Waits for a datagram.
+    fn receive(&mut self, socket: &UdpSocket, out: &mut Vec<Datagram>) -> io::Result<()> {
+        let (length, from) = socket.recv_from(&mut self.0)?;
+        out.push((self.0[..length].to_vec(), from));
+        Ok(())
+    }
+}
+
+/// Reads all datagrams there are with one call.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+struct Source(Vec<u8>);
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+impl Source {
+    /// Most datagrams in one call.
+    const MOST: usize = 64;
+
+    fn new() -> Self {
+        // The system only gives memory to what is written to, which is little of it.
+        Self(vec![0; MAX_DATAGRAM * Self::MOST])
+    }
+
+    /// Waits for a datagram, and takes those that are there as well.
+    fn receive(&mut self, socket: &UdpSocket, out: &mut Vec<Datagram>) -> io::Result<()> {
+        use std::os::fd::AsRawFd;
+        // SAFETY: zeroes are valid for these, as they are numbers and pointers.
+        let mut from: [libc::sockaddr_storage; Self::MOST] = unsafe { std::mem::zeroed() };
+        let mut parts: [libc::iovec; Self::MOST] = unsafe { std::mem::zeroed() };
+        let mut headers: [libc::mmsghdr; Self::MOST] = unsafe { std::mem::zeroed() };
+        let (buffers, _) = self.0.as_chunks_mut::<MAX_DATAGRAM>();
+        for (index, buffer) in buffers.iter_mut().enumerate() {
+            parts[index].iov_base = buffer.as_mut_ptr().cast();
+            parts[index].iov_len = buffer.len();
+            let header = &mut headers[index].msg_hdr;
+            header.msg_name = std::ptr::from_mut(&mut from[index]).cast();
+            header.msg_namelen = std::mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+            header.msg_iov = &mut parts[index];
+            header.msg_iovlen = 1;
+        }
+        // SAFETY: each header names a buffer and an address of its own, as long as stated, which
+        // outlive the call.
+        let count = unsafe {
+            libc::recvmmsg(
+                socket.as_raw_fd(),
+                headers.as_mut_ptr(),
+                Self::MOST as libc::c_uint,
+                libc::MSG_WAITFORONE as _,
+                std::ptr::null_mut(),
+            )
+        };
+        let count = usize::try_from(count).map_err(|_| io::Error::last_os_error())?;
+        for (index, header) in headers[..count].iter().enumerate() {
+            let data = &self.0[index * MAX_DATAGRAM..][..header.msg_len as usize];
+            // SAFETY: the system has written an address of this length.
+            let from = unsafe { socket2::SockAddr::new(from[index], header.msg_hdr.msg_namelen) };
+            out.extend(from.as_socket().map(|from| (data.to_vec(), from)));
+        }
+        Ok(())
     }
 }
 
@@ -185,7 +310,8 @@ impl Drop for Inbound {
     fn drop(&mut self) {
         self.stopping.store(true, Ordering::Release);
         // Frees a reader waiting for room, then one waiting for a datagram.
-        self.datagrams = None;
+        self.queue.lock().closed = true;
+        self.queue.room.notify_all();
         for (socket, reader) in self.readers.drain(..) {
             let woken = socket.local_addr().and_then(|mut address| {
                 if address.ip().is_unspecified() {
