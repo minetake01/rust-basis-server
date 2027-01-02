@@ -1,4 +1,4 @@
-"""Runs what CI runs, except for the proofs: python3 check.py"""
+"""Runs what CI runs, except for the proofs and the benchmark: python3 check.py"""
 import subprocess
 import sys
 import time

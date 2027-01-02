@@ -126,7 +126,7 @@ Needs Python 3, the .NET 10 SDK and, for the first build, `Basis Server/` of the
 
 What this does not show: a finite number of scenarios cannot prove two programs equal for every
 input and timing. Covered are every kind of message and the situations written down as scenarios,
-not every combination of them. Performance under load and the Unity client itself are not part of it.
+not every combination of them. The Unity client itself is not part of it.
 
 CI runs all of this: the tests on Linux, Windows and macOS, the comparison and the proofs on Linux.
 Proofs are only repeated when the files they are about change. A second workflow records the official
@@ -138,6 +138,12 @@ changes, and once a week.
 Put the new commit in `parity/upstream.txt` and run `python3 parity/run.py --record`. It names new
 message kinds, changed behaviour and new settings, and updates the recording once nothing differs.
 Changed scenarios have to be recorded as well.
+
+## How fast it is
+
+`python3 bench/run.py` measures both servers with the same crowd of official clients: what people get,
+what it costs, and how many people a server can host. [bench/README.md](bench/README.md) says how, and
+what the figures do not show.
 
 ## Layout
 
@@ -165,6 +171,7 @@ crates/
     files/               lists next to config.xml
     server/              what players can do, one file or folder for each feature
 parity/                  comparison with the official server
+bench/                   benchmark against the official server
 verification/            proofs
 ```
 

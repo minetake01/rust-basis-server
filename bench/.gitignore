@@ -1,0 +1,6 @@
+bin/
+obj/
+work/
+__pycache__/
+# Results are only kept under a name somebody gave them.
+results/[0-9]*
