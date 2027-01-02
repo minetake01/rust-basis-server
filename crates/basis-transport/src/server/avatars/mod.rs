@@ -6,10 +6,9 @@ pub(super) mod bundles;
 use super::*;
 use crate::net::transport::Outlet;
 use basis_avatar::delta;
-use basis_protocol::bundle::Builder;
-use bundles::{pack, Bundling, Message, Totals};
+use basis_protocol::bundle::{Builder, Message};
+use bundles::{pack, Bundling, Totals};
 use std::cell::RefCell;
-use std::ops::Range;
 use std::sync::OnceLock;
 
 /// The poses of everybody.
@@ -80,6 +79,8 @@ const CATCH_UP_INTERVAL: Duration = Duration::from_secs(3600);
 /// What a receiver can build on, and how far its distance to the player counts.
 #[derive(Clone, Copy, Default)]
 struct Known {
+    /// When it got the latest pose, see [`Round::now`].
+    sent: u32,
     /// The keyframe it got last: its generation and quality.
     keyframe: u32,
     quality: Option<AvatarQuality>,
@@ -95,8 +96,6 @@ struct Known {
 struct View {
     /// The latest generation it has got.
     seen: Vec<u32>,
-    /// When, see [`Round::now`].
-    sent: Vec<u32>,
     /// When to look again, at the earliest. Until something was sent it does not count.
     next: Vec<u32>,
     known: Vec<Known>,
@@ -107,7 +106,6 @@ impl View {
     fn reach(&mut self, count: usize) {
         if count > self.seen.len() {
             self.seen.resize(count, 0);
-            self.sent.resize(count, 0);
             self.next.resize(count, 0);
             self.known.resize(count, Known::default());
         }
@@ -117,7 +115,7 @@ impl View {
     fn reset(&mut self, player: u16, measured: bool) {
         let index = usize::from(player);
         self.reach(index + 1);
-        (self.seen[index], self.sent[index], self.next[index]) = (0, 0, 0);
+        (self.seen[index], self.next[index]) = (0, 0);
         self.known[index] = Known {
             measured,
             ..Known::default()
@@ -139,18 +137,22 @@ impl View {
         let lists = self.seen.chunks(BLOCK).zip(self.next.chunks(BLOCK));
         for (block, (lists, generations)) in lists.zip(generations.chunks(BLOCK)).enumerate() {
             let (seen, next) = lists;
-            let mut hits = [0u32; BLOCK];
-            let mut any = 0;
+            let mut hits = [0u8; BLOCK];
             let entries = seen.iter().zip(next).zip(generations);
             for (hit, ((seen, next), generation)) in hits.iter_mut().zip(entries) {
                 // Time starts over, so what counts is which way the difference goes.
                 let rested = now.wrapping_sub(*next) as i32 >= 0;
-                *hit = u32::from((seen < generation) & (rested | (*seen == 0)));
-                any |= *hit;
+                *hit = u8::from((seen < generation) & (rested | (*seen == 0)));
             }
-            if any != 0 {
-                let hits = hits.iter().enumerate().filter(|(_, hit)| **hit != 0);
-                found.extend(hits.map(|(index, _)| (block * BLOCK + index) as u16));
+            // Eight at a time, as most are none.
+            let (words, _) = hits.as_chunks();
+            for (word, hits) in words.iter().enumerate() {
+                let mut hits = u64::from_le_bytes(*hits);
+                while hits != 0 {
+                    let index = word * 8 + hits.trailing_zeros() as usize / 8;
+                    found.push((block * BLOCK + index) as u16);
+                    hits &= hits - 1;
+                }
             }
         }
     }
@@ -328,9 +330,6 @@ struct Round<'a> {
 struct Scratch {
     due: Vec<u16>,
     single: Vec<u8>,
-    /// Messages that go into bundles: where they are in `text`, and their channels.
-    places: Vec<(u8, Range<usize>)>,
-    text: Vec<u8>,
     builder: Builder,
 }
 
@@ -360,8 +359,7 @@ impl Round<'_> {
         }
         scratch.due.clear();
         view.look(&self.generations, self.now, &mut scratch.due);
-        scratch.places.clear();
-        scratch.text.clear();
+        let mut bundled: Vec<Message<'_>> = Vec::new();
         let here = self.players[usize::from(receiver)];
         let here = here.and_then(|player| player.position);
         let mut totals = Totals::default();
@@ -390,7 +388,7 @@ impl Round<'_> {
                 let interval = interval_at(meters, c);
                 (quality_at(meters, c), interval, duration(interval, c))
             };
-            let passed = self.now.wrapping_sub(view.sent[index]);
+            let passed = self.now.wrapping_sub(known.sent);
             // Zero: it has not got any yet, or asked for another one.
             if view.seen[index] > 0 && passed < wait {
                 let left = (wait - passed).min(DISTANCE_HOLDS);
@@ -401,50 +399,40 @@ impl Round<'_> {
             let base = base.map(|quality| (known.keyframe, quality));
             let ((channel, message), seen) = movement.message(sender, quality, base, c);
             view.seen[index] = seen;
-            view.sent[index] = self.now;
             view.next[index] = self.now.wrapping_add(wait.min(DISTANCE_HOLDS));
             view.known[index] = Known {
+                sent: self.now,
                 keyframe: movement.keyframe_generation,
                 quality: Some(quality),
                 measured: true,
             };
-            // The interval is the one part that differs between receivers.
-            let place = interval_offset(*channel, sender);
+            let message = Message {
+                channel: *channel,
+                content: message,
+                // The interval is the one part that differs between receivers.
+                own: Some((interval_offset(*channel, sender), interval)),
+            };
             if self.bundling.as_ref().is_some_and(|b| b.suits(*channel)) {
-                let start = scratch.text.len();
-                scratch.text.extend_from_slice(message);
-                scratch.text[start + place] = interval;
-                let whole = start..scratch.text.len();
-                scratch.places.push((*channel, whole));
+                bundled.push(message);
             } else {
                 scratch.single.clear();
-                scratch.single.extend_from_slice(message);
-                scratch.single[place] = interval;
+                message.write(&mut scratch.single);
                 outlet.send_unreliable(*channel, &scratch.single);
                 totals.single_messages += 1;
             }
         }
-        let Some(bundling) = self
-            .bundling
-            .as_ref()
-            .filter(|_| !scratch.places.is_empty())
-        else {
-            return totals;
-        };
-        let text = &scratch.text;
-        let messages = scratch.places.iter();
-        let mut messages: Vec<Message<'_>> = messages
-            .map(|(channel, place)| (*channel, &text[place.clone()]))
-            .collect();
-        let bundling = Bundling {
-            // An unreliable packet cannot be split.
-            max_bytes: outlet.largest_packet() - BUNDLE_HEADROOM,
-            ..*bundling
-        };
-        let builder = &mut scratch.builder;
-        totals += pack(&mut messages, &bundling, builder, |channel, message| {
-            outlet.send_unreliable(channel, message);
-        });
+        let bundling = self.bundling.as_ref().filter(|_| !bundled.is_empty());
+        if let Some(bundling) = bundling {
+            let bundling = Bundling {
+                // An unreliable packet cannot be split.
+                max_bytes: outlet.largest_packet() - BUNDLE_HEADROOM,
+                ..*bundling
+            };
+            let builder = &mut scratch.builder;
+            totals += pack(&mut bundled, &bundling, builder, |channel, message| {
+                outlet.send_unreliable(channel, message);
+            });
+        }
         totals
     }
 }

@@ -261,9 +261,9 @@ fn bundles(r: &mut Random, out: &mut Vec<u8>) -> std::io::Result<()> {
         };
         let flat = groups.iter().flat_map(|(channel, messages)| {
             let messages = messages.iter();
-            messages.map(|message| (*channel, &message[..]))
+            messages.map(|message| bundle::Message::from((*channel, &message[..])))
         });
-        let flat: Vec<(u8, &[u8])> = flat.collect();
+        let flat: Vec<bundle::Message<'_>> = flat.collect();
         let packed = hex(bundle::Builder::default().build(&flat, zstd).unwrap());
         let messages = groups.iter().flat_map(|(channel, messages)| {
             let named = messages.iter();

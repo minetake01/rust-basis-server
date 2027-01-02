@@ -437,6 +437,9 @@ pub struct Transport {
     /// When to look for packets that have waited long enough.
     next_flush: Instant,
     last_repeats: Instant,
+    /// When the datagram arrived that is being handled. What is passed on because of it has waited
+    /// since then.
+    pub heard: Option<Instant>,
     /// There is more to do than time for it, so others should help early.
     pub hurry: bool,
     serving: Crew,
@@ -572,6 +575,7 @@ impl Transport {
             hold: Duration::try_from_secs_f32(c.merge_hold_ms / 1000.0).unwrap_or_default(),
             next_flush: Instant::now(),
             last_repeats: Instant::now(),
+            heard: None,
             hurry: false,
             serving: Crew::default(),
             flushing: Crew::default(),
@@ -1047,6 +1051,9 @@ impl Transport {
             self.traffic.send(channel, payload.len());
             let message = Part::Message(channel, payload);
             connection.post(&message, self.hold, &mut &self.wire);
+            if let Some(heard) = self.heard {
+                connection.merge.heard(heard);
+            }
         }
     }
 

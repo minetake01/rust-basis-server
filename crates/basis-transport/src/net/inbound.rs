@@ -3,13 +3,14 @@
 //! A read timeout on the socket would be simpler, but Windows throws away the datagram that
 //! arrives while a receive is timing out.
 
+use basis_clock::Instant;
 use std::collections::VecDeque;
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Datagrams read ahead of the server. Beyond that the system's own buffer fills up.
 const READ_AHEAD: usize = 16384;
@@ -35,6 +36,8 @@ struct Queue {
 #[derive(Default)]
 struct State {
     datagrams: Vec<Datagram>,
+    /// When the first of them was read.
+    since: Option<Instant>,
     failed: Option<io::Error>,
     /// The server waits for `arrived`.
     waits: bool,
@@ -52,6 +55,7 @@ impl Queue {
         let full = |state: &mut State| state.datagrams.len() >= READ_AHEAD && !state.closed;
         let state = self.room.wait_while(state, full);
         let mut state = state.unwrap_or_else(|e| e.into_inner());
+        state.since.get_or_insert_with(Instant::now);
         state.datagrams.append(more);
         let goes_on = failed.is_none() && !state.closed;
         state.failed = state.failed.take().or(failed);
@@ -61,8 +65,9 @@ impl Queue {
         goes_on
     }
 
-    /// All there is, as soon as there is something. Without a `timeout` it waits as long as it takes.
-    fn take(&self, timeout: Option<Duration>) -> io::Result<Vec<Datagram>> {
+    /// All there is, as soon as there is something, and since when. Without a `timeout` it waits as
+    /// long as it takes.
+    fn take(&self, timeout: Option<Duration>) -> io::Result<(Option<Instant>, Vec<Datagram>)> {
         let mut state = self.lock();
         let nothing = |state: &mut State| state.datagrams.is_empty() && state.failed.is_none();
         if nothing(&mut state) && timeout != Some(Duration::ZERO) {
@@ -80,12 +85,12 @@ impl Queue {
             state.waits = false;
         }
         if state.datagrams.is_empty() {
-            return state.failed.take().map_or(Ok(Vec::new()), Err);
+            return state.failed.take().map_or(Ok((None, Vec::new())), Err);
         }
         if state.datagrams.len() >= READ_AHEAD {
             self.room.notify_all();
         }
-        Ok(std::mem::take(&mut state.datagrams))
+        Ok((state.since.take(), std::mem::take(&mut state.datagrams)))
     }
 }
 
@@ -93,6 +98,8 @@ pub struct Inbound {
     queue: Arc<Queue>,
     /// Taken from the queue, and next to be handled.
     taken: VecDeque<Datagram>,
+    /// When the first of those was read.
+    pub since: Option<Instant>,
     stopping: Arc<AtomicBool>,
     sockets: Vec<UdpSocket>,
     readers: Vec<JoinHandle<()>>,
@@ -121,6 +128,7 @@ impl Inbound {
         let mut inbound = Self {
             queue: Arc::default(),
             taken: VecDeque::new(),
+            since: None,
             stopping: Arc::new(AtomicBool::new(false)),
             sockets: Vec::new(),
             readers: Vec::new(),
@@ -158,7 +166,8 @@ impl Inbound {
 
     fn pull(&mut self, timeout: Option<Duration>) -> io::Result<Option<Datagram>> {
         if self.taken.is_empty() {
-            self.taken = self.queue.take(timeout)?.into();
+            let (since, taken) = self.queue.take(timeout)?;
+            (self.since, self.taken) = (since, taken.into());
         }
         Ok(self.taken.pop_front())
     }
@@ -169,8 +178,7 @@ impl Inbound {
 /// request may get lost like any other packet, so it can be repeated: numbers only go up.
 #[cfg(feature = "virtual-time")]
 mod steps {
-    use super::{io, Datagram, Duration, Inbound};
-    use basis_clock::Instant;
+    use super::{io, Datagram, Duration, Inbound, Instant};
 
     /// No packet of the transport begins like this.
     const STEP: &[u8] = b"\xFFparity step";

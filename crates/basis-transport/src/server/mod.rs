@@ -340,6 +340,7 @@ impl Server {
                     .counters
                     .rx_bytes
                     .fetch_add(datagram.len() as u64, Ordering::Relaxed);
+                self.net.heard = inbound.since;
                 if self.net.unseal(&mut datagram, addr) {
                     if let Err(e) = self.handle_datagram(&datagram, addr) {
                         debug!("packet from {addr} rejected: {e}");
@@ -350,6 +351,7 @@ impl Server {
                 }
                 received = inbound.next(Duration::ZERO)?;
             }
+            self.net.heard = None;
             let finished = Instant::now();
             let waited = (after_receive - before_receive).as_secs_f64();
             let passed = (finished - iteration).as_secs_f64();

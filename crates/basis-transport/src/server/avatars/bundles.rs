@@ -1,11 +1,8 @@
 //! Avatar messages for one receiver, packed into compressed bundles.
 
-use basis_protocol::bundle::{Builder, Zstd};
+use basis_protocol::bundle::{Builder, Message, Zstd};
 use basis_protocol::{COMPRESSED_AVATAR_BUNDLE_CHANNEL, DELTA_AVATAR_CHANNEL};
 use std::ops::AddAssign;
-
-/// Channel and content.
-pub type Message<'a> = (u8, &'a [u8]);
 
 /// When and how messages are bundled.
 pub struct Bundling {
@@ -48,7 +45,10 @@ impl AddAssign for Totals {
 }
 
 fn raw_size(messages: &[Message<'_>]) -> usize {
-    messages.iter().map(|(_, content)| content.len() + 4).sum()
+    messages
+        .iter()
+        .map(|message| message.content.len() + 4)
+        .sum()
 }
 
 /// Sends messages to one receiver in bundles, except for those with which that does not pay off.
@@ -59,13 +59,19 @@ pub fn pack(
     mut send: impl FnMut(u8, &[u8]),
 ) -> Totals {
     let mut totals = Totals::default();
-    messages.sort_by_key(|(channel, _)| *channel);
+    messages.sort_by_key(|message| message.channel);
     let mut rest = &*messages;
     let mut ratio = b.ratio;
+    let mut alone = Vec::new();
+    let mut send_alone = |message: &Message<'_>, send: &mut dyn FnMut(u8, &[u8])| {
+        alone.clear();
+        message.write(&mut alone);
+        send(message.channel, &alone);
+    };
     while rest.len() >= b.min_messages {
         let mut size = 0;
         let fits = |message: &&Message<'_>| {
-            size += message.1.len() + 4;
+            size += message.content.len() + 4;
             size as f32 * ratio <= b.max_bytes as f32 && size < usize::from(u16::MAX)
         };
         let count = rest.iter().take_while(fits).count().max(1);
@@ -88,14 +94,14 @@ pub fn pack(
             }
             _ => {
                 totals.single_messages += 1;
-                send(rest[0].0, rest[0].1);
+                send_alone(&rest[0], &mut send);
                 rest = &rest[1..];
             }
         }
     }
     totals.single_messages += rest.len() as u64;
-    for (channel, content) in rest {
-        send(*channel, content);
+    for message in rest {
+        send_alone(message, &mut send);
     }
     totals
 }
@@ -120,7 +126,10 @@ mod tests {
 
     fn sent(messages: &[Owned]) -> Vec<Owned> {
         let mut out = Vec::new();
-        let mut messages: Vec<Message<'_>> = messages.iter().map(|(c, m)| (*c, &m[..])).collect();
+        let mut messages: Vec<Message<'_>> = messages
+            .iter()
+            .map(|(channel, content)| Message::from((*channel, &content[..])))
+            .collect();
         let builder = &mut Builder::default();
         pack(&mut messages, &BUNDLING, builder, |channel, content| {
             out.push((channel, content.to_vec()));

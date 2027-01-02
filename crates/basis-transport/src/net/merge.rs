@@ -21,6 +21,11 @@ impl Merge {
         self.since
     }
 
+    /// What was added last has been waiting since then, if it is still here.
+    pub fn heard(&mut self, then: Instant) {
+        self.since = self.since.map(|since| since.min(then));
+    }
+
     /// Adds a packet of connection `number`. `send` gets what does not fit in `largest` bytes with it.
     pub fn add(
         &mut self,
