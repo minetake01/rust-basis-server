@@ -566,6 +566,7 @@ impl Server {
 }
 
 pub fn run(config: ServerConfig) -> io::Result<()> {
+    crate::crew::limit_threads();
     let mut server = Server::bind(config)?;
     server.run()
 }

@@ -12,7 +12,17 @@ fn full_path(path: &Path) -> String {
     full.strip_prefix(r"\\?\").unwrap_or(&full).to_string()
 }
 
+/// Has everything that was logged written before the program ends, however it does.
+struct FlushLog;
+
+impl Drop for FlushLog {
+    fn drop(&mut self) {
+        basis_logging::flush();
+    }
+}
+
 fn main() -> anyhow::Result<()> {
+    let _flush = FlushLog;
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut config = ServerConfig::default();
 
@@ -143,6 +153,8 @@ fn main() -> anyhow::Result<()> {
     }
 
     if config_created && interactive && seeded_admins == 0 {
+        // Its questions come after what has been logged so far.
+        basis_logging::flush();
         basis_setup::run(&mut config, &permissions)?;
     }
 
@@ -167,6 +179,7 @@ fn main() -> anyhow::Result<()> {
             basis_logging::error!(
                 "Not listening: UDP port {port} could not be bound. Another process may already be using it."
             );
+            basis_logging::flush();
             std::process::exit(1);
         }
         return Err(e.into());
